@@ -19,6 +19,9 @@ export default defineConfig({
     },
   },
   build: {
+    // Transpile modern JS syntax (optional chaining ?., nullish coalescing ??, etc.)
+    // so older hospital desktop browsers (e.g., Chrome 64-79) can load the app cleanly.
+    target: 'es2015',
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
       output: {

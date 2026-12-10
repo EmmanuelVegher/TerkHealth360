@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, nativeImage, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, Tray, powerSaveBlocker, shell, nativeImage, ipcMain } = require('electron');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -6,6 +6,10 @@ const fs = require('fs');
 
 let mainWindow = null;
 let backendProcess = null;
+let tray = null;
+let isQuitting = false;
+let hasShownTrayNotice = false;
+let powerSaveBlockerId = null;
 
 // Determine environment
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
@@ -218,10 +222,9 @@ async function ensureBackendRunning() {
 }
 
 /**
- * Create the main desktop application window
+ * Resolve the hospital brand icon for both the main window and the system tray
  */
-function createMainWindow() {
-  // Resolve icon paths — prefer .ico on Windows, fall back to .png
+function resolveAppIcon() {
   const iconBaseDev = path.join(__dirname, 'public');
   const iconBaseProd = process.resourcesPath;
 
@@ -237,22 +240,104 @@ function createMainWindow() {
     try { return fs.existsSync(p); } catch { return false; }
   });
 
-  let appIcon;
-  if (iconFile) {
-    try {
-      appIcon = nativeImage.createFromPath(iconFile);
-      if (appIcon.isEmpty()) {
-        console.warn('[Electron] nativeImage loaded but is empty for:', iconFile);
-        appIcon = undefined;
-      } else {
-        console.log('[Electron] Loaded icon from:', iconFile);
-      }
-    } catch (e) {
-      console.warn('[Electron] Failed to load icon via nativeImage:', e.message);
-    }
-  } else {
+  if (!iconFile) {
     console.warn('[Electron] No icon file found in expected locations.');
+    return undefined;
   }
+
+  try {
+    const img = nativeImage.createFromPath(iconFile);
+    if (img.isEmpty()) {
+      console.warn('[Electron] nativeImage loaded but is empty for:', iconFile);
+      return undefined;
+    }
+    console.log('[Electron] Loaded icon from:', iconFile);
+    return img;
+  } catch (e) {
+    console.warn('[Electron] Failed to load icon via nativeImage:', e.message);
+    return undefined;
+  }
+}
+
+/**
+ * Show and focus the main desktop window (recreating it if needed)
+ */
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/**
+ * Create a System Tray icon so closing the window keeps the hospital server
+ * running in the background for all LAN client computers.
+ */
+function createTray() {
+  if (tray) return;
+
+  try {
+    let trayIcon = resolveAppIcon();
+    if (!trayIcon) {
+      trayIcon = nativeImage.createEmpty();
+    } else if (process.platform === 'darwin') {
+      trayIcon = trayIcon.resize({ width: 16, height: 16 });
+    }
+
+    tray = new Tray(trayIcon);
+    tray.setToolTip(`${APP_TITLE} — Server running on port ${BACKEND_PORT}`);
+
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: `Open ${APP_TITLE}`,
+        click: () => showMainWindow()
+      },
+      {
+        label: 'Hide Window (Keep Server Running)',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.hide();
+          }
+        }
+      },
+      { type: 'separator' },
+      {
+        label: `LAN Server Active — Port ${BACKEND_PORT}`,
+        enabled: false
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit & Stop Hospital Server',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        }
+      }
+    ]);
+
+    tray.setContextMenu(contextMenu);
+    tray.on('double-click', () => showMainWindow());
+    tray.on('click', () => {
+      if (process.platform === 'win32') {
+        showMainWindow();
+      }
+    });
+    console.log('[Electron] System tray initialized.');
+  } catch (err) {
+    console.warn('[Electron] Could not initialize system tray:', err.message);
+  }
+}
+
+/**
+ * Create the main desktop application window
+ */
+function createMainWindow() {
+  const appIcon = resolveAppIcon();
 
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -310,6 +395,24 @@ function createMainWindow() {
     // In production: load the frontend immediately, backend starts concurrently
     loadDistFile(mainWindow);
   }
+
+  // Minimize to System Tray on close so LAN clients stay connected
+  mainWindow.on('close', (event) => {
+    if (!isQuitting && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+
+      if (process.platform === 'win32' && !hasShownTrayNotice && typeof tray.displayBalloon === 'function') {
+        hasShownTrayNotice = true;
+        try {
+          tray.displayBalloon({
+            title: 'Faith Foundation Hospital Server Running',
+            content: 'The app was minimized to the system tray so connected hospital computers stay online. Right-click the tray icon to reopen or stop the server.'
+          });
+        } catch (_) {}
+      }
+    }
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
@@ -435,7 +538,26 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.terkage.faithfoundationhospital');
 }
 
+// Ensure only a single instance runs; relaunching brings the tray-hidden window back
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+}
+
 app.whenReady().then(async () => {
+  // Prevent the OS from putting the host PC to sleep while the hospital server is running
+  // (The display/monitor can still turn off normally to save power.)
+  try {
+    powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    console.log('[Electron] Power save blocker active (ID:', powerSaveBlockerId, ')');
+  } catch (err) {
+    console.warn('[Electron] Could not start powerSaveBlocker:', err.message);
+  }
+
   if (app.setAboutPanelOptions) {
     app.setAboutPanelOptions({
       applicationName: APP_TITLE,
@@ -447,6 +569,7 @@ app.whenReady().then(async () => {
   }
   createMenu();
   await ensureBackendRunning();
+  createTray();
   createMainWindow();
 
   // Handle renderer request to fully navigate to the login page after logout.
@@ -467,18 +590,28 @@ app.whenReady().then(async () => {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
-    }
+    showMainWindow();
   });
 });
 
 app.on('window-all-closed', () => {
-  killBackend();
-  app.quit();
+  // Keep running in the system tray so LAN clients stay connected unless explicitly quitting
+  if (isQuitting || !tray) {
+    killBackend();
+    app.quit();
+  }
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  if (powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+    try { powerSaveBlocker.stop(powerSaveBlockerId); } catch (_) {}
+    powerSaveBlockerId = null;
+  }
+  if (tray) {
+    try { tray.destroy(); } catch (_) {}
+    tray = null;
+  }
   killBackend();
 });
 

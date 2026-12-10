@@ -12,13 +12,26 @@
 
 import fs   from 'fs';
 import path from 'path';
+import os   from 'os';
 
-const LOG_DIR  = path.resolve(process.cwd(), 'logs');
-const LOG_FILE = path.join(LOG_DIR, 'failover.log');
+let LOG_DIR  = path.resolve(process.cwd(), 'logs');
+let LOG_FILE = path.join(LOG_DIR, 'failover.log');
 
-// Ensure the log directory exists
-if (!fs.existsSync(LOG_DIR)) {
-  fs.mkdirSync(LOG_DIR, { recursive: true });
+// Ensure the log directory exists without crashing on read-only/protected paths (e.g., C:\Program Files)
+try {
+  if (!fs.existsSync(LOG_DIR)) {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+  }
+} catch {
+  try {
+    LOG_DIR = path.join(os.tmpdir(), 'terkhealth_logs');
+    if (!fs.existsSync(LOG_DIR)) {
+      fs.mkdirSync(LOG_DIR, { recursive: true });
+    }
+    LOG_FILE = path.join(LOG_DIR, 'failover.log');
+  } catch {
+    // Silent — logging must never prevent the server from booting
+  }
 }
 
 export type FailoverEventType =
