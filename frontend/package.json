@@ -42,8 +42,8 @@
         "to": "app-icon.ico"
       },
       {
-        "from": "resources/node.exe",
-        "to": "node.exe"
+        "from": "public/app-icon.png",
+        "to": "app-icon.png"
       },
       {
         "from": "../backend/dist",
@@ -97,6 +97,13 @@
       "shortcutName": "Faith Foundation Hospital"
     },
     "win": {
+      "icon": "public/app-icon.ico",
+      "extraResources": [
+        {
+          "from": "resources/node.exe",
+          "to": "node.exe"
+        }
+      ],
       "target": [
         "nsis",
         "portable"
@@ -104,6 +111,7 @@
     },
     "compression": "normal",
     "mac": {
+      "icon": "public/app-icon.png",
       "category": "public.app-category.medical",
       "target": [
         "dmg",
@@ -111,6 +119,7 @@
       ]
     },
     "linux": {
+      "icon": "public/app-icon.png",
       "category": "Utility",
       "maintainer": "Terk-Age LTD <contact@terk-age.com>",
       "target": [

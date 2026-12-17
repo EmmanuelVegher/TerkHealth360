@@ -73,24 +73,43 @@ function checkBackendHealth(port) {
  * We search multiple well-known locations so the backend starts reliably on any machine.
  */
 function findNodeBin() {
-  const candidates = [
-    // 1. Bundled node.exe shipped inside resources/ — works even with no Node installed
-    app.isPackaged ? path.join(process.resourcesPath, 'node.exe') : null,
-    // 2. Standard Windows install paths
-    'C:\\Program Files\\nodejs\\node.exe',
-    'C:\\Program Files (x86)\\nodejs\\node.exe',
-    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'nodejs', 'node.exe'),
-    path.join(process.env.APPDATA || '', '..', 'Local', 'Programs', 'nodejs', 'node.exe'),
-    // 3. nvm-windows default location
-    path.join(process.env.APPDATA || '', 'nvm', 'current', 'node.exe'),
-    // 4. Scan every directory on %PATH%
-    ...(process.env.PATH || '').split(';').map(p => path.join(p.trim(), 'node.exe')),
-  ].filter(Boolean);
+  const isWin = process.platform === 'win32';
+  const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+
+  const candidates = isWin
+    ? [
+        // 1. Bundled node.exe shipped inside resources/ — works even with no Node installed
+        app.isPackaged ? path.join(process.resourcesPath, 'node.exe') : null,
+        // 2. Standard Windows install paths
+        'C:\\Program Files\\nodejs\\node.exe',
+        'C:\\Program Files (x86)\\nodejs\\node.exe',
+        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'nodejs', 'node.exe'),
+        path.join(process.env.APPDATA || '', '..', 'Local', 'Programs', 'nodejs', 'node.exe'),
+        // 3. nvm-windows default location
+        path.join(process.env.APPDATA || '', 'nvm', 'current', 'node.exe'),
+        // 4. Scan every directory on %PATH%
+        ...(process.env.PATH || '').split(';').map(p => path.join(p.trim(), 'node.exe')),
+      ].filter(Boolean)
+    : [
+        // 1. Optional bundled node binary inside resources/
+        app.isPackaged ? path.join(process.resourcesPath, 'node') : null,
+        // 2. Standard macOS (Homebrew Apple Silicon & Intel) and Linux install paths
+        '/opt/homebrew/bin/node',
+        '/usr/local/bin/node',
+        '/usr/bin/node',
+        '/snap/bin/node',
+        // 3. Common user-level version managers (nvm, fnm, volta, asdf)
+        homeDir ? path.join(homeDir, '.volta', 'bin', 'node') : null,
+        homeDir ? path.join(homeDir, '.asdf', 'shims', 'node') : null,
+        homeDir ? path.join(homeDir, '.nvm', 'current', 'bin', 'node') : null,
+        // 4. Scan every directory on $PATH
+        ...(process.env.PATH || '').split(':').map(p => path.join(p.trim(), 'node')),
+      ].filter(Boolean);
 
   for (const candidate of candidates) {
     try {
       if (candidate && fs.existsSync(candidate)) {
-        console.log('[Electron] Found node.exe at:', candidate);
+        console.log('[Electron] Found node binary at:', candidate);
         return candidate;
       }
     } catch (_) {}
@@ -429,6 +448,8 @@ function createMainWindow() {
  */
 function loadDistFile(win, hash) {
   const possiblePaths = [
+    // Prefer the unpacked extraResources copy (always present in packaged macOS/Windows/Linux builds)
+    ...(app.isPackaged ? [path.join(process.resourcesPath, 'frontend-dist', 'index.html')] : []),
     path.join(app.getAppPath(), 'dist', 'index.html'),
     path.join(app.getAppPath(), 'index.html'),
     path.join(__dirname, 'dist', 'index.html'),

@@ -48,7 +48,7 @@ if ($Uninstall) {
 }
 
 Write-Host "=================================================================" -ForegroundColor Cyan
-Write-Host "  Faith Foundation Hospital — Always-On Windows Server Setup" -ForegroundColor Cyan
+Write-Host "  Faith Foundation Hospital - Always-On Windows Server Setup" -ForegroundColor Cyan
 Write-Host "=================================================================" -ForegroundColor Cyan
 Write-Host ""
 
