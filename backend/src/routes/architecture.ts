@@ -17,9 +17,20 @@ const execFileAsync = util.promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BACKUPS_DIR = path.resolve(__dirname, '../../backups');
-if (!fs.existsSync(BACKUPS_DIR)) {
-  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+let BACKUPS_DIR = path.resolve(__dirname, '../../backups');
+try {
+  if (!fs.existsSync(BACKUPS_DIR)) {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  }
+} catch {
+  try {
+    BACKUPS_DIR = path.join(process.env.TERKHEALTH_DATA_DIR || os.tmpdir(), 'terkhealth_backups');
+    if (!fs.existsSync(BACKUPS_DIR)) {
+      fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+    }
+  } catch {
+    // Never crash backend startup if backup directory cannot be created
+  }
 }
 
 const MAX_RETAINED_BACKUPS = 10;

@@ -24,7 +24,7 @@ try {
   }
 } catch {
   try {
-    LOG_DIR = path.join(os.tmpdir(), 'terkhealth_logs');
+    LOG_DIR = path.join(process.env.TERKHEALTH_DATA_DIR || os.tmpdir(), 'terkhealth_logs');
     if (!fs.existsSync(LOG_DIR)) {
       fs.mkdirSync(LOG_DIR, { recursive: true });
     }

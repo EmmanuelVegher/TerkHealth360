@@ -2,16 +2,28 @@ import { Router, Request, Response } from 'express';
 import { prisma } from '../prisma.js';
 import { logAudit } from '../utils/auditHelper.js';
 import multer from 'multer';
+import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 
 const router = Router();
 
-// Ensure upload directory exists
-const uploadDir = './uploads/dms';
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+// Ensure upload directory exists without crashing on read-only install paths (e.g., C:\Program Files)
+let uploadDir = './uploads/dms';
+try {
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+} catch {
+  try {
+    uploadDir = path.join(process.env.TERKHEALTH_DATA_DIR || os.tmpdir(), 'terkhealth_uploads', 'dms');
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
+  } catch {
+    // Never crash backend startup if upload directory cannot be created
+  }
 }
 
 const storage = multer.diskStorage({

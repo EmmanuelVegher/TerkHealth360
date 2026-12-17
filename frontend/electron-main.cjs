@@ -166,6 +166,8 @@ async function ensureBackendRunning() {
         ...envFromFile,   // .env values take priority
         PORT: String(BACKEND_PORT),
         NODE_ENV: 'production',
+        // Writable per-user data directory for logs, backups, and uploads when installed in C:\Program Files
+        TERKHEALTH_DATA_DIR: app.getPath('userData'),
         // Path to the frontend dist so the backend can serve it for LAN/tablet access.
         // IMPORTANT: The backend is a plain Node.js process — it CANNOT read inside
         // the .asar archive.  We use the extraResource copy at resources/frontend-dist/
