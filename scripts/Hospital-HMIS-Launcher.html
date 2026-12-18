@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Faith Foundation Hospital — Smart Launcher</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --success: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top, #1e293b 0%, #0f172a 65%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .badge {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #2563eb, #0ea5e9);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 20px;
+      flex-shrink: 0;
+    }
+    h1 { margin: 0; font-size: 19px; line-height: 1.25; }
+    .subtitle { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+    .status-box {
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 18px 0;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border: 3px solid rgba(148, 163, 184, 0.25);
+      border-top-color: var(--primary);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .server-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .server-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 14px;
+      background: rgba(15, 23, 42, 0.5);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 13px;
+    }
+    .server-name { font-weight: 600; }
+    .server-url { color: var(--muted); font-size: 12px; margin-top: 2px; word-break: break-all; }
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .pill.checking { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+    .pill.online   { background: rgba(34, 197, 94, 0.2);  color: #86efac; }
+    .pill.offline  { background: rgba(239, 68, 68, 0.2);  color: #fca5a5; }
+    .actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      transition: opacity 0.15s ease;
+    }
+    button:hover { opacity: 0.9; }
+    .btn-primary { background: var(--primary); color: #fff; flex: 1; }
+    .btn-secondary { background: #334155; color: var(--text); }
+    .config-panel {
+      display: none;
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    .config-panel.open { display: block; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+    input {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+      font-size: 13px;
+    }
+    .note {
+      margin-top: 14px;
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="badge">+</div>
+      <div>
+        <h1>Faith Foundation Mission Hospital</h1>
+        <p class="subtitle">Automatic Primary &amp; Standby Server Launcher (Windows / macOS / Linux)</p>
+      </div>
+    </div>
+
+    <div class="status-box" id="statusBox">
+      <div class="spinner" id="spinner"></div>
+      <div id="statusText">Detecting active hospital server on your network...</div>
+    </div>
+
+    <div class="server-list" id="serverList"></div>
+
+    <div class="actions">
+      <button class="btn-primary" id="retryBtn" type="button">Connect Now</button>
+      <button class="btn-secondary" id="configBtn" type="button">Configure Server IPs</button>
+    </div>
+
+    <div class="config-panel" id="configPanel">
+      <label for="primaryInput">Primary Server URL (Server 1 — Windows / macOS / Linux)</label>
+      <input id="primaryInput" type="text" placeholder="http://172.31.110.29:3000" />
+
+      <label for="standbyInput">Standby Server URL (Server 2 — Windows / macOS / Linux)</label>
+      <input id="standbyInput" type="text" placeholder="http://172.31.110.140:3000" />
+
+      <div class="actions" style="margin-top: 12px;">
+        <button class="btn-primary" id="saveBtn" type="button">Save &amp; Connect</button>
+        <button class="btn-secondary" id="resetBtn" type="button">Reset Defaults</button>
+      </div>
+    </div>
+
+    <p class="note">
+      Tip: Place this file on any staff laptop Desktop (Windows, Mac, or Linux) and double-click it to open the HMIS.
+      It automatically connects to the Primary server, or switches to the Standby server if Primary is offline.
+    </p>
+  </div>
+
+  <script>
+    // =========================================================================
+    // DEFAULT HOSPITAL SERVER URLS (edit here or click "Configure Server IPs")
+    // Works across any OS combination: Windows, macOS, or Linux.
+    // =========================================================================
+    var DEFAULT_SERVERS = [
+      { name: 'Primary Hospital Server', url: 'http://172.31.110.29:3000' },
+      { name: 'Standby Hospital Server', url: 'http://172.31.110.140:3000' }
+    ];
+
+    var STORAGE_KEY = 'ff_hospital_launcher_servers_v1';
+    var PROBE_TIMEOUT_MS = 2500;
+    var AUTO_RETRY_MS = 5000;
+    var retryTimer = null;
+
+    function normalizeUrl(raw) {
+      if (!raw) return '';
+      var trimmed = String(raw).trim().replace(/\/+$/, '');
+      if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+        trimmed = 'http://' + trimmed;
+      }
+      return trimmed;
+    }
+
+    function loadServers() {
+      try {
+        var saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          var parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        }
+      } catch (e) {}
+      return DEFAULT_SERVERS.slice();
+    }
+
+    function saveServers(servers) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(servers));
+      } catch (e) {}
+    }
+
+    function renderServerList(servers, statuses) {
+      var list = document.getElementById('serverList');
+      list.innerHTML = '';
+      servers.forEach(function (srv, idx) {
+        var st = statuses[idx] || 'checking';
+        var label = st === 'online' ? 'Online' : st === 'offline' ? 'Offline' : 'Checking...';
+        var row = document.createElement('div');
+        row.className = 'server-row';
+        row.innerHTML =
+          '<div>' +
+            '<div class="server-name">' + srv.name + '</div>' +
+            '<div class="server-url">' + srv.url + '</div>' +
+          '</div>' +
+          '<span class="pill ' + st + '">' + label + '</span>';
+        list.appendChild(row);
+      });
+    }
+
+    function probeServer(baseUrl) {
+      return new Promise(function (resolve) {
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        }, PROBE_TIMEOUT_MS);
+
+        try {
+          var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          if (controller) {
+            setTimeout(function () {
+              try { controller.abort(); } catch (e) {}
+            }, PROBE_TIMEOUT_MS);
+          }
+          fetch(baseUrl + '/health', {
+            method: 'GET',
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined
+          }).then(function (res) {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(res && res.ok);
+            }
+          }).catch(function () {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(false);
+            }
+          });
+        } catch (e) {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(false);
+          }
+        }
+      });
+    }
+
+    async function connectToAvailableServer() {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+
+      var servers = loadServers().filter(function (s) { return s && s.url; });
+      var statuses = servers.map(function () { return 'checking'; });
+      var statusText = document.getElementById('statusText');
+      var spinner = document.getElementById('spinner');
+
+      spinner.style.display = 'block';
+      statusText.textContent = 'Checking Primary server first...';
+      renderServerList(servers, statuses);
+
+      for (var i = 0; i < servers.length; i++) {
+        statusText.textContent = 'Checking ' + servers[i].name + ' (' + servers[i].url + ')...';
+        var ok = await probeServer(servers[i].url);
+        statuses[i] = ok ? 'online' : 'offline';
+        renderServerList(servers, statuses);
+
+        if (ok) {
+          statusText.textContent = 'Connected to ' + servers[i].name + '! Opening HMIS...';
+          window.location.replace(servers[i].url + '/login');
+          return;
+        }
+      }
+
+      spinner.style.display = 'none';
+      statusText.textContent = 'Both Primary and Standby servers are currently offline. Retrying automatically in 5 seconds...';
+      retryTimer = setTimeout(connectToAvailableServer, AUTO_RETRY_MS);
+    }
+
+    // Wire up UI controls
+    (function init() {
+      var servers = loadServers();
+      document.getElementById('primaryInput').value = (servers[0] && servers[0].url) || DEFAULT_SERVERS[0].url;
+      document.getElementById('standbyInput').value = (servers[1] && servers[1].url) || DEFAULT_SERVERS[1].url;
+
+      document.getElementById('retryBtn').addEventListener('click', connectToAvailableServer);
+
+      document.getElementById('configBtn').addEventListener('click', function () {
+        document.getElementById('configPanel').classList.toggle('open');
+      });
+
+      document.getElementById('saveBtn').addEventListener('click', function () {
+        var primaryUrl = normalizeUrl(document.getElementById('primaryInput').value);
+        var standbyUrl = normalizeUrl(document.getElementById('standbyInput').value);
+        var updated = [];
+        if (primaryUrl) updated.push({ name: 'Primary Hospital Server', url: primaryUrl });
+        if (standbyUrl) updated.push({ name: 'Standby Hospital Server', url: standbyUrl });
+        if (updated.length > 0) {
+          saveServers(updated);
+          document.getElementById('configPanel').classList.remove('open');
+          connectToAvailableServer();
+        }
+      });
+
+      document.getElementById('resetBtn').addEventListener('click', function () {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+        document.getElementById('primaryInput').value = DEFAULT_SERVERS[0].url;
+        document.getElementById('standbyInput').value = DEFAULT_SERVERS[1].url;
+        connectToAvailableServer();
+      });
+
+      connectToAvailableServer();
+    })();
+  </script>
+</body>
+</html>

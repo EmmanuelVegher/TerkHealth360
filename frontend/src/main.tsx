@@ -11,7 +11,11 @@ import CssBaseline from '@mui/material/CssBaseline';
 import { SnackbarProvider } from 'notistack';
 import App from './App';
 import { AuthProvider } from './contexts/AuthContext';
+import { applyIncomingFailoverHandoff } from './components/ServerFailoverMonitor';
 import './index.css';
+
+// Restore session cleanly if this browser tab just auto-failed-over from Primary to Standby
+applyIncomingFailoverHandoff();
 
 const queryClient = new QueryClient({
   defaultOptions: {

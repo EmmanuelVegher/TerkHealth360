@@ -57,6 +57,36 @@ router.get(['/startup-status', '/system/startup-status'], (_req: Request, res: R
   });
 });
 
+// ── Helper: Derive LAN HTTP failover URLs for automatic client browser failover ─
+function deriveServerUrlFromDbUrl(dbUrl?: string, portOverride?: string): string | null {
+  if (!dbUrl) return null;
+  try {
+    const parsed = new URL(dbUrl);
+    const host = parsed.hostname;
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.includes('neon.tech')) {
+      return null;
+    }
+    const port = portOverride || process.env.PORT || '3000';
+    return `http://${host}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+function resolveFailoverEndpoints() {
+  const primaryServerUrl = (process.env.PRIMARY_SERVER_URL || '').trim().replace(/\/+$/, '') || null;
+  const explicitStandby = (process.env.STANDBY_SERVER_URL || '').trim().replace(/\/+$/, '');
+  const standbyServerUrl =
+    explicitStandby ||
+    deriveServerUrlFromDbUrl(process.env.STANDBY_DATABASE_URL, process.env.STANDBY_PORT) ||
+    null;
+
+  return {
+    primaryServerUrl,
+    standbyServerUrl,
+  };
+}
+
 // ── GET /api/system/status ────────────────────────────────────────────────
 router.get('/status', (_req: Request, res: Response) => {
   try {
@@ -80,6 +110,7 @@ router.get('/status', (_req: Request, res: Response) => {
       layers:      snapshot?.layers || [],
       checkedAt:   snapshot?.checkedAt || new Date().toISOString(),
       hardResetActive: isHardResetActive(),
+      failover:    resolveFailoverEndpoints(),
     });
   } catch (err: any) {
     console.error('[SystemStatus] Error fetching health snapshot:', err);
@@ -90,6 +121,7 @@ router.get('/status', (_req: Request, res: Response) => {
       layers:      [],
       checkedAt:   new Date().toISOString(),
       hardResetActive: isHardResetActive(),
+      failover:    resolveFailoverEndpoints(),
     });
   }
 });

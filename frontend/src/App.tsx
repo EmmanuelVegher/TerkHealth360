@@ -75,6 +75,7 @@ import ClinicsHub from './pages/clinics/ClinicsHub';
 import ClinicDashboard from './pages/clinics/ClinicDashboard';
 import ClinicPatientWorkspace from './pages/clinics/ClinicPatientWorkspace';
 import HospitalManual from './pages/HospitalManual';
+import { ServerFailoverMonitor } from './components/ServerFailoverMonitor';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth();
@@ -96,6 +97,7 @@ function App() {
 
   return (
     <>
+    <ServerFailoverMonitor />
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />
       <Route path="/reset-password" element={<ResetPassword />} />
