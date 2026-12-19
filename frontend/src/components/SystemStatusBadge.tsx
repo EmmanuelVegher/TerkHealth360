@@ -6,6 +6,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { API_BASE_URL } from '../services/api';
+import { FAILOVER_STANDBY_FLAG_KEY } from './ServerFailoverMonitor';
 import { Chip, Tooltip, CircularProgress, Box } from '@mui/material';
 import {
   CheckCircle, Warning, Cloud, WifiOff, FiberManualRecord,
@@ -92,9 +93,16 @@ const SystemStatusBadge = () => {
     );
   }
 
-  const layer  = status?.activeLayer ?? (error ? 'OFFLINE' : 'PRIMARY');
+  const isBrowserOnStandby = (() => {
+    try { return sessionStorage.getItem(FAILOVER_STANDBY_FLAG_KEY) === 'true'; } catch { return false; }
+  })();
+
+  const rawLayer = status?.activeLayer ?? (error ? 'OFFLINE' : 'PRIMARY');
+  const layer: DbLayer = isBrowserOnStandby && rawLayer === 'PRIMARY' ? 'STANDBY' : rawLayer;
   const cfg    = LAYER_CONFIG[layer];
-  const label  = status?.modeLabel ?? (error ? 'OFFLINE CAPTURE' : 'CHECKING…');
+  const label  = (isBrowserOnStandby && rawLayer === 'PRIMARY')
+    ? 'LOCAL STANDBY'
+    : (status?.modeLabel ?? (error ? 'OFFLINE CAPTURE' : 'CHECKING…'));
 
   // Pulse animation for non-normal states
   const pulseSx = layer !== 'PRIMARY' ? {

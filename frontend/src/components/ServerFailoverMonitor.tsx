@@ -4,6 +4,7 @@ import { isElectron } from '../services/api';
 
 const KNOWN_SERVERS_KEY = 'hmis_known_servers';
 const FAILOVER_BANNER_KEY = 'hmis_failover_switched_from';
+export const FAILOVER_STANDBY_FLAG_KEY = 'hmis_active_failover_standby';
 const HANDOFF_HASH_PREFIX = '#__hmis_failover=';
 const CHECK_INTERVAL_MS = 8000;
 const PROBE_TIMEOUT_MS = 3000;
@@ -73,6 +74,9 @@ export function applyIncomingFailoverHandoff(): void {
     if (payload?.from && typeof payload.from === 'string') {
       rememberServers([payload.from, window.location.origin]);
       sessionStorage.setItem(FAILOVER_BANNER_KEY, payload.from);
+      sessionStorage.setItem(FAILOVER_STANDBY_FLAG_KEY, 'true');
+    } else if (payload?.isStandby) {
+      sessionStorage.setItem(FAILOVER_STANDBY_FLAG_KEY, 'true');
     }
 
     // Clean the hash from the address bar immediately

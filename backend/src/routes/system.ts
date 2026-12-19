@@ -94,6 +94,8 @@ router.get('/status', (_req: Request, res: Response) => {
     const activeLayer: DbLayer = snapshot?.activeLayer || 'PRIMARY';
 
     const isCloudPrimary = Boolean(process.env.DATABASE_URL?.includes('neon.tech') || process.env.RENDER === 'true');
+    const isStandbyHost = (process.env.SERVER_ROLE || '').trim().toUpperCase() === 'STANDBY';
+    const effectiveLayer: DbLayer = isStandbyHost && activeLayer === 'PRIMARY' ? 'STANDBY' : activeLayer;
 
     // Mode label for the frontend badge
     const modeLabels: Record<DbLayer, string> = {
@@ -105,8 +107,9 @@ router.get('/status', (_req: Request, res: Response) => {
 
     res.json({
       ok:          true,
-      activeLayer: activeLayer,
-      modeLabel:   modeLabels[activeLayer] || 'LOCAL PRIMARY',
+      activeLayer: effectiveLayer,
+      serverRole:  isStandbyHost ? 'STANDBY' : 'PRIMARY',
+      modeLabel:   modeLabels[effectiveLayer] || 'LOCAL PRIMARY',
       layers:      snapshot?.layers || [],
       checkedAt:   snapshot?.checkedAt || new Date().toISOString(),
       hardResetActive: isHardResetActive(),

@@ -317,7 +317,17 @@
 
         if (ok) {
           statusText.textContent = 'Connected to ' + servers[i].name + '! Opening HMIS...';
-          window.location.replace(servers[i].url + '/login');
+          var targetUrl = servers[i].url + '/login';
+          if (i > 0) {
+            try {
+              var handoff = btoa(unescape(encodeURIComponent(JSON.stringify({
+                isStandby: true,
+                knownServers: servers.map(function (s) { return s.url; })
+              }))));
+              targetUrl += '#__hmis_failover=' + handoff;
+            } catch (e) {}
+          }
+          window.location.replace(targetUrl);
           return;
         }
       }
