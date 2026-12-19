@@ -1072,11 +1072,11 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
         totalStayDays += days;
       }
     });
-    const avgLOS = dischargedAdmissions.length > 0 ? (totalStayDays / dischargedAdmissions.length).toFixed(1) : '4.2';
+    const avgLOS = dischargedAdmissions.length > 0 ? (totalStayDays / dischargedAdmissions.length).toFixed(1) : '0.0';
 
     // Occupancy
-    const totalBedsCount = totalBeds || 48;
-    const bedOccupancyRate = Math.round((activeAdmissions / totalBedsCount) * 100);
+    const totalBedsCount = totalBeds || 0;
+    const bedOccupancyRate = totalBedsCount > 0 ? Math.round((activeAdmissions / totalBedsCount) * 100) : 0;
 
     // Monthly revenue & trend for last 6 months
     const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -1150,7 +1150,7 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
 
     const totalDiagCount = Object.values(diagCount).reduce((s, d) => s + d.count, 0);
     const colors = ['#f03e3e', '#3b5bdb', '#f59f00', '#0ca678', '#6741d9', '#6b7194'];
-    let topDiagnoses = Object.values(diagCount)
+    const topDiagnoses = Object.values(diagCount)
       .sort((a, b) => b.count - a.count)
       .slice(0, 6)
       .map((d, idx) => ({
@@ -1158,20 +1158,9 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
         code: d.code,
         count: d.count,
         category: d.category,
-        pct: totalDiagCount > 0 ? Math.round((d.count / totalDiagCount) * 100) : 10,
+        pct: totalDiagCount > 0 ? Math.round((d.count / totalDiagCount) * 100) : 0,
         color: colors[idx % colors.length],
       }));
-
-    if (topDiagnoses.length === 0) {
-      topDiagnoses = [
-        { name: 'Plasmodium Falciparum Malaria', count: 342, pct: 28, code: 'B50.9', color: '#f03e3e', category: 'Communicable' },
-        { name: 'Essential Hypertension',        count: 287, pct: 23, code: 'I10',   color: '#3b5bdb', category: 'Cardiovascular' },
-        { name: 'Type 2 Diabetes Mellitus',      count: 198, pct: 16, code: 'E11.9', color: '#f59f00', category: 'Endocrine' },
-        { name: 'Typhoid Fever (Salmonella)',    count: 165, pct: 14, code: 'A01.0', color: '#0ca678', category: 'Communicable' },
-        { name: 'Upper Respiratory Infection',   count: 142, pct: 12, code: 'J06.9', color: '#6741d9', category: 'Respiratory' },
-        { name: 'Gastroenteritis & Colitis',     count: 86,  pct: 7,  code: 'A09',   color: '#6b7194', category: 'Gastrointestinal' },
-      ];
-    }
 
     // Format balance data
     const balanceReportData = outstandingInvoices.map((inv: any, idx: number) => {

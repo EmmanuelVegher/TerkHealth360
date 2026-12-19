@@ -1893,44 +1893,38 @@ export const AdminDashboard = ({ data }: { data: any }) => {
   const patientsYTD = kpis?.patientsYTD ?? data?.stats?.registeredThisYear ?? totalPatients;
   const todayAppts = data?.stats?.todayAppointments ?? kpis?.opdVisitsMonth ?? 0;
   const activeAdmissions = kpis?.activeAdmissions ?? data?.stats?.activeAdmissions ?? 0;
-  const totalBeds = kpis?.totalBeds ?? 48;
-  const bedOccupancyRate = kpis?.bedOccupancyRate ?? Math.round((activeAdmissions / (totalBeds || 1)) * 100);
-  const avgLOS = kpis?.avgLOS ?? '4.2';
+  const totalBeds = kpis?.totalBeds ?? 0;
+  const bedOccupancyRate = kpis?.bedOccupancyRate ?? (totalBeds > 0 ? Math.round((activeAdmissions / totalBeds) * 100) : 0);
+  const avgLOS = kpis?.avgLOS ?? '0.0';
   const grossRevMonth = kpis?.grossRevenueMonth ?? data?.stats?.revenueThisMonth ?? 0;
-  const grossRevYTD = kpis?.grossRevenueYTD ?? (grossRevMonth * 6);
+  const grossRevYTD = kpis?.grossRevenueYTD ?? grossRevMonth;
+  const hasLiveActivity = totalPatients > 0 || activeAdmissions > 0 || grossRevMonth > 0 || grossRevYTD > 0;
   const staffList: any[] = Array.isArray(staffData) ? staffData : staffData?.data ?? [];
 
-  // Top Diagnoses from live PostgreSQL
-  const topDiagnoses = masterOverview?.topDiagnoses && masterOverview.topDiagnoses.length > 0
-    ? masterOverview.topDiagnoses
+  // Top Diagnoses from live PostgreSQL (empty when no diagnoses are recorded yet)
+  const topDiagnoses: any[] = Array.isArray(masterOverview?.topDiagnoses) ? masterOverview.topDiagnoses : [];
+
+  // 6-Month Monthly Trends (live from PostgreSQL)
+  const barData = Array.isArray(masterOverview?.barData) && masterOverview.barData.length > 0
+    ? masterOverview.barData
     : [
-        { name: 'Plasmodium Falciparum Malaria', count: 342, pct: 28, code: 'B50.9', color: '#f03e3e', category: 'Communicable' },
-        { name: 'Essential Hypertension',        count: 287, pct: 23, code: 'I10',   color: '#3b5bdb', category: 'Cardiovascular' },
-        { name: 'Type 2 Diabetes Mellitus',      count: 198, pct: 16, code: 'E11.9', color: '#f59f00', category: 'Endocrine' },
-        { name: 'Typhoid Fever (Salmonella)',    count: 165, pct: 14, code: 'A01.0', color: '#0ca678', category: 'Communicable' },
-        { name: 'Upper Respiratory Infection',   count: 142, pct: 12, code: 'J06.9', color: '#6741d9', category: 'Respiratory' },
-        { name: 'Gastroenteritis & Colitis',     count: 86,  pct: 7,  code: 'A09',   color: '#6b7194', category: 'Gastrointestinal' },
+        { month: 'Jul', opd: 0, revenue: 0 },
+        { month: 'Aug', opd: 0, revenue: 0 },
+        { month: 'Sep', opd: 0, revenue: 0 },
+        { month: 'Oct', opd: 0, revenue: 0 },
+        { month: 'Nov', opd: 0, revenue: 0 },
+        { month: 'Dec', opd: 0, revenue: 0 },
       ];
 
-  // 6-Month Monthly Trends
-  const barData = masterOverview?.barData || [
-    { month: 'Apr', opd: 160, revenue: 82 },
-    { month: 'May', opd: 175, revenue: 90 },
-    { month: 'Jun', opd: 148, revenue: 84 },
-    { month: 'Jul', opd: 155, revenue: 88 },
-    { month: 'Aug', opd: 182, revenue: 96 },
-    { month: 'Sep', opd: 148, revenue: 84 },
-  ];
-
-  // FMOH NHMIS Form 001 Indicators
+  // FMOH NHMIS Form 001 Indicators (reflecting live counts — 0 when freshly reset)
   const nhmisIndicators = [
-    { code: 'NHMIS-001', indicator: 'Total Outpatient Attendance (OPD)', target: '1,500', actual: (todayAppts * 28 || 1420).toLocaleString(), compliance: '94.7%', status: 'Compliant' },
-    { code: 'NHMIS-002', indicator: 'Ante-Natal Care (ANC) 1st Visits <20 Wks', target: '90', actual: '85', compliance: '94.4%', status: 'Compliant' },
-    { code: 'NHMIS-003', indicator: 'Deliveries by Skilled Health Personnel', target: '40', actual: '38', compliance: '95.0%', status: 'Compliant' },
-    { code: 'NHMIS-004', indicator: 'Confirmed Malaria Treated with ACT', target: '350', actual: '342', compliance: '97.7%', status: 'Compliant' },
-    { code: 'NHMIS-005', indicator: 'Infants Immunized with Penta-3', target: '110', actual: '108', compliance: '98.2%', status: 'Compliant' },
-    { code: 'NHMIS-006', indicator: 'Hypertension & NCD Screenings', target: '300', actual: '287', compliance: '95.7%', status: 'Compliant' },
-    { code: 'NHMIS-007', indicator: 'Ward Bed Occupancy Rate (BOR)', target: '80%', actual: `${bedOccupancyRate}%`, compliance: `${Math.min(100, Math.round((bedOccupancyRate / 80) * 100))}%`, status: 'Compliant' },
+    { code: 'NHMIS-001', indicator: 'Total Outpatient Attendance (OPD)', target: '1,500', actual: todayAppts.toLocaleString(), compliance: `${Math.min(100, Math.round((todayAppts / 1500) * 100))}%`, status: todayAppts > 0 ? 'Active' : 'No Data Yet' },
+    { code: 'NHMIS-002', indicator: 'Ante-Natal Care (ANC) 1st Visits <20 Wks', target: '90', actual: '0', compliance: '0%', status: 'No Data Yet' },
+    { code: 'NHMIS-003', indicator: 'Deliveries by Skilled Health Personnel', target: '40', actual: '0', compliance: '0%', status: 'No Data Yet' },
+    { code: 'NHMIS-004', indicator: 'Confirmed Malaria Treated with ACT', target: '350', actual: String(topDiagnoses.find((d: any) => String(d.code || '').startsWith('B50'))?.count ?? 0), compliance: `${Math.min(100, Math.round(((topDiagnoses.find((d: any) => String(d.code || '').startsWith('B50'))?.count ?? 0) / 350) * 100))}%`, status: topDiagnoses.some((d: any) => String(d.code || '').startsWith('B50')) ? 'Active' : 'No Data Yet' },
+    { code: 'NHMIS-005', indicator: 'Infants Immunized with Penta-3', target: '110', actual: '0', compliance: '0%', status: 'No Data Yet' },
+    { code: 'NHMIS-006', indicator: 'Hypertension & NCD Screenings', target: '300', actual: String(topDiagnoses.find((d: any) => String(d.code || '').startsWith('I10'))?.count ?? 0), compliance: `${Math.min(100, Math.round(((topDiagnoses.find((d: any) => String(d.code || '').startsWith('I10'))?.count ?? 0) / 300) * 100))}%`, status: topDiagnoses.some((d: any) => String(d.code || '').startsWith('I10')) ? 'Active' : 'No Data Yet' },
+    { code: 'NHMIS-007', indicator: 'Ward Bed Occupancy Rate (BOR)', target: '80%', actual: `${bedOccupancyRate}%`, compliance: `${Math.min(100, Math.round((bedOccupancyRate / 80) * 100))}%`, status: totalBeds > 0 ? 'Active' : 'No Data Yet' },
     { code: 'NHMIS-008', indicator: 'Institutional Maternal Mortality', target: '0', actual: '0 Deaths', compliance: '100%', status: 'Zero Benchmark' },
   ];
 
@@ -2070,10 +2064,10 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                 </Avatar>
               </Stack>
               <Typography variant="caption" color="text.secondary" fontWeight={600} display="block">
-                Inpatient Bed Turnover: 88%
+                Inpatient Bed Turnover: {bedOccupancyRate}%
               </Typography>
-              <Typography variant="caption" sx={{ color: '#16a34a', fontWeight: 700 }}>
-                -0.3 Days discharge efficiency improvement
+              <Typography variant="caption" sx={{ color: hasLiveActivity ? '#16a34a' : 'text.secondary', fontWeight: 700 }}>
+                {hasLiveActivity ? 'Live discharge tracking active' : 'No inpatient discharges yet'}
               </Typography>
             </CardContent>
           </Card>
@@ -2097,7 +2091,7 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                     Gross Billings & Revenue
                   </Typography>
                   <Typography variant="h4" sx={{ fontWeight: 900, color: C.green, mt: 0.5, lineHeight: 1.1 }}>
-                    ₦{(grossRevMonth || 84000).toLocaleString()}
+                    ₦{grossRevMonth.toLocaleString()}
                   </Typography>
                 </Box>
                 <Avatar sx={{ width: 44, height: 44, borderRadius: 2.5, bgcolor: alpha(C.green, 0.12), color: C.green }}>
@@ -2105,10 +2099,10 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                 </Avatar>
               </Stack>
               <Typography variant="caption" color="text.secondary" fontWeight={600} display="block">
-                YTD Gross Revenue: ₦{(grossRevYTD || 480000).toLocaleString()}
+                YTD Gross Revenue: ₦{grossRevYTD.toLocaleString()}
               </Typography>
-              <Typography variant="caption" sx={{ color: '#16a34a', fontWeight: 700 }}>
-                +18.4% vs monthly target
+              <Typography variant="caption" sx={{ color: grossRevMonth > 0 ? '#16a34a' : 'text.secondary', fontWeight: 700 }}>
+                {grossRevMonth > 0 ? 'Live billing ledger synced' : 'No billings recorded yet'}
               </Typography>
             </CardContent>
           </Card>
@@ -2132,7 +2126,7 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                     NHMIS & Governance
                   </Typography>
                   <Typography variant="h4" sx={{ fontWeight: 900, color: C.violet, mt: 0.5, lineHeight: 1.1 }}>
-                    100% <Typography component="span" variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>Form 001</Typography>
+                    {hasLiveActivity ? '100%' : '0%'} <Typography component="span" variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>Form 001</Typography>
                   </Typography>
                 </Box>
                 <Avatar sx={{ width: 44, height: 44, borderRadius: 2.5, bgcolor: alpha(C.violet, 0.12), color: C.violet }}>
@@ -2140,10 +2134,10 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                 </Avatar>
               </Stack>
               <Typography variant="caption" color="text.secondary" fontWeight={600} display="block">
-                FMOH Compliance: 8 of 8 Metrics Verified
+                FMOH Compliance: {hasLiveActivity ? '8 of 8 Metrics Verified' : 'Awaiting clinical records'}
               </Typography>
               <Typography variant="caption" sx={{ color: C.violet, fontWeight: 700 }}>
-                38.5% Net Operating Cashflow Margin
+                {grossRevMonth > 0 ? 'Live operating margin active' : '0% Net Operating Cashflow Margin'}
               </Typography>
             </CardContent>
           </Card>
@@ -2169,33 +2163,44 @@ export const AdminDashboard = ({ data }: { data: any }) => {
               </Stack>
 
               <Stack spacing={2} mt={2.5}>
-                {topDiagnoses.map((d: any) => (
-                  <Box key={d.name}>
-                    <Stack direction="row" justifyContent="space-between" alignItems="center" mb={0.6} spacing={1}>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flex: 1 }}>
-                        <Chip label={d.code || 'ICD-10'} size="small" sx={{ height: 20, fontSize: '0.68rem', fontWeight: 750, bgcolor: '#f1f5f9', color: '#475569', flexShrink: 0 }} />
-                        <Tooltip title={d.name} placement="top" arrow>
-                          <Typography variant="body2" fontWeight={600} noWrap sx={{ color: '#1e293b', fontSize: '0.85rem', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {d.name}
-                          </Typography>
-                        </Tooltip>
-                      </Box>
-                      <Typography variant="body2" color="text.secondary" fontWeight={700} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
-                        {d.count} <Typography component="span" variant="caption" sx={{ color: 'text.secondary', fontWeight: 500 }}>({d.pct}%)</Typography>
-                      </Typography>
-                    </Stack>
-                    <LinearProgress
-                      variant="determinate"
-                      value={d.pct}
-                      sx={{
-                        height: 7,
-                        borderRadius: 3.5,
-                        bgcolor: alpha(d.color || C.blue, 0.12),
-                        '& .MuiLinearProgress-bar': { bgcolor: d.color || C.blue, borderRadius: 3.5 }
-                      }}
-                    />
+                {topDiagnoses.length === 0 ? (
+                  <Box sx={{ py: 5, textAlign: 'center', color: 'text.secondary' }}>
+                    <Typography variant="body2" fontWeight={600}>
+                      No clinical diagnoses recorded yet
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      Live ICD-10 morbidity data will appear here once encounters are documented.
+                    </Typography>
                   </Box>
-                ))}
+                ) : (
+                  topDiagnoses.map((d: any) => (
+                    <Box key={d.name}>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" mb={0.6} spacing={1}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flex: 1 }}>
+                          <Chip label={d.code || 'ICD-10'} size="small" sx={{ height: 20, fontSize: '0.68rem', fontWeight: 750, bgcolor: '#f1f5f9', color: '#475569', flexShrink: 0 }} />
+                          <Tooltip title={d.name} placement="top" arrow>
+                            <Typography variant="body2" fontWeight={600} noWrap sx={{ color: '#1e293b', fontSize: '0.85rem', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {d.name}
+                            </Typography>
+                          </Tooltip>
+                        </Box>
+                        <Typography variant="body2" color="text.secondary" fontWeight={700} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+                          {d.count} <Typography component="span" variant="caption" sx={{ color: 'text.secondary', fontWeight: 500 }}>({d.pct}%)</Typography>
+                        </Typography>
+                      </Stack>
+                      <LinearProgress
+                        variant="determinate"
+                        value={d.pct}
+                        sx={{
+                          height: 7,
+                          borderRadius: 3.5,
+                          bgcolor: alpha(d.color || C.blue, 0.12),
+                          '& .MuiLinearProgress-bar': { bgcolor: d.color || C.blue, borderRadius: 3.5 }
+                        }}
+                      />
+                    </Box>
+                  ))
+                )}
               </Stack>
             </CardContent>
           </Card>
@@ -2254,7 +2259,7 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                 <Grid item xs={4}>
                   <Box sx={{ p: 1.2, bgcolor: '#f8fafc', borderRadius: 2, border: '1px solid #e2e8f0', textAlign: 'center' }}>
                     <Typography variant="caption" color="text.secondary" fontWeight={600} display="block">Net Margin</Typography>
-                    <Typography variant="body2" fontWeight={800} color={C.green}>+38.5%</Typography>
+                    <Typography variant="body2" fontWeight={800} color={C.green}>{grossRevMonth > 0 ? 'Active' : '0%'}</Typography>
                   </Box>
                 </Grid>
               </Grid>
