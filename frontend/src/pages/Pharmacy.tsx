@@ -491,10 +491,10 @@ export default function Pharmacy() {
         subtitle: 'Real-Time Clinical Orders · Automated Allergy Checks · Dosage Verification · Priority Queue',
         category: 'Pharmacy Dispensary',
         kpis: [
-          { label: 'Total Prescriptions', value: analytics?.summary?.totalPrescriptions || prescriptions.length || 24, icon: <LocalPharmacy />, color: '#10b981' },
-          { label: 'Dispensed Items', value: analytics?.summary?.totalDispensed || 18, icon: <CheckCircle />, color: '#2f9e44' },
-          { label: 'Verification TAT', value: `${analytics?.summary?.avgTATMinutes || 12}m`, subtitle: 'Avg Turnaround', icon: <AccessTime />, color: '#1c7ed6' },
-          { label: 'Pending Dispense', value: `${pendingDispense || 6} Orders`, subtitle: 'Awaiting Action', icon: <Warning />, color: '#f59f00' },
+          { label: 'Total Prescriptions', value: analytics?.summary?.totalPrescriptions || prescriptions.length || 0, icon: <LocalPharmacy />, color: '#10b981' },
+          { label: 'Dispensed Items', value: analytics?.summary?.totalDispensed || 0, icon: <CheckCircle />, color: '#2f9e44' },
+          { label: 'Verification TAT', value: `${analytics?.summary?.avgTATMinutes || 0}m`, subtitle: 'Avg Turnaround', icon: <AccessTime />, color: '#1c7ed6' },
+          { label: 'Pending Dispense', value: `${pendingDispense || 0} Orders`, subtitle: 'Awaiting Action', icon: <Warning />, color: '#f59f00' },
         ],
       };
     }
@@ -506,10 +506,10 @@ export default function Pharmacy() {
         subtitle: 'Active Pharmaceutical Ingredients · Storage Telemetry · Batch Expiry · Pricing Schedule',
         category: 'Pharmacy Dispensary',
         kpis: [
-          { label: 'Formulary Items', value: inventory.length || 145, subtitle: 'Active Medications', icon: <Inventory2 />, color: '#10b981' },
-          { label: 'Low Stock Alert', value: analytics?.summary?.lowStockItems || 4, subtitle: 'Reorder Level Exceeded', icon: <Warning />, color: '#f59f00' },
-          { label: 'Cold Chain Storage', value: '100% Monitored', subtitle: 'Vaccines & Biologics (2-8°C)', icon: <Vaccines />, color: '#1c7ed6' },
-          { label: 'Formulary Valuation', value: formatNGN(analytics?.summary?.inventoryTotalValue || 28500000), subtitle: 'Gross Stock Value', icon: <Receipt />, color: '#2f9e44' },
+          { label: 'Formulary Items', value: inventory.length || 0, subtitle: 'Active Medications', icon: <Inventory2 />, color: '#10b981' },
+          { label: 'Low Stock Alert', value: analytics?.summary?.lowStockItems || 0, subtitle: 'Reorder Level Exceeded', icon: <Warning />, color: '#f59f00' },
+          { label: 'Cold Chain Storage', value: inventory.length > 0 ? '100% Monitored' : '0% Monitored', subtitle: 'Vaccines & Biologics (2-8°C)', icon: <Vaccines />, color: '#1c7ed6' },
+          { label: 'Formulary Valuation', value: formatNGN(analytics?.summary?.inventoryTotalValue || 0), subtitle: 'Gross Stock Value', icon: <Receipt />, color: '#2f9e44' },
         ],
       };
     }
@@ -521,25 +521,28 @@ export default function Pharmacy() {
         subtitle: 'Narcotics Vault Ledger · Adverse Drug Reactions (ADE) · Clinical Interventions · Regulatory Audit',
         category: 'Pharmacy Dispensary',
         kpis: [
-          { label: 'Controlled Substances', value: analytics?.summary?.controlledSubstancesDispensed || 14, subtitle: 'Narcotics Vault Dispensed', icon: <Shield />, color: '#10b981' },
-          { label: 'Adverse Events (ADE)', value: analytics?.summary?.adesCount || 2, subtitle: 'Pharmacovigilance Logs', icon: <Warning />, color: '#e03131' },
-          { label: 'Clinical Interventions', value: analytics?.summary?.interventionsCount || 8, subtitle: 'Dose / Drug Alerts', icon: <Build />, color: '#ae3ec9' },
-          { label: 'Regulatory Audit', value: '100% Passed', subtitle: 'NAFDAC & PCN Compliant', icon: <Verified />, color: '#2f9e44' },
+          { label: 'Controlled Substances', value: analytics?.summary?.controlledSubstancesDispensed || 0, subtitle: 'Narcotics Vault Dispensed', icon: <Shield />, color: '#10b981' },
+          { label: 'Adverse Events (ADE)', value: analytics?.summary?.adesCount || 0, subtitle: 'Pharmacovigilance Logs', icon: <Warning />, color: '#e03131' },
+          { label: 'Clinical Interventions', value: analytics?.summary?.interventionsCount || 0, subtitle: 'Dose / Drug Alerts', icon: <Build />, color: '#ae3ec9' },
+          { label: 'Regulatory Audit', value: (analytics?.summary?.controlledSubstancesDispensed || analytics?.summary?.interventionsCount) ? '100% Passed' : '0% Audited', subtitle: 'NAFDAC & PCN Compliant', icon: <Verified />, color: '#2f9e44' },
         ],
       };
     }
 
     // 4. Operations & Finance
     if (path === '/pharmacy/operations' || path === '/pharmacy/finance') {
+      const summaryAny = analytics?.summary as any;
+      const dailySales = Number(summaryAny?.dailyRevenue || summaryAny?.totalSales || 0);
+      const avgTat = Number(analytics?.summary?.avgTATMinutes || 0);
       return {
         title: 'Dispensary Financial Ledger & Operational Analytics',
         subtitle: 'Daily Pharmacy Revenue · Payment Reconciliation · Insurance Claims Sync · Turnaround Metrics',
         category: 'Pharmacy Dispensary',
         kpis: [
-          { label: 'Daily Dispensary Sales', value: formatNGN(4850000), subtitle: 'Cash & E-Wallet Collections', icon: <BarChart />, color: '#10b981' },
-          { label: 'Insurance Claims Sync', value: '98.5% Approved', subtitle: 'NHIA / HMO Pre-Auth Sync', icon: <CheckCircle />, color: '#2f9e44' },
-          { label: 'Avg Dispense TAT', value: '4.2 Mins', subtitle: 'Window Counter Efficiency', icon: <AccessTime />, color: '#1c7ed6' },
-          { label: 'Monthly Revenue Target', value: '104.2% Met', subtitle: 'Exceeding Budget Target', icon: <Receipt />, color: '#ae3ec9' },
+          { label: 'Daily Dispensary Sales', value: formatNGN(dailySales), subtitle: 'Cash & E-Wallet Collections', icon: <BarChart />, color: '#10b981' },
+          { label: 'Insurance Claims Sync', value: dailySales > 0 ? 'Active' : '0% Approved', subtitle: 'NHIA / HMO Pre-Auth Sync', icon: <CheckCircle />, color: '#2f9e44' },
+          { label: 'Avg Dispense TAT', value: `${avgTat} Mins`, subtitle: 'Window Counter Efficiency', icon: <AccessTime />, color: '#1c7ed6' },
+          { label: 'Monthly Revenue Target', value: dailySales > 0 ? 'Tracking' : '0% Met', subtitle: 'Budget Target Progress', icon: <Receipt />, color: '#ae3ec9' },
         ],
       };
     }
@@ -565,10 +568,10 @@ export default function Pharmacy() {
       subtitle: 'Prescription Queue · Medication Catalog · Safety & Narcotics · Dispensary Financials',
       category: 'Pharmacy Dispensary',
       kpis: [
-        { label: 'Total Prescriptions', value: analytics?.summary?.totalPrescriptions || prescriptions.length || 24, icon: <LocalPharmacy />, color: '#10b981' },
-        { label: 'Dispensed Items', value: analytics?.summary?.totalDispensed || 18, icon: <CheckCircle />, color: '#2f9e44' },
-        { label: 'Verification TAT', value: `${analytics?.summary?.avgTATMinutes || 12}m`, subtitle: 'Avg Turnaround', icon: <AccessTime />, color: '#1c7ed6' },
-        { label: 'Low Stock Items', value: analytics?.summary?.lowStockItems || 4, subtitle: 'Stock Alerts', icon: <Warning />, color: '#f59f00' },
+        { label: 'Total Prescriptions', value: analytics?.summary?.totalPrescriptions || prescriptions.length || 0, icon: <LocalPharmacy />, color: '#10b981' },
+        { label: 'Dispensed Items', value: analytics?.summary?.totalDispensed || 0, icon: <CheckCircle />, color: '#2f9e44' },
+        { label: 'Verification TAT', value: `${analytics?.summary?.avgTATMinutes || 0}m`, subtitle: 'Avg Turnaround', icon: <AccessTime />, color: '#1c7ed6' },
+        { label: 'Low Stock Items', value: analytics?.summary?.lowStockItems || 0, subtitle: 'Stock Alerts', icon: <Warning />, color: '#f59f00' },
       ],
     };
   };

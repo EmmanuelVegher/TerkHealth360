@@ -5767,13 +5767,15 @@ router.get('/organogram', async (req: Request, res: Response) => {
   }
 });
 
-// Auto-synchronize all initial approved leave shifts to designated relief officers
-try {
-  leaveRequests.filter(l => l.status === 'APPROVED' || l.status === 'Approved').forEach(l => {
-    reallocateLeaveShiftsToReliever(l);
-  });
-} catch (e) {
-  console.error('Error synchronizing initial leave shifts to relievers:', e);
+// Auto-synchronize all initial approved leave shifts to designated relief officers (skip when Hard Reset is active)
+if (!isHardResetActive()) {
+  try {
+    leaveRequests.filter(l => l.status === 'APPROVED' || l.status === 'Approved').forEach(l => {
+      reallocateLeaveShiftsToReliever(l);
+    });
+  } catch (e) {
+    console.error('Error synchronizing initial leave shifts to relievers:', e);
+  }
 }
 
 export function resetHRMemoryState() {
@@ -5783,6 +5785,7 @@ export function resetHRMemoryState() {
   attendanceLogs.length = 0;
   leaveRequests.length = 0;
   appraisals.length = 0;
+  cpdCourses.length = 0;
   cpdRecords.length = 0;
   payrollHistory.length = 0;
   adminTimesheets.length = 0;

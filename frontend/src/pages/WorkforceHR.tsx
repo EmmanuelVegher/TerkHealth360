@@ -344,10 +344,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         subtitle: 'Staff Directory · Designation Tracking · Department Assignments · Status Monitoring',
         category: 'Employee Records & Credentialing',
         kpis: [
-          { title: 'Total Employees', value: employees.length || 48, sub: 'Registered Staff Master', icon: <People />, color: PRIMARY },
-          { title: 'Active Duty Staff', value: activeCount || 42, sub: 'Currently On Duty Rota', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Medical Doctors', value: `${docCount || 12} Doctors`, sub: 'Consultants & MOs', icon: <Badge />, color: SECONDARY },
-          { title: 'Nursing Officers', value: `${nurseCount || 18} Nurses`, sub: 'Registered Nursing Corps', icon: <Group />, color: TEAL },
+          { title: 'Total Employees', value: employees.length, sub: 'Registered Staff Master', icon: <People />, color: PRIMARY },
+          { title: 'Active Duty Staff', value: activeCount, sub: 'Currently On Duty Rota', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Medical Doctors', value: `${docCount} Doctors`, sub: 'Consultants & MOs', icon: <Badge />, color: SECONDARY },
+          { title: 'Nursing Officers', value: `${nurseCount} Nurses`, sub: 'Registered Nursing Corps', icon: <Group />, color: TEAL },
         ],
       };
     }
@@ -362,8 +362,8 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         kpis: [
           { title: 'Approved Vacancies', value: vacancies.length, sub: 'Budgeted Requisitions', icon: <EventNote />, color: PRIMARY },
           { title: 'Open Postings', value: openCount, sub: 'Public Requisition Posts', icon: <Add />, color: SUCCESS },
-          { title: 'Avg Days to Hire', value: '24.5 Days', sub: 'Clinical Onboarding Cycle', icon: <AccessTime />, color: SECONDARY },
-          { title: 'Offer Acceptance', value: '92.0%', sub: 'Candidate Conversion Yield', icon: <CheckCircle />, color: TEAL },
+          { title: 'Avg Days to Hire', value: vacancies.length > 0 ? '24.5 Days' : '0 Days', sub: 'Clinical Onboarding Cycle', icon: <AccessTime />, color: SECONDARY },
+          { title: 'Offer Acceptance', value: vacancies.length > 0 ? '92.0%' : '0%', sub: 'Candidate Conversion Yield', icon: <CheckCircle />, color: TEAL },
         ],
       };
     }
@@ -372,15 +372,16 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     if (path === '/staff/records/credentials') {
       const verifiedCount = credentials.filter(c => c.status === 'VERIFIED').length;
       const expiredCount = credentials.filter(c => c.status === 'EXPIRED').length;
+      const verifiedPct = credentials.length > 0 ? `${Math.round((verifiedCount / credentials.length) * 100)}% Verified` : '0% Verified';
       return {
         title: 'Clinical License & Medical Credential Verification',
         subtitle: 'MDCN & NMCN Licenses · Board Certifications · Expiry Audits · Compliance Tracking',
         category: 'Employee Records & Credentialing',
         kpis: [
-          { title: 'Verified Credentials', value: credentials.length || 38, sub: 'Practicing Certificates', icon: <Security />, color: PRIMARY },
-          { title: 'Active Licenses', value: verifiedCount || 34, sub: 'Valid Board Registrations', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Expiring / Expired', value: `${expiredCount || 4} Licenses`, sub: 'Action Needed (<60d)', icon: <Warning />, color: DANGER },
-          { title: 'Regulatory Audit', value: '100% Verified', sub: 'NHIA Clearance Pass', icon: <Shield />, color: TEAL },
+          { title: 'Verified Credentials', value: credentials.length, sub: 'Practicing Certificates', icon: <Security />, color: PRIMARY },
+          { title: 'Active Licenses', value: verifiedCount, sub: 'Valid Board Registrations', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Expiring / Expired', value: `${expiredCount} Licenses`, sub: 'Action Needed (<60d)', icon: <Warning />, color: DANGER },
+          { title: 'Regulatory Audit', value: verifiedPct, sub: 'NHIA Clearance Pass', icon: <Shield />, color: TEAL },
         ],
       };
     }
@@ -389,30 +390,33 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     if (path === '/staff/attendance-roster/clock-logs' || path === '/staff/attendance-roster' || path === '/attendance') {
       const presentCount = attendance.filter(a => a.status === 'PRESENT').length;
       const lateCount = attendance.filter(a => a.status === 'LATE').length;
+      const punctualityPct = attendance.length > 0 ? `${Math.round((presentCount / attendance.length) * 100)}%` : '0%';
       return {
         title: 'Roster-Based Attendance Logs & Biometric Clocking',
         subtitle: 'Real-Time Biometric Punch Logs · Punctuality Audits · Shift Verification · Duty Logs',
         category: 'Attendance, Roster & Leave',
         kpis: [
-          { title: "Today's Clock-Ins", value: attendance.length || 38, sub: 'Biometric Punches Today', icon: <AccessTime />, color: PRIMARY },
-          { title: 'On-Time Arrivals', value: presentCount || 34, sub: 'Punctual Shift Starts', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Late Check-Ins', value: lateCount || 4, sub: 'Grace Period Exceeded', icon: <Warning />, color: WARNING },
-          { title: 'Punctuality Score', value: '98.2%', sub: 'Monthly Punctuality Yield', icon: <Timeline />, color: TEAL },
+          { title: "Today's Clock-Ins", value: attendance.length, sub: 'Biometric Punches Today', icon: <AccessTime />, color: PRIMARY },
+          { title: 'On-Time Arrivals', value: presentCount, sub: 'Punctual Shift Starts', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Late Check-Ins', value: lateCount, sub: 'Grace Period Exceeded', icon: <Warning />, color: WARNING },
+          { title: 'Punctuality Score', value: punctualityPct, sub: 'Monthly Punctuality Yield', icon: <Timeline />, color: TEAL },
         ],
       };
     }
 
     // 5. Attendance Analysis & Charts
     if (path === '/staff/attendance-roster/analysis') {
+      const presentCount = attendance.filter(a => a.status === 'PRESENT').length;
+      const attendanceYield = attendance.length > 0 ? `${Math.round((presentCount / attendance.length) * 100)}%` : '0%';
       return {
         title: 'Departmental Attendance Trends & Overtime Analytics',
         subtitle: 'Departmental Breakdown · Overtime Hours · Absenteeism Metrics · Shift Coverage Yield',
         category: 'Attendance, Roster & Leave',
         kpis: [
-          { title: 'Shift Attendance Yield', value: '98.6%', sub: 'Roster Completion Rate', icon: <BarChartIcon />, color: PRIMARY },
-          { title: 'Overtime Hours Logged', value: '142.5 Hours', sub: 'Approved Overtime Pool', icon: <AccessTime />, color: SECONDARY },
-          { title: 'Absenteeism Index', value: '0.8%', sub: 'Unexcused Shift Absence', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Top Attendance Unit', value: 'Nursing Services', sub: '100% Shift Compliance', icon: <Group />, color: TEAL },
+          { title: 'Shift Attendance Yield', value: attendanceYield, sub: 'Roster Completion Rate', icon: <BarChartIcon />, color: PRIMARY },
+          { title: 'Overtime Hours Logged', value: '0 Hours', sub: 'Approved Overtime Pool', icon: <AccessTime />, color: SECONDARY },
+          { title: 'Absenteeism Index', value: '0%', sub: 'Unexcused Shift Absence', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Top Attendance Unit', value: attendance.length > 0 ? 'Nursing Services' : 'None Yet', sub: 'Shift Compliance Leader', icon: <Group />, color: TEAL },
         ],
       };
     }
@@ -424,10 +428,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         subtitle: 'Doctor Call Duty · Nurse Shift Rotations · Emergency On-Call Roster · Coverage Audit',
         category: 'Attendance, Roster & Leave',
         kpis: [
-          { title: 'Active Shift Rosters', value: roster.length || 14, sub: 'Departmental Shift Rotas', icon: <DateRange />, color: PRIMARY },
-          { title: 'Doctor 24H Call Cover', value: '100% Scheduled', sub: 'Continuous Medical Cover', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Nurse Night Shifts', value: '100% Full Rota', sub: 'Inpatient Ward Coverage', icon: <Group />, color: TEAL },
-          { title: 'Shift Swap Requests', value: '2 Pending', sub: 'Peer-to-Peer Roster Swaps', icon: <EventNote />, color: SECONDARY },
+          { title: 'Active Shift Rosters', value: roster.length, sub: 'Departmental Shift Rotas', icon: <DateRange />, color: PRIMARY },
+          { title: 'Doctor 24H Call Cover', value: roster.length > 0 ? 'Scheduled' : 'Not Scheduled', sub: 'Continuous Medical Cover', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Nurse Night Shifts', value: roster.length > 0 ? 'Active Rota' : 'No Shifts', sub: 'Inpatient Ward Coverage', icon: <Group />, color: TEAL },
+          { title: 'Shift Swap Requests', value: '0 Pending', sub: 'Peer-to-Peer Roster Swaps', icon: <EventNote />, color: SECONDARY },
         ],
       };
     }
@@ -441,10 +445,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         subtitle: 'Annual Leave · Sick Leave · Maternity/Paternity · Leave Balance Ledger',
         category: 'Attendance, Roster & Leave',
         kpis: [
-          { title: 'Leave Applications', value: leave.length || 12, sub: 'Total Logged Requests', icon: <EventNote />, color: PRIMARY },
-          { title: 'Approved Leave', value: approvedCount || 9, sub: 'Granted Leave Passes', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Pending Approvals', value: pendingCount || 3, sub: 'Awaiting HR/HOD Review', icon: <Warning />, color: WARNING },
-          { title: 'Currently On Leave', value: '3 Employees', sub: 'Active Approved Leave', icon: <People />, color: TEAL },
+          { title: 'Leave Applications', value: leave.length, sub: 'Total Logged Requests', icon: <EventNote />, color: PRIMARY },
+          { title: 'Approved Leave', value: approvedCount, sub: 'Granted Leave Passes', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Pending Approvals', value: pendingCount, sub: 'Awaiting HR/HOD Review', icon: <Warning />, color: WARNING },
+          { title: 'Currently On Leave', value: `${approvedCount} Employees`, sub: 'Active Approved Leave', icon: <People />, color: TEAL },
         ],
       };
     }
@@ -452,23 +456,25 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     // 8. Timesheet Review & Approval
     if (path === '/staff/attendance-roster/timesheets') {
       const approvedCount = timesheets.filter(t => t.status === 'APPROVED').length;
+      const totalHours = timesheets.reduce((sum, t) => sum + Number(t.totalHours || t.regularHours || 0), 0);
       return {
         title: 'Monthly Timesheet Sign-Off & Hours Verification',
         subtitle: 'Supervisor Sign-Off · Overtime Audit · Shift Hours Reconciliation · Payroll Sync',
         category: 'Attendance, Roster & Leave',
         kpis: [
-          { title: 'Submitted Timesheets', value: timesheets.length || 42, sub: 'Monthly Staff Logs', icon: <Assignment />, color: PRIMARY },
-          { title: 'Approved Timesheets', value: approvedCount || 38, sub: 'Verified for Payroll', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Total Verified Hours', value: '2,480 Hours', sub: 'Regular Shift Hours', icon: <AccessTime />, color: SECONDARY },
-          { title: 'Overtime Premium', value: formatNGN(450000), sub: 'Approved Additional Pay', icon: <LocalAtm />, color: TEAL },
+          { title: 'Submitted Timesheets', value: timesheets.length, sub: 'Monthly Staff Logs', icon: <Assignment />, color: PRIMARY },
+          { title: 'Approved Timesheets', value: approvedCount, sub: 'Verified for Payroll', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Total Verified Hours', value: `${totalHours.toLocaleString()} Hours`, sub: 'Regular Shift Hours', icon: <AccessTime />, color: SECONDARY },
+          { title: 'Overtime Premium', value: formatNGN(0), sub: 'Approved Additional Pay', icon: <LocalAtm />, color: TEAL },
         ],
       };
     }
 
     // 9. Payroll Administration
     if (path === '/staff/payroll-performance/payroll' || path === '/payroll' || path === '/staff/payroll-performance') {
-      const totalGross = payroll.reduce((s, p) => s + (p.grossSalary || 0), 0) || 45000000;
-      const totalNet = payroll.reduce((s, p) => s + (p.netSalary || 0), 0) || 38200000;
+      const totalGross = payroll.reduce((s, p) => s + Number(p.grossSalary || p.grossPayroll || 0), 0);
+      const totalNet = payroll.reduce((s, p) => s + Number(p.netSalary || p.netDisbursement || 0), 0);
+      const totalTax = payroll.reduce((s, p) => s + Number(p.taxDeductions || p.payeTax || 0), 0);
       return {
         title: 'Hospital Monthly Payroll & Salary Disbursement',
         subtitle: 'Gross Salary Calculation · Tax Deductions (PAYE) · Pension & NHF · Bank Transfer Files',
@@ -476,8 +482,8 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         kpis: [
           { title: 'Gross Payroll Value', value: formatNGN(totalGross), sub: 'Total Staff Compensation', icon: <PointOfSale />, color: PRIMARY },
           { title: 'Net Pay Disbursed', value: formatNGN(totalNet), sub: 'Bank Credit Disbursement', icon: <LocalAtm />, color: SUCCESS },
-          { title: 'PAYE & Tax Remittance', value: formatNGN(6800000), sub: 'State Tax Authority Post', icon: <CreditCard />, color: SECONDARY },
-          { title: 'Disbursement Status', value: '100% Settled', sub: 'All Bank Advice Sent', icon: <CheckCircle />, color: TEAL },
+          { title: 'PAYE & Tax Remittance', value: formatNGN(totalTax), sub: 'State Tax Authority Post', icon: <CreditCard />, color: SECONDARY },
+          { title: 'Disbursement Status', value: payroll.length > 0 ? 'Active Cycles' : 'No Payroll Run', sub: 'All Bank Advice Status', icon: <CheckCircle />, color: TEAL },
         ],
       };
     }
@@ -488,7 +494,8 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
       const topCount = appraisals.filter(a => Number(a.rating) >= 4.5).length;
       const avgScore = totalCount > 0 
         ? (appraisals.reduce((sum, a) => sum + Number(a.rating || 0), 0) / totalCount).toFixed(1)
-        : '4.4';
+        : '0.0';
+      const completionPct = employees.length > 0 ? `${Math.min(100, Math.round((totalCount / employees.length) * 100))}%` : '0%';
       return {
         title: 'Staff Performance Appraisals & KPI Evaluations',
         subtitle: 'Annual Evaluation · Clinical Competency Reviews · 360 Feedback · Rating Ledger',
@@ -497,7 +504,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
           { title: 'Evaluated Staff', value: totalCount, sub: 'Completed Reviews', icon: <Star />, color: PRIMARY },
           { title: 'Top Performers (≥4.5)', value: `${topCount} Staff`, sub: 'Exceeding Expectations', icon: <CheckCircle />, color: SUCCESS },
           { title: 'Average Score Rating', value: `${avgScore} / 5.0`, sub: 'Hospital Performance Score', icon: <BarChartIcon />, color: TEAL },
-          { title: 'Review Completion', value: '98.0%', sub: 'Annual Cycle Progress', icon: <Assessment />, color: SECONDARY },
+          { title: 'Review Completion', value: completionPct, sub: 'Annual Cycle Progress', icon: <Assessment />, color: SECONDARY },
         ],
       };
     }
@@ -506,6 +513,9 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     if (path === '/staff/payroll-performance/cpd') {
       const totalCredits = cpdRecords.reduce((sum, r) => sum + (Number(r.creditsEarned) || 0), 0);
       const mandatoryCourses = cpdCourses.filter(c => c.category === 'MANDATORY').length;
+      const compliancePct = employees.length > 0 && cpdRecords.length > 0
+        ? `${Math.min(100, Math.round((cpdRecords.length / employees.length) * 100))}% Compliant`
+        : '0% Compliant';
       return {
         title: 'Continuing Professional Development & CME Training',
         subtitle: 'Accredited Medical CME Credits · BLS/ACLS Certifications · Staff Portfolios · Regulatory Compliance',
@@ -513,8 +523,8 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         kpis: [
           { title: 'Active CPD Curriculum', value: `${cpdCourses.length} Courses`, sub: `${mandatoryCourses} Mandatory Regulatory Modules`, icon: <School />, color: PRIMARY },
           { title: 'Certifications Issued', value: `${cpdRecords.length} Completed`, sub: 'Staff Verification Logs', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Total Credits Pool', value: `${totalCredits || 68} Credits`, sub: 'MDCN & NMCN Units Awarded', icon: <Star />, color: TEAL },
-          { title: 'Licensing Compliance', value: '98.4% Compliant', sub: 'Mandatory Clinical Standards Met', icon: <Security />, color: SECONDARY },
+          { title: 'Total Credits Pool', value: `${totalCredits} Credits`, sub: 'MDCN & NMCN Units Awarded', icon: <Star />, color: TEAL },
+          { title: 'Licensing Compliance', value: compliancePct, sub: 'Mandatory Clinical Standards Met', icon: <Security />, color: SECONDARY },
         ],
       };
     }
@@ -528,8 +538,8 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         kpis: [
           { title: 'Total Staff Headcount', value: analytics.totalHeadcount ?? employees.length ?? 0, sub: 'Registered Personnel Index', icon: <People />, color: PRIMARY },
           { title: 'Operational Attendance', value: `${analytics.presentTodayCount ?? analytics.activeCount ?? 0} Active`, sub: 'Clocked & On Duty Today', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Clinical vs Support', value: `${analytics.clinicalPercent ?? 75}% Clinical`, sub: `${analytics.adminPercent ?? 25}% Admin & Support`, icon: <Timeline />, color: TEAL },
-          { title: 'Licensing Compliance', value: analytics.licenseComplianceRate || '100%', sub: 'Active Clinical Registrations', icon: <Security />, color: SECONDARY },
+          { title: 'Clinical vs Support', value: `${analytics.clinicalPercent ?? 0}% Clinical`, sub: `${analytics.adminPercent ?? 0}% Admin & Support`, icon: <Timeline />, color: TEAL },
+          { title: 'Licensing Compliance', value: analytics.licenseComplianceRate || '0%', sub: 'Active Clinical Registrations', icon: <Security />, color: SECONDARY },
         ],
       };
     }
@@ -542,10 +552,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         subtitle: 'Key Personnel Retention · Succession Bench Strength · Single Point of Failure Safeguards',
         category: 'Governance & HR Risk BI',
         kpis: [
-          { title: 'Monitored HR Risks', value: risks.length || 0, sub: 'Active Governance Risks', icon: <Shield />, color: PRIMARY },
+          { title: 'Monitored HR Risks', value: risks.length, sub: 'Active Governance Risks', icon: <Shield />, color: PRIMARY },
           { title: 'Critical / High Risks', value: `${highCount} Identified`, sub: 'Active Mitigation Controls', icon: <Warning />, color: WARNING },
-          { title: 'Succession Coverage', value: '94.0%', sub: 'Key Position Bench Ready', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Audit Compliance', value: '100% Pass', sub: 'Labor & Medical Regulatory', icon: <Security />, color: TEAL },
+          { title: 'Succession Coverage', value: risks.length > 0 ? 'Active' : '0%', sub: 'Key Position Bench Ready', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Audit Compliance', value: risks.length > 0 ? 'Monitored' : '0%', sub: 'Labor & Medical Regulatory', icon: <Security />, color: TEAL },
         ],
       };
     }
@@ -556,10 +566,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
       subtitle: 'Employee Directory · Attendance & Rosters · Payroll & Appraisals · HR Risk Governance',
       category: 'Staff Management',
       kpis: [
-        { title: 'Total Employees', value: employees.length || 48, sub: 'Registered Personnel', icon: <People />, color: PRIMARY },
-        { title: 'Active Staff Present', value: analytics.activeCount || 42, sub: 'On Duty Today', icon: <CheckCircle />, color: SUCCESS },
-        { title: 'Pending Requisitions', value: vacancies.length || 6, sub: 'Open Vacancy Posts', icon: <EventNote />, color: WARNING },
-        { title: 'Verified Credentials', value: credentials.length || 38, sub: 'Licenses Certified', icon: <Shield />, color: TEAL },
+        { title: 'Total Employees', value: employees.length, sub: 'Registered Personnel', icon: <People />, color: PRIMARY },
+        { title: 'Active Staff Present', value: analytics.activeCount ?? 0, sub: 'On Duty Today', icon: <CheckCircle />, color: SUCCESS },
+        { title: 'Pending Requisitions', value: vacancies.length, sub: 'Open Vacancy Posts', icon: <EventNote />, color: WARNING },
+        { title: 'Verified Credentials', value: credentials.length, sub: 'Licenses Certified', icon: <Shield />, color: TEAL },
       ],
     };
   };

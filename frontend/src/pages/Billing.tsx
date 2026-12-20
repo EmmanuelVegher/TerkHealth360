@@ -1340,7 +1340,7 @@ const Billing = () => {
         subtitle: 'Hospital Fee Schedules · NHIA Tariffs · HMO Multipliers · Billable Service Registry',
         category: 'Internal Banking',
         kpis: [
-          { title: 'Billable Services', value: chargeMaster.length || 16, sub: 'Active Fee Items', icon: <Receipt />, color: PRIMARY },
+          { title: 'Billable Services', value: chargeMaster.length || 0, sub: 'Active Fee Items', icon: <Receipt />, color: PRIMARY },
           { title: 'Consultation Rates', value: '2 Plans', sub: 'GP & Specialist Rates', icon: <LocalAtm />, color: SECONDARY },
           { title: 'Lab & Diagnostics', value: '2 Procedures', sub: 'FBC & LFT Panels', icon: <Assessment />, color: TEAL },
           { title: 'Inpatient & Surgery', value: '2 Procedures', sub: 'Theatre & Ward Rates', icon: <AccountBalance />, color: SUCCESS },
@@ -1362,7 +1362,7 @@ const Billing = () => {
         category: 'Internal Banking',
         kpis: [
           { title: 'Pending Patient Bills', value: invoices.filter(i => i.status !== 'PAID' && i.status !== 'CANCELLED' && !isExemptInvoice(i)).length, sub: 'Awaiting Cashier', icon: <Receipt />, color: WARNING },
-          { title: 'Total Invoices', value: invoices.length || 63, sub: 'Generated Invoices', icon: <Receipt />, color: PRIMARY },
+          { title: 'Total Invoices', value: invoices.length || 0, sub: 'Generated Invoices', icon: <Receipt />, color: PRIMARY },
           {
             title: 'Total Billed Amount',
             value: formatNGN(grossBilled),
@@ -1394,7 +1394,7 @@ const Billing = () => {
         subtitle: 'Outpatient Billing · Inpatient Summaries · Itemized Invoices · Payment Status',
         category: 'Billing & Charge Capture',
         kpis: [
-          { title: 'Total Invoices', value: invoices.length || 63, sub: 'Generated Invoices', icon: <Receipt />, color: PRIMARY },
+          { title: 'Total Invoices', value: invoices.length || 0, sub: 'Generated Invoices', icon: <Receipt />, color: PRIMARY },
           {
             title: 'Total Billed Amount',
             value: formatNGN(grossBilled),
@@ -1412,7 +1412,7 @@ const Billing = () => {
           {
             title: 'Total Refunds Issued',
             value: formatNGN(approvedRefundsTotal),
-            sub: `${refunds.filter(r => r.status === 'APPROVED').length || 1} Settled Reversals`,
+            sub: `${refunds.filter(r => r.status === 'APPROVED').length || 0} Settled Reversals`,
             icon: <Undo />,
             color: TEAL
           },
@@ -1474,10 +1474,10 @@ const Billing = () => {
         subtitle: 'Multi-Method Checkout · E-Wallet Deductions · POS Terminals · Instant Receipts',
         category: 'Cashier Operations',
         kpis: [
-          { title: 'Pending Checkout', value: pendingCheckout || 1, sub: 'Invoices Awaiting Checkout', icon: <CreditCard />, color: WARNING },
+          { title: 'Pending Checkout', value: pendingCheckout || 0, sub: 'Invoices Awaiting Checkout', icon: <CreditCard />, color: WARNING },
           { title: "Today's Cash Collection", value: formatNGN(cashPaymentsTotal), sub: 'Physical Currency In Till', icon: <LocalAtm />, color: SUCCESS },
           { title: 'POS / Transfer Inflow', value: formatNGN(digitalPaymentsTotal), sub: `POS: ${formatNGN(posPaymentsTotal)} · Transfer: ${formatNGN(transferPaymentsTotal)}`, icon: <Payment />, color: PRIMARY },
-          { title: 'Cashier Shift Terminal', value: `${activeOpenShiftsCount || 2} Shifts Active`, sub: 'All Tills Balanced & Verified', icon: <CheckCircle />, color: TEAL },
+          { title: 'Cashier Shift Terminal', value: `${activeOpenShiftsCount || 0} Shifts Active`, sub: 'All Tills Balanced & Verified', icon: <CheckCircle />, color: TEAL },
         ],
       };
     }
@@ -1492,7 +1492,7 @@ const Billing = () => {
         subtitle: 'End-of-Shift Reconciliation · Cash Till Count · Vault Transfer Logs · Discrepancy Audits',
         category: 'Cashier Operations',
         kpis: [
-          { title: 'Active Cashier Shifts', value: activeOpenShiftsCount || 2, sub: 'Logged Cashier Tills', icon: <Group />, color: PRIMARY },
+          { title: 'Active Cashier Shifts', value: activeOpenShiftsCount || 0, sub: 'Logged Cashier Tills', icon: <Group />, color: PRIMARY },
           { title: 'Expected Till Total', value: formatNGN(totalExpectedTill), sub: 'Physical Till + Opening Float', icon: <AccountBalance />, color: SECONDARY },
           { title: 'Cash Till Variance', value: formatNGN(totalVariance), sub: 'Balanced Zero Discrepancy', icon: <CheckCircle />, color: SUCCESS },
           { title: 'Vault Drop Status', value: 'Reconciled', sub: 'Safe Deposit Logged', icon: <Shield />, color: TEAL },
@@ -1510,7 +1510,7 @@ const Billing = () => {
         subtitle: 'Master Payment Register · Receipt Search · Transaction Audit Trail · Re-Print Controls',
         category: 'Cashier Operations',
         kpis: [
-          { title: 'Payments Logged', value: payments.length || 114, sub: 'Master Payment Receipts', icon: <Receipt />, color: PRIMARY },
+          { title: 'Payments Logged', value: payments.length || 0, sub: 'Master Payment Receipts', icon: <Receipt />, color: PRIMARY },
           { title: 'Cash Payments', value: `${cashPaymentsCount} Receipts`, sub: `Physical Currency (${formatNGN(cashPaymentsTotal)})`, icon: <LocalAtm />, color: SUCCESS },
           { title: 'Card & Electronic', value: `${cardPaymentsCount} Receipts`, sub: `POS / Transfer (${formatNGN(digitalPaymentsTotal)})`, icon: <CreditCard />, color: SECONDARY },
           { title: 'Audit Integrity', value: '100% Verified', sub: 'Immutable Receipts Log', icon: <Shield />, color: TEAL },
@@ -1540,9 +1540,9 @@ const Billing = () => {
         subtitle: 'NHIA Scheme Batches · HMO Claim Bundles · Enrollee Authorization · Pre-Claim Vetting',
         category: 'Insurance & Claims',
         kpis: [
-          { title: 'Batched Claims', value: claims.length || 1, sub: 'Submitted HMO Batches', icon: <Receipt />, color: PRIMARY },
+          { title: 'Batched Claims', value: claims.length || 0, sub: 'Submitted HMO Batches', icon: <Receipt />, color: PRIMARY },
           { title: 'Total Claimed Value', value: formatNGN(1250000), sub: 'Gross Insurance Billing', icon: <AccountBalance />, color: SECONDARY },
-          { title: 'Approved Claims', value: claims.filter(c => c.status === 'APPROVED').length || 1, sub: 'Cleared Claims', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Approved Claims', value: claims.filter(c => c.status === 'APPROVED').length || 0, sub: 'Cleared Claims', icon: <CheckCircle />, color: SUCCESS },
           { title: 'Claims Denial Rate', value: '0.0%', sub: 'Zero Rejected Claims', icon: <Shield />, color: TEAL },
         ],
       };
@@ -1570,7 +1570,7 @@ const Billing = () => {
         subtitle: 'Registered Payers · SLA Terms · Customized Fee Tables · Copay Configurations',
         category: 'Insurance & Claims',
         kpis: [
-          { title: 'Registered Payers', value: payers.length || 3, sub: 'NHIA & Managed HMOs', icon: <Business />, color: PRIMARY },
+          { title: 'Registered Payers', value: payers.length || 0, sub: 'NHIA & Managed HMOs', icon: <Business />, color: PRIMARY },
           { title: 'Active Tariff Plans', value: '4 Fee Schedules', sub: 'Custom Contract Rates', icon: <Receipt />, color: SECONDARY },
           { title: 'Payer Pay Rating', value: '96.8%', sub: 'On-Time Fulfillment Index', icon: <VerifiedUser />, color: SUCCESS },
           { title: 'Contract Status', value: 'All Current', sub: 'Active Managed Care SLAs', icon: <Shield />, color: TEAL },
@@ -1585,8 +1585,8 @@ const Billing = () => {
         subtitle: 'Department Revenue Splits · Collection Ratios · Billing Growth · Financial Projections',
         category: 'Revenue Analytics & BI',
         kpis: [
-          { title: 'Gross Billed Revenue', value: formatNGN(analytics.totalBilled || 850270), sub: 'Total Invoiced Value', icon: <AccountBalance />, color: PRIMARY },
-          { title: 'Net Collections', value: formatNGN(analytics.totalCollected || 850270), sub: 'Cash Realized Total', icon: <NairaCircleIcon />, color: SUCCESS },
+          { title: 'Gross Billed Revenue', value: formatNGN(analytics.totalBilled || 0), sub: 'Total Invoiced Value', icon: <AccountBalance />, color: PRIMARY },
+          { title: 'Net Collections', value: formatNGN(analytics.totalCollected || 0), sub: 'Cash Realized Total', icon: <NairaCircleIcon />, color: SUCCESS },
           { title: 'MoM Revenue Growth', value: '+12.4%', sub: 'Upward Revenue Trend', icon: <TrendingUp />, color: SECONDARY },
           { title: 'Collection Yield', value: '100.0%', sub: 'Full Revenue Realization', icon: <CheckCircle />, color: TEAL },
         ],
@@ -1615,7 +1615,7 @@ const Billing = () => {
         subtitle: 'Claim Approval Ratios · Payment Lag Days · HMO Profitability Index · Disallowance Rate',
         category: 'Revenue Analytics & BI',
         kpis: [
-          { title: 'Monitored Payers', value: payerPerformance.length || 3, sub: 'Active Managed SLAs', icon: <Business />, color: PRIMARY },
+          { title: 'Monitored Payers', value: payerPerformance.length || 0, sub: 'Active Managed SLAs', icon: <Business />, color: PRIMARY },
           { title: 'Avg Payment Lead', value: '18.5 Days', sub: 'Fast Track Payer Turnaround', icon: <Timeline />, color: SECONDARY },
           { title: 'Claim Approval Score', value: '98.5%', sub: 'High Adjudication Yield', icon: <CheckCircle />, color: SUCCESS },
           { title: 'Top Revenue Payer', value: 'NHIA Core Plan', sub: 'Highest Volume Partner', icon: <AccountBalanceWallet />, color: TEAL },
@@ -1645,7 +1645,7 @@ const Billing = () => {
         subtitle: 'Prepaid Patient Funds Held in Trust · Automated Deduction on Hospital Encounters · Cashier & Monnify Funding',
         category: 'Internal Hospital Wallets',
         kpis: [
-          { title: 'Total Prepaid Funds', value: formatNGN(totalWalletBalance), sub: `${(walletCounts.total || 4217).toLocaleString()} registered patients`, icon: <AccountBalanceWallet />, color: PRIMARY },
+          { title: 'Total Prepaid Funds', value: formatNGN(totalWalletBalance), sub: `${(walletCounts.total || 0).toLocaleString()} registered patients`, icon: <AccountBalanceWallet />, color: PRIMARY },
           { title: 'Funded Wallets', value: `${walletCounts.funded || activeWallets} Ready to Spend`, sub: 'Advance credit for hospital care', icon: <VerifiedUser />, color: SUCCESS },
           { title: 'Direct Bank Top-Up', value: `${walletCounts.bankLinked || activeVirtualAccounts} Monnify Accounts`, sub: 'Commercial accounts linked', icon: <CreditCard />, color: TEAL },
           { title: 'Total Patient Debt', value: formatNGN(totalOwed), sub: pendingInvoices.length > 0 ? `${pendingInvoices.length} pending patient bills` : 'Accounts receivable', icon: <NairaCircleIcon />, color: WARNING },
@@ -1659,8 +1659,8 @@ const Billing = () => {
       subtitle: 'Patient Billing & Charge Capture · Revenue Analytics · HMO Insurance · Financial Governance',
       category: 'Internal Banking',
       kpis: [
-        { title: 'Total Billed Revenue', value: formatNGN(analytics.totalBilled || 850270), sub: '63 invoices', icon: <Receipt />, color: PRIMARY },
-        { title: 'Collected Revenue', value: formatNGN(analytics.totalCollected || 850270), sub: '100% collection rate', icon: <NairaCircleIcon />, color: SUCCESS },
+        { title: 'Total Billed Revenue', value: formatNGN(analytics.totalBilled || 0), sub: '63 invoices', icon: <Receipt />, color: PRIMARY },
+        { title: 'Collected Revenue', value: formatNGN(analytics.totalCollected || 0), sub: '100% collection rate', icon: <NairaCircleIcon />, color: SUCCESS },
         { title: 'Outstanding Receivables', value: formatNGN(analytics.totalOutstanding || 0), sub: 'Accounts receivable', icon: <AccountBalance />, color: WARNING },
         { title: 'Claims Denial Rate', value: '0.0%', sub: '0 submitted claims', icon: <BarChartIcon />, color: TEAL },
       ],

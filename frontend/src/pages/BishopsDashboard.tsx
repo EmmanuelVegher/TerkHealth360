@@ -34,26 +34,26 @@ import { DailyIncomeExpenditureSheet } from '../components/DailyIncomeExpenditur
 
 // ─── Theme Tokens ──────────────────────────────────────────────────────────────
 const C = {
-  primary:      '#3b0764', // Deep Imperial Purple
-  primaryDark:  '#2e0249',
-  secondary:    '#581c87', // Royal Purple
-  accent:       '#b45309',
-  gold:         '#d97706', // Episcopal Gold
-  goldLight:    '#fef3c7',
-  goldBorder:   '#f59e0b',
-  success:      '#15803d',
-  successBg:    '#dcfce7',
-  warning:      '#b45309',
-  warningBg:    '#fef3c7',
-  danger:       '#b91c1c',
-  dangerBg:     '#fee2e2',
-  info:         '#1d4ed8',
-  infoBg:       '#dbeafe',
-  surface:      '#f8fafc',
-  cardBg:       '#ffffff',
-  border:       '#e2e8f0',
-  text:         '#0f172a',
-  muted:        '#64748b',
+  primary: '#3b0764', // Deep Imperial Purple
+  primaryDark: '#2e0249',
+  secondary: '#581c87', // Royal Purple
+  accent: '#b45309',
+  gold: '#d97706', // Episcopal Gold
+  goldLight: '#fef3c7',
+  goldBorder: '#f59e0b',
+  success: '#15803d',
+  successBg: '#dcfce7',
+  warning: '#b45309',
+  warningBg: '#fef3c7',
+  danger: '#b91c1c',
+  dangerBg: '#fee2e2',
+  info: '#1d4ed8',
+  infoBg: '#dbeafe',
+  surface: '#f8fafc',
+  cardBg: '#ffffff',
+  border: '#e2e8f0',
+  text: '#0f172a',
+  muted: '#64748b',
 };
 
 const gradientHeader = `linear-gradient(135deg, ${C.primaryDark} 0%, ${C.secondary} 45%, #1e1b4b 100%)`;
@@ -138,15 +138,15 @@ function StatCard({ icon, label, value, sub, color = C.primary, trend }: any) {
 
 // ─── Sub-Routes Configuration ─────────────────────────────────────────────────
 const SUB_ROUTES = [
-  { id: 'overview',           label: 'Executive Overview',        path: '/bishop-desk',                     icon: <TrendingUp /> },
-  { id: 'financial-reports',  label: 'Financial & Transactions',   path: '/bishop-desk/financial-reports',  icon: <AccountBalanceWallet /> },
-  { id: 'audit-reports',      label: 'Financial & Statutory Audits', path: '/bishop-desk/audit-reports',   icon: <Assessment /> },
-  { id: 'leave-reports',      label: 'Staff Leave Reports',       path: '/bishop-desk/leave-reports',      icon: <BeachAccess /> },
-  { id: 'roster-reports',     label: 'Duty Roster & Shifts',      path: '/bishop-desk/roster-reports',     icon: <CalendarMonth /> },
-  { id: 'attendance-reports', label: 'Clock-In & Attendance',     path: '/bishop-desk/attendance-reports', icon: <AccessTime /> },
-  { id: 'payroll',            label: 'Episcopal Payroll',         path: '/bishop-desk/payroll',            icon: <Gavel /> },
-  { id: 'timesheets',         label: 'Admin Timesheets',          path: '/bishop-desk/timesheets',         icon: <WorkHistory /> },
-  { id: 'projects',           label: 'Capital Projects',          path: '/bishop-desk/projects',           icon: <Assignment /> },
+  { id: 'overview', label: 'Executive Overview', path: '/bishop-desk', icon: <TrendingUp /> },
+  { id: 'financial-reports', label: 'Financial & Transactions', path: '/bishop-desk/financial-reports', icon: <AccountBalanceWallet /> },
+  { id: 'audit-reports', label: 'Financial & Statutory Audits', path: '/bishop-desk/audit-reports', icon: <Assessment /> },
+  { id: 'leave-reports', label: 'Staff Leave Reports', path: '/bishop-desk/leave-reports', icon: <BeachAccess /> },
+  { id: 'roster-reports', label: 'Duty Roster & Shifts', path: '/bishop-desk/roster-reports', icon: <CalendarMonth /> },
+  { id: 'attendance-reports', label: 'Clock-In & Attendance', path: '/bishop-desk/attendance-reports', icon: <AccessTime /> },
+  { id: 'payroll', label: 'Episcopal Payroll', path: '/bishop-desk/payroll', icon: <Gavel /> },
+  { id: 'timesheets', label: 'Admin Timesheets', path: '/bishop-desk/timesheets', icon: <WorkHistory /> },
+  { id: 'projects', label: 'Capital Projects', path: '/bishop-desk/projects', icon: <Assignment /> },
 ];
 
 export default function BishopsDashboard() {
@@ -158,7 +158,7 @@ export default function BishopsDashboard() {
   // ── Access guard ──
   const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.roles?.includes('SUPER_ADMIN');
   const isBishop = user?.designation === 'Bishop' || user?.role === 'BISHOP' || user?.roles?.includes('BISHOP') || (user?.designation || '').toLowerCase().includes('bishop') || (user?.role || '').toLowerCase() === 'bishop' || (user?.username || '').toLowerCase().includes('bishop');
-  
+
   if (!isSuperAdmin && !isBishop) {
     return (
       <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '80vh', bgcolor: C.surface }}>
@@ -202,7 +202,7 @@ export default function BishopsDashboard() {
     totalCollected: 0,
     totalOutstanding: 0,
     todayInflow: 0,
-    collectionEfficiency: 100,
+    collectionEfficiency: 0,
     totalTransactions: 0,
     averageTicket: 0,
     methodStats: { POS: 0, TRANSFER: 0, CASH: 0 },
@@ -210,40 +210,40 @@ export default function BishopsDashboard() {
     revenueTrend: [],
   });
 
-  const [recentPayments, setRecentPayments]   = useState<any[]>([]);
+  const [recentPayments, setRecentPayments] = useState<any[]>([]);
   const [financialAudits, setFinancialAudits] = useState<any[]>([]);
-  const [leaveRequests, setLeaveRequests]     = useState<any[]>([]);
-  const [rosterShifts, setRosterShifts]       = useState<any[]>([]);
-  const [clockLogs, setClockLogs]             = useState<any[]>([]);
-  const [payroll, setPayroll]                 = useState<any[]>([]);
-  const [timesheets, setTimesheets]           = useState<any[]>([]);
-  const [projects, setProjects]               = useState<any[]>([]);
-  const [wardsSummary, setWardsSummary]       = useState<any[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<any[]>([]);
+  const [rosterShifts, setRosterShifts] = useState<any[]>([]);
+  const [clockLogs, setClockLogs] = useState<any[]>([]);
+  const [payroll, setPayroll] = useState<any[]>([]);
+  const [timesheets, setTimesheets] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [wardsSummary, setWardsSummary] = useState<any[]>([]);
 
   // Search & Filter State for Reports
-  const [searchTerm, setSearchTerm]         = useState('');
-  const [filterDept, setFilterDept]         = useState('ALL');
-  const [filterStatus, setFilterStatus]     = useState('ALL');
-  const [filterMethod, setFilterMethod]     = useState('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterDept, setFilterDept] = useState('ALL');
+  const [filterStatus, setFilterStatus] = useState('ALL');
+  const [filterMethod, setFilterMethod] = useState('ALL');
 
   // Dialogs
-  const [paySealKey, setPaySealKey]         = useState('');
-  const [payProcessing, setPayProcessing]   = useState(false);
+  const [paySealKey, setPaySealKey] = useState('');
+  const [payProcessing, setPayProcessing] = useState(false);
   const [selectedPayroll, setSelectedPayroll] = useState<any>(null);
   const [sealDialogOpen, setSealDialogOpen] = useState(false);
 
-  const [tsDialog, setTsDialog]             = useState(false);
-  const [selTs, setSelTs]                   = useState<any>(null);
-  const [tsAction, setTsAction]             = useState<'APPROVED'|'RETURNED_FOR_CORRECTION'>('APPROVED');
-  const [tsComment, setTsComment]           = useState('');
+  const [tsDialog, setTsDialog] = useState(false);
+  const [selTs, setSelTs] = useState<any>(null);
+  const [tsAction, setTsAction] = useState<'APPROVED' | 'RETURNED_FOR_CORRECTION'>('APPROVED');
+  const [tsComment, setTsComment] = useState('');
 
-  const [projDialog, setProjDialog]         = useState(false);
-  const [selProj, setSelProj]               = useState<any>(null);
-  const [projAction, setProjAction]         = useState<'APPROVED'|'REJECTED'>('APPROVED');
-  const [projCode, setProjCode]             = useState('');
+  const [projDialog, setProjDialog] = useState(false);
+  const [selProj, setSelProj] = useState<any>(null);
+  const [projAction, setProjAction] = useState<'APPROVED' | 'REJECTED'>('APPROVED');
+  const [projCode, setProjCode] = useState('');
 
   const [auditDetailOpen, setAuditDetailOpen] = useState(false);
-  const [selectedAudit, setSelectedAudit]     = useState<any>(null);
+  const [selectedAudit, setSelectedAudit] = useState<any>(null);
   const [auditDecreeCode, setAuditDecreeCode] = useState('');
   const [auditDecreeComment, setAuditDecreeComment] = useState('');
 
@@ -443,7 +443,7 @@ export default function BishopsDashboard() {
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `${filename}_${new Date().toISOString().slice(0,10)}.csv`);
+    link.setAttribute('download', `${filename}_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -452,7 +452,7 @@ export default function BishopsDashboard() {
 
   return (
     <Box sx={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', bgcolor: C.surface }}>
-      
+
       {/* ── EPISCOPAL BANNER ── */}
       <Box sx={{
         background: gradientHeader,
@@ -785,7 +785,7 @@ export default function BishopsDashboard() {
                     {fmtNGN(financialAnalytics.totalOutstanding)}
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.danger, fontWeight: 700 }}>
-                    {100 - (financialAnalytics.collectionEfficiency || 90)}% Pending Recovery
+                    {financialAnalytics.totalBilled > 0 ? Math.max(0, 100 - (financialAnalytics.collectionEfficiency || 0)) : 0}% Pending Recovery
                   </Typography>
                 </Card>
               </Grid>
@@ -802,7 +802,7 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.success, my: 0.3, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                    {financialAnalytics.collectionEfficiency || 92}%
+                    {financialAnalytics.collectionEfficiency || 0}%
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
                     Target: &gt;90% Recovery
@@ -853,12 +853,12 @@ export default function BishopsDashboard() {
                       <AreaChart data={financialAnalytics.revenueTrend || []} margin={{ top: 10, right: 20, left: 10, bottom: 0 }}>
                         <defs>
                           <linearGradient id="colorCollected" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor={C.gold} stopOpacity={0.4}/>
-                            <stop offset="95%" stopColor={C.gold} stopOpacity={0.0}/>
+                            <stop offset="5%" stopColor={C.gold} stopOpacity={0.4} />
+                            <stop offset="95%" stopColor={C.gold} stopOpacity={0.0} />
                           </linearGradient>
                           <linearGradient id="colorBilled" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor={C.primary} stopOpacity={0.25}/>
-                            <stop offset="95%" stopColor={C.primary} stopOpacity={0.0}/>
+                            <stop offset="5%" stopColor={C.primary} stopOpacity={0.25} />
+                            <stop offset="95%" stopColor={C.primary} stopOpacity={0.0} />
                           </linearGradient>
                         </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
@@ -1212,10 +1212,10 @@ export default function BishopsDashboard() {
                     Statutory Clean Rating
                   </Typography>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.success, my: 0.5 }}>
-                    98.6%
+                    {financialAudits.length > 0 ? '98.6%' : '0%'}
                   </Typography>
-                  <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
-                    Unqualified Audit Opinion
+                  <Typography variant="caption" sx={{ color: financialAudits.length > 0 ? C.success : C.muted, fontWeight: 650 }}>
+                    {financialAudits.length > 0 ? 'Unqualified Audit Opinion' : 'No audit engagements yet'}
                   </Typography>
                 </Card>
               </Grid>
@@ -1472,10 +1472,10 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.success, my: 0.3 }}>
-                    98.4%
+                    {leaveRequests.length > 0 ? '98.4%' : '0%'}
                   </Typography>
-                  <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
-                    100% Relief coverage assured
+                  <Typography variant="caption" sx={{ color: leaveRequests.length > 0 ? C.success : C.muted, fontWeight: 650 }}>
+                    {leaveRequests.length > 0 ? 'Relief coverage tracked' : 'No leave records yet'}
                   </Typography>
                 </Card>
               </Grid>
@@ -1666,10 +1666,10 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.secondary, my: 0.3 }}>
-                    100%
+                    {rosterShifts.length > 0 ? '100%' : '0%'}
                   </Typography>
-                  <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
-                    Emergency & ICU manned
+                  <Typography variant="caption" sx={{ color: rosterShifts.length > 0 ? C.success : C.muted, fontWeight: 650 }}>
+                    {rosterShifts.length > 0 ? 'Emergency & ICU manned' : 'No ward shifts scheduled'}
                   </Typography>
                 </Card>
               </Grid>
@@ -1781,7 +1781,7 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.success, my: 0.3 }}>
-                    {clockLogs.length > 0 ? Math.round((clockLogs.filter(c => c.status !== 'LATE').length / clockLogs.length) * 100) : 96}%
+                    {clockLogs.length > 0 ? Math.round((clockLogs.filter(c => c.status !== 'LATE').length / clockLogs.length) * 100) : 0}%
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
                     On-time biometric arrivals
@@ -2171,10 +2171,10 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.secondary, my: 0.3 }}>
-                    99.2%
+                    {timesheets.length > 0 ? `${Math.round((timesheets.filter(t => t.status === 'APPROVED').length / timesheets.length) * 100)}%` : '0%'}
                   </Typography>
-                  <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
-                    Statutory threshold met
+                  <Typography variant="caption" sx={{ color: timesheets.length > 0 ? C.success : C.muted, fontWeight: 650 }}>
+                    {timesheets.length > 0 ? 'Statutory threshold tracked' : 'No timesheets submitted yet'}
                   </Typography>
                 </Card>
               </Grid>

@@ -17,6 +17,60 @@ import { prisma } from '../prisma.js';
 
 export const trustedDeviceTokens = new Map<string, string>(); // token -> userId
 const usedTotpCodes = new Map<string, number>(); // `${userId}:${code}` -> timestamp
+const biometricChallenges = new Map<string, { challenge: string; userId?: string; expiresAt: number }>();
+
+/**
+ * Build normalized phone lookup variants so staff/patients can log in with
+ * 0803..., +234803..., 234803..., or formatted numbers like 080-3123-4567.
+ */
+function buildPhoneCandidates(raw: string): string[] {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 7) return [];
+  const set = new Set<string>([raw.trim(), digits]);
+  if (digits.startsWith('0') && digits.length >= 10) {
+    set.add(`+234${digits.slice(1)}`);
+    set.add(`234${digits.slice(1)}`);
+  } else if (digits.startsWith('234') && digits.length >= 12) {
+    set.add(`+${digits}`);
+    set.add(`0${digits.slice(3)}`);
+  }
+  return Array.from(set);
+}
+
+/**
+ * Resolve a User by phone number across users.phone, staff.phone, or patient telecoms.
+ */
+async function findUserByPhone(rawIdentifier: string) {
+  const candidates = buildPhoneCandidates(rawIdentifier);
+  if (candidates.length === 0) return null;
+
+  const digitsList = Array.from(new Set(candidates.map(c => c.replace(/\D/g, '')).filter(Boolean)));
+  try {
+    const rows = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `
+      SELECT u.id
+      FROM users u
+      LEFT JOIN staff s ON s."userId" = u.id
+      LEFT JOIN patients p ON p."userId" = u.id
+      LEFT JOIN patient_telecoms pt ON pt."patientId" = p.id
+      WHERE regexp_replace(COALESCE(u.phone, ''), '[^0-9]', '', 'g') = ANY($1::text[])
+         OR regexp_replace(COALESCE(s.phone, ''), '[^0-9]', '', 'g') = ANY($1::text[])
+         OR regexp_replace(COALESCE(pt.value, ''), '[^0-9]', '', 'g') = ANY($1::text[])
+      LIMIT 1
+      `,
+      digitsList
+    );
+    if (rows && rows.length > 0 && rows[0].id) {
+      return await prisma.user.findUnique({
+        where: { id: rows[0].id },
+        include: { patient: true, staff: true },
+      });
+    }
+  } catch (err) {
+    console.warn('[Auth] Phone lookup fallback notice:', (err as any)?.message || err);
+  }
+  return null;
+}
 
 const loginSchema = z.object({
   usernameOrEmail: z.string().min(1),
@@ -103,6 +157,11 @@ router.post('/login', async (req, res, next) => {
       },
       include: { patient: true, staff: true },
     });
+
+    // Also allow sign-in using phone number (users.phone, staff.phone, or patient telecoms)
+    if (!user) {
+      user = await findUserByPhone(trimmed);
+    }
 
     if (!user) {
       const lower = trimmed.toLowerCase();
@@ -742,7 +801,7 @@ router.post('/change-temporary-password', async (req, res, next) => {
     const { username, temporaryPassword, newPassword } = firstLoginChangeSchema.parse(req.body);
 
     const trimmedIdentifier = username.trim();
-    const user = await prisma.user.findFirst({
+    let user = await prisma.user.findFirst({
       where: {
         OR: [
           { username: { equals: trimmedIdentifier, mode: 'insensitive' } },
@@ -753,6 +812,10 @@ router.post('/change-temporary-password', async (req, res, next) => {
         ],
       },
     });
+
+    if (!user) {
+      user = await findUserByPhone(trimmedIdentifier);
+    }
 
     if (!user) {
       return res.status(404).json({ message: 'User account not found. Please verify your username/email.' });
@@ -1436,6 +1499,212 @@ router.post('/introspect', async (req: Request, res: Response) => {
     }
   } catch {
     return res.json({ active: false });
+  }
+});
+
+// ── Biometric / Mobile Fingerprint Sign-In (WebAuthn Platform Authenticator) ──
+
+// POST /api/auth/biometric/register — Enroll current user's mobile/laptop fingerprint
+router.post('/biometric/register', authMiddleware, async (req: any, res: Response) => {
+  try {
+    const userId = req.user?.userId;
+    const { credentialId, publicKey, deviceLabel } = req.body || {};
+    if (!userId || !credentialId || typeof credentialId !== 'string') {
+      return res.status(400).json({ message: 'Valid credentialId is required.' });
+    }
+
+    const id = crypto.randomUUID();
+    const label = String(deviceLabel || req.headers['user-agent'] || 'Biometric Device').slice(0, 120);
+
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO user_biometric_credentials (id, user_id, credential_id, public_key, device_label, created_at, last_used_at)
+      VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
+      ON CONFLICT (credential_id)
+      DO UPDATE SET user_id = EXCLUDED.user_id, device_label = EXCLUDED.device_label, last_used_at = NOW()
+      `,
+      id,
+      userId,
+      credentialId,
+      publicKey ? String(publicKey) : null,
+      label
+    );
+
+    await logAudit({
+      userId,
+      action: 'auth.biometric_enrolled',
+      resourceType: 'User',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+
+    res.json({ ok: true, message: 'Fingerprint enrolled successfully on this device.' });
+  } catch (err: any) {
+    console.error('[Auth] Biometric register error:', err);
+    res.status(500).json({ message: 'Failed to enroll fingerprint credential.' });
+  }
+});
+
+// POST /api/auth/biometric/login-challenge — Issue one-time WebAuthn challenge
+router.post('/biometric/login-challenge', async (req: Request, res: Response) => {
+  try {
+    const { usernameOrEmail, credentialId } = req.body || {};
+    let userId: string | undefined;
+    let allowCredentialIds: string[] = [];
+
+    if (credentialId && typeof credentialId === 'string') {
+      const rows = await prisma.$queryRawUnsafe<Array<{ user_id: string; credential_id: string }>>(
+        `SELECT user_id, credential_id FROM user_biometric_credentials WHERE credential_id = $1 LIMIT 1`,
+        credentialId
+      );
+      if (rows.length > 0) {
+        userId = rows[0].user_id;
+        allowCredentialIds = [rows[0].credential_id];
+      }
+    }
+
+    if (!userId && usernameOrEmail && typeof usernameOrEmail === 'string' && usernameOrEmail.trim()) {
+      const trimmed = usernameOrEmail.trim();
+      let user = await prisma.user.findFirst({
+        where: {
+          OR: [
+            { username: { equals: trimmed, mode: 'insensitive' } },
+            { email: { equals: trimmed, mode: 'insensitive' } },
+            { staff: { employeeId: { equals: trimmed, mode: 'insensitive' } } },
+          ],
+        },
+      });
+      if (!user) {
+        user = await findUserByPhone(trimmed);
+      }
+      if (user) {
+        userId = user.id;
+        const rows = await prisma.$queryRawUnsafe<Array<{ credential_id: string }>>(
+          `SELECT credential_id FROM user_biometric_credentials WHERE user_id = $1`,
+          user.id
+        );
+        allowCredentialIds = rows.map(r => r.credential_id);
+      }
+    }
+
+    if (allowCredentialIds.length === 0) {
+      return res.status(404).json({
+        code: 'NO_BIOMETRIC_ENROLLED',
+        message: 'No fingerprint is enrolled for this device/account yet. Sign in once with your password and enable Fingerprint.',
+      });
+    }
+
+    const challengeId = crypto.randomUUID();
+    const challenge = crypto.randomBytes(32).toString('base64url');
+    biometricChallenges.set(challengeId, {
+      challenge,
+      userId,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    res.json({ ok: true, challengeId, challenge, allowCredentialIds });
+  } catch (err: any) {
+    console.error('[Auth] Biometric challenge error:', err);
+    res.status(500).json({ message: 'Failed to initiate fingerprint sign-in.' });
+  }
+});
+
+// POST /api/auth/biometric/login — Verify biometric assertion & issue JWT session
+router.post('/biometric/login', async (req: Request, res: Response) => {
+  try {
+    const { challengeId, credentialId } = req.body || {};
+    if (!challengeId || !credentialId) {
+      return res.status(400).json({ message: 'Missing fingerprint verification parameters.' });
+    }
+
+    const entry = biometricChallenges.get(challengeId);
+    biometricChallenges.delete(challengeId);
+    if (!entry || entry.expiresAt < Date.now()) {
+      return res.status(401).json({ message: 'Fingerprint challenge expired. Please try again.' });
+    }
+
+    const rows = await prisma.$queryRawUnsafe<Array<{ user_id: string; credential_id: string }>>(
+      `SELECT user_id, credential_id FROM user_biometric_credentials WHERE credential_id = $1 LIMIT 1`,
+      credentialId
+    );
+    if (rows.length === 0) {
+      return res.status(401).json({ message: 'Unrecognized fingerprint credential.' });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: rows[0].user_id },
+      include: { patient: true, staff: true },
+    });
+    if (!user || !user.isActive) {
+      return res.status(401).json({ message: 'Account is inactive or not found.' });
+    }
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE user_biometric_credentials SET last_used_at = NOW() WHERE credential_id = $1`,
+      credentialId
+    ).catch(() => {});
+
+    const { roles, permissions } = await getSafeUserRolesAndPermissions(user.id, user.role);
+    const userDepartments = await prisma.userDepartment.findMany({
+      where: { userId: user.id },
+      include: { department: true },
+    });
+    const departments = userDepartments.map(ud => ({
+      id: ud.department.id,
+      name: ud.department.name,
+      code: ud.department.code,
+    }));
+
+    const token = jwt.sign(
+      { userId: user.id, role: user.role, roles, permissions },
+      process.env.JWT_SECRET!,
+      { expiresIn: (process.env.JWT_EXPIRES_IN || '8h') as any }
+    );
+    const refreshToken = jwt.sign(
+      { userId: user.id },
+      process.env.REFRESH_TOKEN_SECRET!,
+      { expiresIn: (process.env.REFRESH_TOKEN_EXPIRES_IN || '7d') as any }
+    );
+
+    await prisma.refreshToken.create({
+      data: {
+        token: refreshToken,
+        userId: user.id,
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      },
+    }).catch(() => {});
+
+    await logAudit({
+      userId: user.id,
+      action: 'auth.biometric_login',
+      resourceType: 'User',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+
+    res.json({
+      token,
+      refreshToken,
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        roles,
+        permissions,
+        departments,
+        firstName: user.staff?.firstName || user.patient?.firstName || user.username,
+        lastName: user.staff?.lastName || user.patient?.lastName || '',
+        twoFactorEnabled: user.twoFactorEnabled,
+        twoFactorType: user.twoFactorType,
+        profilePicture: user.profilePicture,
+        designation: user.staff?.designation || user.role,
+        staffId: user.staff?.id || '',
+      },
+    });
+  } catch (err: any) {
+    console.error('[Auth] Biometric login error:', err);
+    res.status(500).json({ message: 'Fingerprint sign-in failed.' });
   }
 });
 

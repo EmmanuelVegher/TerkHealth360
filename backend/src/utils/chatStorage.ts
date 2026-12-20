@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { secureMessageRecord, unsecureMessageRecord } from './cryptoHelper.js';
+import { isHardResetActive } from './resetState.js';
 
 const STORE_PATH = path.resolve(process.cwd(), 'logs', 'chat_encrypted_store.json');
 
@@ -61,6 +62,12 @@ class ChatStorageManager {
         this.directStaffMessages = Array.isArray(data.directStaffMessages) ? data.directStaffMessages : [];
         this.customGroups = Array.isArray(data.customGroups) ? data.customGroups : [];
         this.customGroupMessages = data.customGroupMessages && typeof data.customGroupMessages === 'object' ? data.customGroupMessages : {};
+      } else if (isHardResetActive()) {
+        this.generalHospitalGroupMessages = [];
+        this.directStaffMessages = [];
+        this.customGroups = [];
+        this.customGroupMessages = {};
+        this.persist();
       } else {
         // Initial welcome messages (Encrypted on initialization)
         const initialGeneral = [
@@ -132,6 +139,31 @@ class ChatStorageManager {
   }
 
   // ── General Hospital Group Operations ──
+  public resetAll(): void {
+    if (this.saveTimeout) {
+      clearTimeout(this.saveTimeout);
+      this.saveTimeout = null;
+    }
+    this.generalHospitalGroupMessages = [];
+    this.directStaffMessages = [];
+    this.customGroups = [];
+    this.customGroupMessages = {};
+    try {
+      const data: StoredChatData = {
+        generalHospitalGroupMessages: [],
+        directStaffMessages: [],
+        customGroups: [],
+        customGroupMessages: {},
+        lastUpdated: new Date().toISOString()
+      };
+      const dir = path.dirname(STORE_PATH);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2), 'utf-8');
+    } catch (e) {
+      console.error('Error resetting encrypted chat store on disk:', e);
+    }
+  }
+
   public getGeneralGroupMessages(): any[] {
     return this.generalHospitalGroupMessages.map(m => unsecureMessageRecord(m));
   }

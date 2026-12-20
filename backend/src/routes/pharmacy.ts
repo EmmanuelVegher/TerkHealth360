@@ -1629,7 +1629,7 @@ router.get('/analytics', async (req, res, next) => {
       }
     });
 
-    const avgTAT = countTimed > 0 ? Math.round(totalDurationMinutes / countTimed) : 12; // fallback minutes
+    const avgTAT = countTimed > 0 ? Math.round(totalDurationMinutes / countTimed) : 0;
 
     // Inventory status counting
     let lowStockCount = 0;

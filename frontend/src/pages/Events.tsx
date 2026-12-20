@@ -23,13 +23,7 @@ const Events = () => {
   const [search, setSearch] = useState('');
   const [editId, setEditId] = useState<number | null>(null);
   const [form, setForm] = useState<typeof emptyForm>({ ...emptyForm });
-  const [events, setEvents] = useState<HospitalEvent[]>([
-    { id: 1, title: 'World Blood Donor Day Campaign', category: 'Blood Drive', date: '2026-06-14', time: '09:00', venue: 'Hospital Main Hall, Ground Floor', description: 'Annual blood donation drive to replenish blood bank. Free refreshments for all donors.', organizer: 'Blood Bank Unit', status: 'Completed', createdBy: 'Admin' },
-    { id: 2, title: 'Free Malaria Screening', category: 'Health Camp', date: '2026-06-28', time: '08:00', venue: 'Community Health Center, Surulere', description: 'Free malaria testing and treatment for community members. Sponsored by the hospital.', organizer: 'Dr. Aliyu', status: 'Upcoming', createdBy: 'Admin' },
-    { id: 3, title: 'Nursing Staff Training — Infection Control', category: 'Training', date: '2026-07-05', time: '10:00', venue: 'Hospital Conference Room, 2nd Floor', description: 'Mandatory infection control and hand hygiene training for all nursing staff.', organizer: 'Infection Control Unit', status: 'Upcoming', createdBy: 'HR Admin' },
-    { id: 4, title: 'Meningitis Vaccination Drive', category: 'Vaccination', date: '2026-07-15', time: '08:30', venue: 'OPD Forecourt', description: 'Free meningitis vaccination for children under 5 and elderly above 65.', organizer: 'Public Health Dept.', status: 'Upcoming', createdBy: 'Admin' },
-    { id: 5, title: 'Annual Medical Conference 2026', category: 'Conference', date: '2026-08-20', time: '09:00', venue: 'Eko Hotel & Suites, Victoria Island, Lagos', description: 'Annual conference bringing together healthcare professionals across Nigeria.', organizer: 'Hospital Management', status: 'Upcoming', createdBy: 'Admin' },
-  ]);
+  const [events, setEvents] = useState<HospitalEvent[]>([]);
   const statusColor: Record<string, any> = { Upcoming: 'primary', Ongoing: 'success', Completed: 'default', Cancelled: 'error' };
   const categoryColor: Record<string, string> = {
     'Blood Drive': '#f03e3e', 'Health Camp': '#2f9e44', 'Training': '#3b5bdb',

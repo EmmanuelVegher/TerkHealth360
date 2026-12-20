@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth.js';
 import { logAudit } from '../utils/auditHelper.js';
 import { prisma } from '../prisma.js';
+import { isHardResetActive } from '../utils/resetState.js';
 
 const router = Router();
 
@@ -2532,7 +2533,7 @@ async function ensureAuthorizationsTable() {
     `);
 
     const countRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_authorizations`);
-    if (Number(countRes?.[0]?.count || 0) === 0) {
+    if (Number(countRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
       const seedAuths = [
         {
           id: 'AUTH-001',
@@ -2997,7 +2998,7 @@ async function ensureAccreditedUnitsTable() {
     `);
 
     const countRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_accredited_units`);
-    if (Number(countRes?.[0]?.count || 0) === 0) {
+    if (Number(countRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
       const seedUnits = [
         {
           id: 'UNT-001',
@@ -3290,7 +3291,7 @@ async function ensureAuditTables() {
 
     // Seed Receipts if empty
     const recCountRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_daily_receipts`);
-    if (Number(recCountRes?.[0]?.count || 0) === 0) {
+    if (Number(recCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
       const seedReceipts = [
         { id: 'REC-001', receiptNumber: 'INS-REC-2026-0924-8801', patientName: 'Mrs. Chioma Ezechukwu', folderNumber: '107T6', schemeCode: 'NHIA', schemeName: 'National Health Insurance Authority (NHIA / NHIS)', serviceRendered: '10% Co-Payment for FBC, LFT & Lipid Panel', amountPaid: 1450, paymentMethod: 'POS / Debit Card', cashierName: 'Mary Okon (Cash Desk #01)', status: 'VALID' },
         { id: 'REC-002', receiptNumber: 'INS-REC-2026-0924-8802', patientName: 'Mazi Chukwuma Eze', folderNumber: '107G6', schemeCode: 'ESAUHC', schemeName: 'Enugu State Agency for Universal Health Coverage', serviceRendered: '10% Co-Payment for Pelvic Ultrasound Scan', amountPaid: 2800, paymentMethod: 'Cash', cashierName: 'Mary Okon (Cash Desk #01)', status: 'VALID' },
@@ -3309,7 +3310,7 @@ async function ensureAuditTables() {
 
     // Seed Canceled Receipts if empty
     const cancelCountRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_canceled_receipts`);
-    if (Number(cancelCountRes?.[0]?.count || 0) === 0) {
+    if (Number(cancelCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
       const seedCanceled = [
         { id: 'CAN-001', receiptNumber: 'INS-REC-2026-0924-8799', patientName: 'Elizabeth Nwachukwu', folderNumber: '109L4', schemeCode: 'NHIA', amount: 4500, reason: 'Billed 100% private tariff in error before insurance policy confirmation was verified. Corrected to 10% co-pay.', authorizedBy: 'Emmanuel Vegher (Audit Supervisor)', cashierName: 'Mary Okon' },
         { id: 'CAN-002', receiptNumber: 'INS-REC-2026-0924-8785', patientName: 'Jude Unamka', folderNumber: '105XY', schemeCode: 'ESAUHC', amount: 15000, reason: 'Duplicate payment entry made on POS terminal. Customer account credited and duplicate canceled.', authorizedBy: 'Emmanuel Vegher (Audit Supervisor)', cashierName: 'Peter Obi' },
@@ -3324,7 +3325,7 @@ async function ensureAuditTables() {
 
     // Seed Daily Visits if empty
     const visitsCountRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_daily_visits`);
-    if (Number(visitsCountRes?.[0]?.count || 0) === 0) {
+    if (Number(visitsCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
       const seedVisits = [
         { id: 'VIS-001', folderNumber: '107T6', patientName: 'Mrs. Chioma Ezechukwu', schemeCode: 'NHIA', clinicUnit: 'GOPD Clinic', visitTime: '08:05', status: 'COMPLETED' },
         { id: 'VIS-002', folderNumber: '107G6', patientName: 'Mazi Chukwuma Eze', schemeCode: 'ESAUHC', clinicUnit: 'Radiology / Ultrasound', visitTime: '09:12', status: 'COMPLETED' },
@@ -4269,5 +4270,18 @@ router.delete('/tariffs/:id', authMiddleware, async (req: any, res, next) => {
     next(e);
   }
 });
+
+export function resetInsuranceMemoryState() {
+  externalVerificationLogs.length = 0;
+  monthlyEnrolleeRegister.length = 0;
+  monthlyCapitationLedger.length = 0;
+  monthlyFfsClaims.length = 0;
+  clinicalAuthorizations.length = 0;
+  accreditedUnits.length = 0;
+}
+
+if (isHardResetActive()) {
+  resetInsuranceMemoryState();
+}
 
 export default router;

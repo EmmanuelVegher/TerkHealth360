@@ -9,7 +9,7 @@ import {
 import {
   Visibility, VisibilityOff, Lock, Person, Key, Email, ArrowBack,
   Shield, Sync, ArrowForward, CheckCircle, RadioButtonUnchecked,
-  ChevronLeft, ChevronRight, MenuBook, Download,
+  ChevronLeft, ChevronRight, MenuBook, Download, Fingerprint,
 } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { useSnackbar } from 'notistack';
@@ -67,7 +67,7 @@ export const HOSPITAL_SLIDES = [
 ];
 
 const Login = () => {
-  const { login, verify2FA } = useAuth();
+  const { login, verify2FA, completeBiometricLogin } = useAuth();
   const { enqueueSnackbar } = useSnackbar();
   const navigate = useNavigate();
 
@@ -79,6 +79,8 @@ const Login = () => {
   const [password, setPassword] = useState('admin123');
   const [showPw, setShowPw] = useState(false);
   const [trustDevice, setTrustDevice] = useState(false);
+  const [enrollFingerprint, setEnrollFingerprint] = useState(false);
+  const [biometricLoading, setBiometricLoading] = useState(false);
 
   // MFA state
   const [mfaCode, setMfaCode] = useState('');
@@ -213,6 +215,122 @@ const Login = () => {
     };
   }, []);
 
+  const BIOMETRIC_CRED_KEY = 'hmis_biometric_credential_id';
+
+  const base64UrlToUint8Array = (b64url: string): Uint8Array => {
+    const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+    const base64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = window.atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  };
+
+  const arrayBufferToBase64Url = (buf: ArrayBuffer): string => {
+    const bytes = new Uint8Array(buf);
+    let str = '';
+    for (let i = 0; i < bytes.byteLength; i++) str += String.fromCharCode(bytes[i]);
+    return window.btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  };
+
+  const registerDeviceFingerprint = async (identifierLabel: string) => {
+    if (!window.isSecureContext || !navigator.credentials || !window.PublicKeyCredential) {
+      enqueueSnackbar('Fingerprint enrollment requires HTTPS or localhost on a biometric-capable device.', { variant: 'warning' });
+      return;
+    }
+    const challengeBytes = new Uint8Array(32);
+    window.crypto.getRandomValues(challengeBytes);
+    const userIdBytes = new TextEncoder().encode(identifierLabel || 'hmis-user');
+
+    const credential = await navigator.credentials.create({
+      publicKey: {
+        challenge: challengeBytes,
+        rp: { name: hospitalName || 'Faith Foundation Mission Hospital' },
+        user: {
+          id: userIdBytes,
+          name: identifierLabel || 'staff',
+          displayName: identifierLabel || 'Hospital Staff',
+        },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 },
+        ],
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          userVerification: 'required',
+        },
+        timeout: 60000,
+      },
+    }) as PublicKeyCredential | null;
+
+    if (!credential) return;
+    const credentialId = arrayBufferToBase64Url(credential.rawId);
+    await api.post('/auth/biometric/register', {
+      credentialId,
+      deviceLabel: navigator.userAgent,
+    });
+    localStorage.setItem(BIOMETRIC_CRED_KEY, credentialId);
+    enqueueSnackbar('Fingerprint enabled on this device! Next time, tap "Sign in with Fingerprint".', { variant: 'success' });
+  };
+
+  const handleFingerprintLogin = async () => {
+    setError('');
+    if (!window.isSecureContext || !navigator.credentials || !window.PublicKeyCredential) {
+      setError('Mobile Fingerprint Sign-In requires a secure context (HTTPS or localhost) on a device with a fingerprint/biometric sensor.');
+      return;
+    }
+
+    setBiometricLoading(true);
+    try {
+      const savedCredId = localStorage.getItem(BIOMETRIC_CRED_KEY) || undefined;
+      const challengeRes = await api.post('/auth/biometric/login-challenge', {
+        usernameOrEmail: usernameOrEmail.trim() || undefined,
+        credentialId: savedCredId,
+      });
+
+      const { challengeId, challenge, allowCredentialIds } = challengeRes.data;
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge: base64UrlToUint8Array(challenge) as BufferSource,
+          allowCredentials: (allowCredentialIds || []).map((id: string) => ({
+            type: 'public-key' as const,
+            id: base64UrlToUint8Array(id) as BufferSource,
+            transports: ['internal' as const],
+          })),
+          userVerification: 'required',
+          timeout: 60000,
+        },
+      }) as PublicKeyCredential | null;
+
+      if (!assertion) {
+        setError('Fingerprint verification was cancelled.');
+        return;
+      }
+
+      const verifiedCredId = arrayBufferToBase64Url(assertion.rawId);
+      const loginRes = await api.post('/auth/biometric/login', {
+        challengeId,
+        credentialId: verifiedCredId,
+      });
+
+      const { token: newToken, user: newUser } = loginRes.data;
+      localStorage.setItem(BIOMETRIC_CRED_KEY, verifiedCredId);
+      completeBiometricLogin(newToken, newUser);
+      enqueueSnackbar('Signed in with Fingerprint!', { variant: 'success' });
+      navigate('/');
+    } catch (err: any) {
+      if (err?.response?.data?.code === 'NO_BIOMETRIC_ENROLLED') {
+        setError('No fingerprint enrolled on this device yet. Sign in once with your password while "Enable Fingerprint" is checked.');
+      } else if (err?.name === 'NotAllowedError') {
+        setError('Fingerprint prompt was cancelled or timed out. Please try again.');
+      } else {
+        setError(err?.response?.data?.message || 'Fingerprint sign-in failed. Please sign in with your password.');
+      }
+    } finally {
+      setBiometricLoading(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -235,6 +353,13 @@ const Login = () => {
         }
         setStep('reset_temp');
       } else {
+        if (enrollFingerprint) {
+          try {
+            await registerDeviceFingerprint(usernameOrEmail.trim());
+          } catch (bioErr: any) {
+            console.warn('Fingerprint enrollment skipped:', bioErr?.message || bioErr);
+          }
+        }
         navigate('/');
       }
     } catch (err: any) {
@@ -817,12 +942,12 @@ const Login = () => {
                         display: 'block',
                       }}
                     >
-                      USERNAME / EMAIL / STAFF ID
+                      USERNAME / EMAIL / STAFF ID / PHONE
                     </Typography>
                     <TextField
                       value={usernameOrEmail}
                       onChange={e => setUsernameOrEmail(e.target.value)}
-                      placeholder="Username, email, or Staff ID"
+                      placeholder="Username, email, Staff ID, or phone number"
                       fullWidth
                       required
                       autoFocus
@@ -933,28 +1058,53 @@ const Login = () => {
 
                     {/* Checkbox and Sync Badge */}
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 3 }}>
-                      <FormControlLabel
-                        control={
-                          <Checkbox
-                            checked={trustDevice}
-                            onChange={e => setTrustDevice(e.target.checked)}
-                            sx={{
-                              color: '#cbd5e0',
-                              '&.Mui-checked': {
-                                color: '#060d26',
-                              },
-                            }}
-                          />
-                        }
-                        label="Trust this device"
-                        sx={{
-                          '& .MuiFormControlLabel-label': {
-                            fontSize: '0.85rem',
-                            fontWeight: 600,
-                            color: '#3c4858',
+                      <Box sx={{ display: 'flex', flexDirection: 'column' }}>
+                        <FormControlLabel
+                          control={
+                            <Checkbox
+                              checked={trustDevice}
+                              onChange={e => setTrustDevice(e.target.checked)}
+                              sx={{
+                                color: '#cbd5e0',
+                                '&.Mui-checked': {
+                                  color: '#060d26',
+                                },
+                              }}
+                            />
                           }
-                        }}
-                      />
+                          label="Trust this device"
+                          sx={{
+                            '& .MuiFormControlLabel-label': {
+                              fontSize: '0.85rem',
+                              fontWeight: 600,
+                              color: '#3c4858',
+                            }
+                          }}
+                        />
+                        <FormControlLabel
+                          control={
+                            <Checkbox
+                              checked={enrollFingerprint}
+                              onChange={e => setEnrollFingerprint(e.target.checked)}
+                              sx={{
+                                color: '#cbd5e0',
+                                '&.Mui-checked': {
+                                  color: '#0d2560',
+                                },
+                              }}
+                            />
+                          }
+                          label="Enable Fingerprint on this device"
+                          sx={{
+                            mt: -0.5,
+                            '& .MuiFormControlLabel-label': {
+                              fontSize: '0.8rem',
+                              fontWeight: 600,
+                              color: '#475569',
+                            }
+                          }}
+                        />
+                      </Box>
                       <Box
                         sx={{
                           display: 'flex',
@@ -1012,6 +1162,33 @@ const Login = () => {
                           <ArrowForward sx={{ fontSize: 18 }} />
                         </>
                       )}
+                    </Button>
+
+                    {/* Mobile / Device Fingerprint Sign-In Button */}
+                    <Button
+                      type="button"
+                      variant="outlined"
+                      disabled={loading || biometricLoading}
+                      onClick={handleFingerprintLogin}
+                      fullWidth
+                      startIcon={biometricLoading ? <CircularProgress size={18} /> : <Fingerprint sx={{ fontSize: 22 }} />}
+                      sx={{
+                        mt: 1.5,
+                        height: '48px',
+                        borderRadius: '12px',
+                        fontWeight: 700,
+                        textTransform: 'none',
+                        fontSize: '0.92rem',
+                        color: '#0d2560',
+                        borderColor: 'rgba(13, 37, 96, 0.28)',
+                        backgroundColor: 'rgba(13, 37, 96, 0.03)',
+                        '&:hover': {
+                          borderColor: '#0d2560',
+                          backgroundColor: 'rgba(13, 37, 96, 0.08)',
+                        },
+                      }}
+                    >
+                      {biometricLoading ? 'Verifying Fingerprint...' : 'Sign in with Fingerprint'}
                     </Button>
                   </Box>
                 </form>

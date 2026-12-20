@@ -23,6 +23,7 @@ interface AuthContextType {
   token: string | null;
   login: (usernameOrEmail: string, password: string, trustDevice?: boolean) => Promise<{ requires2FA?: boolean; twoFactorType?: string; tempToken?: string; requiresPasswordChange?: boolean; username?: string } | void>;
   verify2FA: (tempToken: string, code: string, trustDevice?: boolean) => Promise<void>;
+  completeBiometricLogin: (newToken: string, newUser: User) => void;
   logout: () => void;
   isAuthenticated: boolean;
   isLoading: boolean;
@@ -127,9 +128,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setToken(newToken);
     setUser(newUser);
     localStorage.setItem('token', newToken);
+    localStorage.setItem('cached_user', JSON.stringify(newUser));
     if (newDeviceToken) {
       localStorage.setItem('trusted_device_token', newDeviceToken);
     }
+  };
+
+  const completeBiometricLogin = (newToken: string, newUser: User) => {
+    setToken(newToken);
+    setUser(newUser);
+    localStorage.setItem('token', newToken);
+    localStorage.setItem('cached_user', JSON.stringify(newUser));
   };
 
   const logout = () => {
@@ -182,7 +191,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, verify2FA, logout, isAuthenticated: !!user, isLoading, checkPermission, refreshUser }}>
+    <AuthContext.Provider value={{ user, token, login, verify2FA, completeBiometricLogin, logout, isAuthenticated: !!user, isLoading, checkPermission, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

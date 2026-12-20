@@ -379,7 +379,7 @@ const NursingDashboard = () => {
         subtitle: 'Shift Handover · Bedside Care Tasks · Priority Alerts · Patient Assignment Matrix',
         category: 'Nursing Workspace (NMS)',
         kpis: [
-          { label: 'Active Shift Assignments', value: `${dashboardData?.assignments?.length || 4} Patients`, subtitle: 'Current Shift Load', icon: <Assignment />, color: '#2563eb' },
+          { label: 'Active Shift Assignments', value: `${dashboardData?.assignments?.length || 0} Patients`, subtitle: 'Current Shift Load', icon: <Assignment />, color: '#2563eb' },
           { label: 'Pending Care Tasks', value: `${dashboardData?.tasks?.length || 0} Registered`, subtitle: 'Checklist Items', icon: <CheckCircle />, color: '#0d9488' },
           { label: 'High Priority Alerts', value: '1 Action Required', subtitle: 'Immediate Attention', icon: <Warning />, color: '#e03131' },
           { label: 'Shift Handover Status', value: 'Complete & Synced', subtitle: 'Electronic Nurse Notes', icon: <SwapHoriz />, color: '#7c3aed' },
@@ -394,7 +394,7 @@ const NursingDashboard = () => {
         subtitle: 'Manchester Triage System · Vital Signs Recording · Room Call Announcements · Pager Sync',
         category: 'Nursing Workspace (NMS)',
         kpis: [
-          { label: 'Waiting Triage Queue', value: `${triageVisits.length || 2} Patients`, subtitle: 'In Waiting Area', icon: <TrendingUp />, color: '#2563eb' },
+          { label: 'Waiting Triage Queue', value: `${triageVisits.length || 0} Patients`, subtitle: 'In Waiting Area', icon: <TrendingUp />, color: '#2563eb' },
           { label: 'Vitals Ingestion Rate', value: '98.5% Complete', subtitle: 'Routine Ingestion', icon: <CheckCircle />, color: '#0d9488' },
           { label: 'Multi-Lingual Pager', value: '5 Languages Active', subtitle: 'Audio Voice Callout', icon: <VolumeUp />, color: '#7c3aed' },
           { label: 'Immediate Triage', value: '0 Urgent Cases', subtitle: 'Red Tag Alert Queue', icon: <Warning />, color: '#e03131' },
@@ -464,7 +464,7 @@ const NursingDashboard = () => {
         subtitle: 'Shift Duty Allocations · Nurse-to-Patient Ratio · Ward Assignments · Overtime & Coverage',
         category: 'Nursing Workspace (NMS)',
         kpis: [
-          { label: 'On-Duty Nurses', value: `${staffList.length || 8} Active`, subtitle: 'Current Shift Roster', icon: <CalendarMonth />, color: '#2563eb' },
+          { label: 'On-Duty Nurses', value: `${staffList.length || 0} Active`, subtitle: 'Current Shift Roster', icon: <CalendarMonth />, color: '#2563eb' },
           { label: 'Current Shift', value: 'Morning (07-15)', subtitle: 'Standard Coverage', icon: <SwapHoriz />, color: '#0d9488' },
           { label: 'Nurse Ratio', value: '1 : 4 (Optimal)', subtitle: 'Patient Load Ratio', icon: <CheckCircle />, color: '#7c3aed' },
           { label: 'Cover Requests', value: '0 Pending', subtitle: 'Shift Swaps', icon: <CheckCircle />, color: '#2563eb' },
@@ -478,10 +478,10 @@ const NursingDashboard = () => {
       subtitle: 'Shift Logs · Patient Assignments · Vital Signs · eMAR Administrations · Partographs',
       category: 'Nursing Workspace (NMS)',
       kpis: [
-        { label: 'Active Shift Assignments', value: `${dashboardData?.assignments?.length || 4} Patients`, subtitle: 'Shift Load', icon: <Assignment />, color: '#2563eb' },
+        { label: 'Active Shift Assignments', value: `${dashboardData?.assignments?.length || 0} Patients`, subtitle: 'Shift Load', icon: <Assignment />, color: '#2563eb' },
         { label: 'Pending Care Tasks', value: `${dashboardData?.tasks?.length || 0} Registered`, subtitle: 'Checklist', icon: <CheckCircle />, color: '#0d9488' },
-        { label: 'Triage Queue', value: `${triageVisits.length || 2} Patients`, subtitle: 'Waiting Desk', icon: <TrendingUp />, color: '#7c3aed' },
-        { label: 'On-Duty Nurses', value: `${staffList.length || 8} Active`, subtitle: 'Staff Roster', icon: <CalendarMonth />, color: '#2563eb' },
+        { label: 'Triage Queue', value: `${triageVisits.length || 0} Patients`, subtitle: 'Waiting Desk', icon: <TrendingUp />, color: '#7c3aed' },
+        { label: 'On-Duty Nurses', value: `${staffList.length || 0} Active`, subtitle: 'Staff Roster', icon: <CalendarMonth />, color: '#2563eb' },
       ],
     };
   };

@@ -378,7 +378,7 @@ router.get('/beds', authMiddleware, async (req, res, next) => {
 
     // Also fetch Emergency Ward spots (RESUS, TROLLEY, RECLINER_CHAIR)
     let emBeds = await prisma.emergencyBed.findMany({ orderBy: { bedCode: 'asc' } });
-    if (emBeds.length === 0) {
+    if (emBeds.length === 0 && !isHardResetActive()) {
       const defaultEmBeds = [
         { bedCode: 'RESUS-01', bedType: 'RESUSCITATION_BAY', status: 'AVAILABLE' },
         { bedCode: 'RESUS-02', bedType: 'RESUSCITATION_BAY', status: 'AVAILABLE' },

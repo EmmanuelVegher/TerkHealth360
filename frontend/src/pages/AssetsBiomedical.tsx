@@ -147,10 +147,10 @@ const AssetsBiomedical = () => {
         subtitle: 'Capital Equipment Inventory · Asset Tagging · Location Tracking · Condition Grading',
         category: 'Asset Register & Specs',
         kpis: [
-          { title: 'Capital Assets', value: assets.length || 15, sub: 'Registered Capital Equipment', icon: <Handyman />, color: PRIMARY },
-          { title: 'Operational Status', value: operationalCount || 12, sub: 'Active Duty Assets', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Under Maintenance', value: maintenanceCount || 3, sub: 'Work Orders Open', icon: <Warning />, color: WARNING },
-          { title: 'Portfolio Valuation', value: formatNGN(analytics.totalValuation || 85000000), sub: 'Gross Asset Value', icon: <AccountBalance />, color: TEAL },
+          { title: 'Capital Assets', value: assets.length || 0, sub: 'Registered Capital Equipment', icon: <Handyman />, color: PRIMARY },
+          { title: 'Operational Status', value: operationalCount || 0, sub: 'Active Duty Assets', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Under Maintenance', value: maintenanceCount || 0, sub: 'Work Orders Open', icon: <Warning />, color: WARNING },
+          { title: 'Portfolio Valuation', value: formatNGN(analytics.totalValuation || 0), sub: 'Gross Asset Value', icon: <AccountBalance />, color: TEAL },
         ],
       };
     }
@@ -163,7 +163,7 @@ const AssetsBiomedical = () => {
         subtitle: 'Medical Device Classification · Risk Class III · OEM Manuals · Serial Registry',
         category: 'Asset Register & Specs',
         kpis: [
-          { title: 'Biomedical Devices', value: biomedicalCount || 12, sub: 'Clinical Care Equipment', icon: <SettingsInputComponent />, color: PRIMARY },
+          { title: 'Biomedical Devices', value: biomedicalCount || 0, sub: 'Clinical Care Equipment', icon: <SettingsInputComponent />, color: PRIMARY },
           { title: 'Class III High Risk', value: '4 Devices', sub: 'ICU & OT Life Support', icon: <Warning />, color: DANGER },
           { title: 'Regulatory Clearances', value: '100% Certified', sub: 'NHIA & NAFDAC Compliant', icon: <CheckCircle />, color: SUCCESS },
           { title: 'OEM Warranty Coverage', value: '8 Devices', sub: 'Active Vendor Coverage', icon: <Security />, color: TEAL },
@@ -180,8 +180,8 @@ const AssetsBiomedical = () => {
         subtitle: 'Scheduled PM Logs · Breakdown Response · Technician Assignments · Spare Parts Tracking',
         category: 'PM, Breakdowns & Calibrations',
         kpis: [
-          { title: 'Open Work Orders', value: openCount || 2, sub: 'Pending Repairs & Servicing', icon: <Handyman />, color: WARNING },
-          { title: 'Preventive Schedules', value: pmCount || 5, sub: 'Routine Servicing Plan', icon: <Timeline />, color: PRIMARY },
+          { title: 'Open Work Orders', value: openCount || 0, sub: 'Pending Repairs & Servicing', icon: <Handyman />, color: WARNING },
+          { title: 'Preventive Schedules', value: pmCount || 0, sub: 'Routine Servicing Plan', icon: <Timeline />, color: PRIMARY },
           { title: 'Emergency Failures', value: '0 Critical', sub: 'Zero System Outages', icon: <CheckCircle />, color: SUCCESS },
           { title: 'PM Completion Rate', value: '96.4%', sub: 'On-Time Servicing Score', icon: <Speed />, color: TEAL },
         ],
@@ -196,8 +196,8 @@ const AssetsBiomedical = () => {
         subtitle: 'Precision Accuracy Calibration · Certificate Repository · ISO Standard Checks',
         category: 'PM, Breakdowns & Calibrations',
         kpis: [
-          { title: 'Calibrated Devices', value: calibrations.length || 8, sub: 'Precision Instruments', icon: <SettingsInputComponent />, color: PRIMARY },
-          { title: 'Valid Certificates', value: validCount || 7, sub: 'Active Quality Clearance', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Calibrated Devices', value: calibrations.length || 0, sub: 'Precision Instruments', icon: <SettingsInputComponent />, color: PRIMARY },
+          { title: 'Valid Certificates', value: validCount || 0, sub: 'Active Quality Clearance', icon: <CheckCircle />, color: SUCCESS },
           { title: 'Calibration Due (<30d)', value: '1 Device', sub: 'Scheduled Inspection', icon: <Warning />, color: WARNING },
           { title: 'ISO/IEC Audit Pass', value: '100% Verified', sub: 'Quality Assurance Approved', icon: <Security />, color: TEAL },
         ],
@@ -211,7 +211,7 @@ const AssetsBiomedical = () => {
         subtitle: 'Grid Outage Coverage · Diesel Consumption Logs · ATS Switch Verification · Runtime Hours',
         category: 'Facilities, Power & Fleet',
         kpis: [
-          { title: 'Monitored Generators', value: generators.length || 2, sub: 'Powerhouse Prime Gensets', icon: <LocalGasStation />, color: PRIMARY },
+          { title: 'Monitored Generators', value: generators.length || 0, sub: 'Powerhouse Prime Gensets', icon: <LocalGasStation />, color: PRIMARY },
           { title: 'Diesel Tank Reserve', value: '2,450 Litres', sub: 'Safe Fuel Level (>80%)', icon: <LocalGasStation />, color: SUCCESS },
           { title: 'Monthly Run Hours', value: '48.5 Hours', sub: 'Backup Power Servicing', icon: <Timeline />, color: SECONDARY },
           { title: 'Grid Auto-Transfer', value: 'Live & Ready', sub: 'Zero Changeover Delay', icon: <CheckCircle />, color: TEAL },
@@ -226,7 +226,7 @@ const AssetsBiomedical = () => {
         subtitle: 'ICU & OT Gas Manifolds · Oxygen Purity Checks · Liquid Oxygen Reserve · Gas Pressure',
         category: 'Facilities, Power & Fleet',
         kpis: [
-          { title: 'Medical Gas Cylinders', value: gasLogs.length || 24, sub: 'Monitored Cylinders', icon: <SettingsInputComponent />, color: PRIMARY },
+          { title: 'Medical Gas Cylinders', value: gasLogs.length || 0, sub: 'Monitored Cylinders', icon: <SettingsInputComponent />, color: PRIMARY },
           { title: 'Manifold Pressure', value: '4.2 Bar', sub: 'Nominal Operating Line', icon: <Speed />, color: SUCCESS },
           { title: 'Oxygen Purity Level', value: '99.5% O2', sub: 'High Purity Medical Gas', icon: <CheckCircle />, color: TEAL },
           { title: 'Emergency Reserve', value: '72 Hours', sub: 'Continuous Supply Buffer', icon: <Security />, color: SECONDARY },
@@ -241,7 +241,7 @@ const AssetsBiomedical = () => {
         subtitle: 'Emergency Medical Ambulances · Routine Vehicle Maintenance · Mileage & Fuel Tracking',
         category: 'Facilities, Power & Fleet',
         kpis: [
-          { title: 'Active Ambulances', value: fleet.length || 3, sub: 'Fully Outfitted Units', icon: <DirectionsCar />, color: PRIMARY },
+          { title: 'Active Ambulances', value: fleet.length || 0, sub: 'Fully Outfitted Units', icon: <DirectionsCar />, color: PRIMARY },
           { title: 'Average Fuel Level', value: '88%', sub: 'Ready for Immediate Launch', icon: <LocalGasStation />, color: SUCCESS },
           { title: 'Emergency Dispatch', value: '< 4.5 Mins', sub: 'Rapid Response Lead Time', icon: <Speed />, color: SECONDARY },
           { title: 'Fleet Service Health', value: '100% Operational', sub: 'All Vehicles Inspected', icon: <CheckCircle />, color: TEAL },
@@ -256,7 +256,7 @@ const AssetsBiomedical = () => {
         subtitle: 'Extinguisher Audits · Smoke Detector Networks · Emergency Exit Signage · Fire Drills',
         category: 'Facilities, Power & Fleet',
         kpis: [
-          { title: 'Fire Extinguishers', value: safety.length || 45, sub: 'Inspected Safety Units', icon: <LocalFireDepartment />, color: PRIMARY },
+          { title: 'Fire Extinguishers', value: safety.length || 0, sub: 'Inspected Safety Units', icon: <LocalFireDepartment />, color: PRIMARY },
           { title: 'Safety Pass Rate', value: '100% Certified', sub: 'Zero Failed Extinguishers', icon: <CheckCircle />, color: SUCCESS },
           { title: 'Next Routine Audit', value: 'In 24 Days', sub: 'Quarterly Audit Schedule', icon: <Timeline />, color: SECONDARY },
           { title: 'Compliance Score', value: '99.2%', sub: 'Fire Authority Audit Pass', icon: <Security />, color: TEAL },
@@ -303,10 +303,10 @@ const AssetsBiomedical = () => {
       subtitle: 'Capital Asset Register · Preventive Maintenance · Facilities Telemetry · Asset Depreciation',
       category: 'Assets & Biomedical',
       kpis: [
-        { title: 'Total Capital Assets', value: assets.length || 15, sub: 'Registered Assets', icon: <Handyman />, color: PRIMARY },
-        { title: 'Operational Assets', value: assets.filter(a => a.status === 'OPERATIONAL').length || 12, sub: 'Active Duty', icon: <CheckCircle />, color: SUCCESS },
-        { title: 'Under Maintenance', value: assets.filter(a => a.status === 'UNDER_MAINTENANCE').length || 3, sub: 'Work Orders', icon: <Warning />, color: WARNING },
-        { title: 'Portfolio Valuation', value: formatNGN(analytics.totalValuation || 85000000), sub: 'Gross Portfolio Value', icon: <AccountBalance />, color: TEAL },
+        { title: 'Total Capital Assets', value: assets.length || 0, sub: 'Registered Assets', icon: <Handyman />, color: PRIMARY },
+        { title: 'Operational Assets', value: assets.filter(a => a.status === 'OPERATIONAL').length || 0, sub: 'Active Duty', icon: <CheckCircle />, color: SUCCESS },
+        { title: 'Under Maintenance', value: assets.filter(a => a.status === 'UNDER_MAINTENANCE').length || 0, sub: 'Work Orders', icon: <Warning />, color: WARNING },
+        { title: 'Portfolio Valuation', value: formatNGN(analytics.totalValuation || 0), sub: 'Gross Portfolio Value', icon: <AccountBalance />, color: TEAL },
       ],
     };
   };

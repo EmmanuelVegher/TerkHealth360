@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../prisma.js';
 import { logAudit } from '../utils/auditHelper.js';
+import { isHardResetActive } from '../utils/resetState.js';
 
 const router = Router();
 
@@ -1330,7 +1331,7 @@ router.get('/incidents', async (_req: Request, res: Response) => {
     });
 
     // 1. If table is empty, auto-initialize baseline statutory SIEM incidents in PostgreSQL
-    if (incidents.length === 0) {
+    if (incidents.length === 0 && !isHardResetActive()) {
       const baselineIncidents = [
         {
           id: 'INC-9901',
@@ -1581,7 +1582,7 @@ router.get('/certifications', async (_req: Request, res: Response) => {
     let certs = await prisma.accessCertification.findMany();
 
     // If no certifications exist, auto-initialize from actual clinical & administrative staff in PostgreSQL
-    if (certs.length === 0) {
+    if (certs.length === 0 && !isHardResetActive()) {
       const privilegedStaff = await prisma.user.findMany({
         where: {
           role: { in: ['DOCTOR', 'ADMIN', 'PHARMACIST', 'SUPER_ADMIN'] }

@@ -5859,8 +5859,8 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Statement of Financial Position · Income Statement (P&L) · Cash Flow & Trial Balance (FR-FIN-021–022)',
         category: 'Statutory Statements',
         kpis: [
-          { label: 'Operating Income', value: formatNGN(analytics.operatingIncome || 18450000), subtitle: 'Gross Revenue YTD', icon: <Assessment />, color: PRIMARY },
-          { label: 'Total Expenditure', value: formatNGN(analytics.totalExpenses || 11200000), subtitle: 'Operating Cost', icon: <Receipt />, color: WARNING },
+          { label: 'Operating Income', value: formatNGN(analytics.operatingIncome || 0), subtitle: 'Gross Revenue YTD', icon: <Assessment />, color: PRIMARY },
+          { label: 'Total Expenditure', value: formatNGN(analytics.totalExpenses || 0), subtitle: 'Operating Cost', icon: <Receipt />, color: WARNING },
           { label: 'Net Profit Margin', value: '39.3% EBITDA', subtitle: 'Surplus Operating Margin', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Audit Status', value: '100% Balanced', subtitle: 'Double-Entry GL Trial Balance', icon: <Shield />, color: TEAL },
         ],
@@ -5874,9 +5874,9 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Vendor Invoices · Supplier Disbursals · Patient Refund Approvals · Outflow Cash Control (FR-PAY-001–010)',
         category: 'Accounts Payable & Disbursements',
         kpis: [
-          { label: 'Total Accounts Payable', value: formatNGN(analytics.payables || 2450000), subtitle: 'Supplier Payables', icon: <Receipt />, color: WARNING },
+          { label: 'Total Accounts Payable', value: formatNGN(analytics.payables || 0), subtitle: 'Supplier Payables', icon: <Receipt />, color: WARNING },
           { label: 'Pending Invoices', value: `${vendorPayables.filter(v => v.status !== 'SETTLED').length} Invoices`, subtitle: 'Awaiting Sign-off', icon: <PointOfSale />, color: PRIMARY },
-          { label: 'Settled Disbursals', value: formatNGN(vendorPayables.filter(v => v.status === 'SETTLED').reduce((s, v) => s + (v.paid || v.amount || 0), 0) || 5800000), subtitle: 'Completed Disbursals', icon: <CheckCircle />, color: SUCCESS },
+          { label: 'Settled Disbursals', value: formatNGN(vendorPayables.filter(v => v.status === 'SETTLED').reduce((s, v) => s + (v.paid || v.amount || 0), 0) || 0), subtitle: 'Completed Disbursals', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Patient Refunds', value: `${refunds.length} Requests`, subtitle: 'Reversals & Returns', icon: <Payment />, color: DANGER },
         ],
       };
@@ -5898,7 +5898,7 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
           { label: 'Active Reconciliations', value: `${reconciliations.length} Statements`, subtitle: 'Tracked Commercial Accounts', icon: <AccountBalance />, color: PRIMARY },
           { label: 'Auto-Match Rate', value: `${avgMatchRate}%`, subtitle: 'Algorithmic Clearance', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Unreconciled Variance', value: formatNGN(openPendingVariance), subtitle: 'Zero Open Discrepancies', icon: <Shield />, color: TEAL },
-          { label: 'Cashbook GL Balance', value: formatNGN(activeBankTotal || 78450400), subtitle: 'Live Cash Balance', icon: <LocalAtm />, color: SECONDARY },
+          { label: 'Cashbook GL Balance', value: formatNGN(activeBankTotal || 0), subtitle: 'Live Cash Balance', icon: <LocalAtm />, color: SECONDARY },
         ],
       };
     }
@@ -5910,9 +5910,9 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Monthly P&L Variance Trends · Departmental Cost Efficiency · Activity-Based Costing (ABC)',
         category: 'Financial Analytics & Trends',
         kpis: [
-          { label: 'Operating Income YTD', value: formatNGN(analytics.operatingIncome || 18450000), subtitle: 'Gross Revenue (Accrual)', icon: <Assessment />, color: PRIMARY },
-          { label: 'Operating Cost YTD', value: formatNGN(analytics.totalExpenses || 11200000), subtitle: 'Expenditure (Accrual)', icon: <Receipt />, color: WARNING },
-          { label: 'Operating Surplus', value: formatNGN((analytics.operatingIncome || 18450000) - (analytics.totalExpenses || 11200000)), subtitle: 'Net Margin Surplus', icon: <CheckCircle />, color: SUCCESS },
+          { label: 'Operating Income YTD', value: formatNGN(analytics.operatingIncome || 0), subtitle: 'Gross Revenue (Accrual)', icon: <Assessment />, color: PRIMARY },
+          { label: 'Operating Cost YTD', value: formatNGN(analytics.totalExpenses || 0), subtitle: 'Expenditure (Accrual)', icon: <Receipt />, color: WARNING },
+          { label: 'Operating Surplus', value: formatNGN((analytics.operatingIncome || 0) - (analytics.totalExpenses || 0)), subtitle: 'Net Margin Surplus', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Top Margin Unit', value: 'Pharmacy (35%)', subtitle: 'Clinical Profitability', icon: <Timeline />, color: TEAL },
         ],
       };
@@ -5925,10 +5925,10 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Cost Centre Budget Allocations · Variance Analysis · Committed PO Tracking (FR-BUD-001–010)',
         category: 'Budgeting & Cost Centres',
         kpis: [
-          { label: 'Budget Allocations', value: formatNGN(budgets.reduce((a, b) => a + (b.allocated || 0), 0) || 88000000), subtitle: 'Fiscal Year Total Limit', icon: <RequestQuote />, color: SECONDARY },
-          { label: 'Actual Spent', value: formatNGN(budgets.reduce((a, b) => a + (b.spent || b.actual || 0), 0) || 64600000), subtitle: 'YTD Cost Incurred', icon: <NairaCircleIcon />, color: WARNING },
-          { label: 'Committed POs', value: formatNGN(budgets.reduce((a, b) => a + (b.committed || 0), 0) || 16000000), subtitle: 'Encumbered Purchases', icon: <CheckCircle />, color: SUCCESS },
-          { label: 'Tracked Units', value: `${budgets.length || 4} Cost Centres`, subtitle: 'Active Budget Heads', icon: <Group />, color: TEAL },
+          { label: 'Budget Allocations', value: formatNGN(budgets.reduce((a, b) => a + (b.allocated || 0), 0) || 0), subtitle: 'Fiscal Year Total Limit', icon: <RequestQuote />, color: SECONDARY },
+          { label: 'Actual Spent', value: formatNGN(budgets.reduce((a, b) => a + (b.spent || b.actual || 0), 0) || 0), subtitle: 'YTD Cost Incurred', icon: <NairaCircleIcon />, color: WARNING },
+          { label: 'Committed POs', value: formatNGN(budgets.reduce((a, b) => a + (b.committed || 0), 0) || 0), subtitle: 'Encumbered Purchases', icon: <CheckCircle />, color: SUCCESS },
+          { label: 'Tracked Units', value: `${budgets.length || 0} Cost Centres`, subtitle: 'Active Budget Heads', icon: <Group />, color: TEAL },
         ],
       };
     }
@@ -5940,10 +5940,10 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'CDC/CARITAS · WHO · Grant Drawdowns & Compliance Reporting (FR-AST-011–020)',
         category: 'Donor Grants & Projects',
         kpis: [
-          { label: 'Total Grant Funding', value: formatNGN(grants.reduce((s, g) => s + (g.totalFunding || 0), 0) || 62000000), subtitle: 'Active International Grants', icon: <Assignment />, color: PRIMARY },
-          { label: 'Spent to Date', value: formatNGN(grants.reduce((s, g) => s + (g.spent || 0), 0) || 22700000), subtitle: 'Executed Projects', icon: <Receipt />, color: WARNING },
-          { label: 'Available Balance', value: formatNGN(grants.reduce((s, g) => s + (g.remaining || 0), 0) || 39300000), subtitle: 'Unspent Grant Capital', icon: <CheckCircle />, color: SUCCESS },
-          { label: 'Grant Programs', value: `${grants.length || 2} Active Programs`, subtitle: '100% Segregated Ledger', icon: <Shield />, color: TEAL },
+          { label: 'Total Grant Funding', value: formatNGN(grants.reduce((s, g) => s + (g.totalFunding || 0), 0) || 0), subtitle: 'Active International Grants', icon: <Assignment />, color: PRIMARY },
+          { label: 'Spent to Date', value: formatNGN(grants.reduce((s, g) => s + (g.spent || 0), 0) || 0), subtitle: 'Executed Projects', icon: <Receipt />, color: WARNING },
+          { label: 'Available Balance', value: formatNGN(grants.reduce((s, g) => s + (g.remaining || 0), 0) || 0), subtitle: 'Unspent Grant Capital', icon: <CheckCircle />, color: SUCCESS },
+          { label: 'Grant Programs', value: `${grants.length || 0} Active Programs`, subtitle: '100% Segregated Ledger', icon: <Shield />, color: TEAL },
         ],
       };
     }
@@ -5977,10 +5977,10 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Fixed Asset Capitalization · Straight-Line Depreciation · Custodian Tracking (FR-AST-001–010)',
         category: 'Fixed Asset Register',
         kpis: [
-          { label: 'Total Assets Cost', value: formatNGN(assets.reduce((s, a) => s + (a.cost || 0), 0) || 237000000), subtitle: 'Capitalized Books', icon: <AccountBalance />, color: TEAL },
-          { label: 'Asset Items', value: `${assets.length || 3} Machines & Facilities`, subtitle: 'Tracked Fixed Assets', icon: <Assignment />, color: PRIMARY },
-          { label: 'Accum. Depreciation', value: formatNGN(assets.reduce((s, a) => s + (a.accumulatedDepreciation || 0), 0) || 33210000), subtitle: 'Cumulative Depreciation', icon: <Warning />, color: GOLD },
-          { label: 'Net Book Value', value: formatNGN(assets.reduce((s, a) => s + ((a.cost || 0) - (a.accumulatedDepreciation || 0)), 0) || 203790000), subtitle: 'Carrying Book Worth', icon: <CheckCircle />, color: SUCCESS },
+          { label: 'Total Assets Cost', value: formatNGN(assets.reduce((s, a) => s + (a.cost || 0), 0) || 0), subtitle: 'Capitalized Books', icon: <AccountBalance />, color: TEAL },
+          { label: 'Asset Items', value: `${assets.length || 0} Machines & Facilities`, subtitle: 'Tracked Fixed Assets', icon: <Assignment />, color: PRIMARY },
+          { label: 'Accum. Depreciation', value: formatNGN(assets.reduce((s, a) => s + (a.accumulatedDepreciation || 0), 0) || 0), subtitle: 'Cumulative Depreciation', icon: <Warning />, color: GOLD },
+          { label: 'Net Book Value', value: formatNGN(assets.reduce((s, a) => s + ((a.cost || 0) - (a.accumulatedDepreciation || 0)), 0) || 0), subtitle: 'Carrying Book Worth', icon: <CheckCircle />, color: SUCCESS },
         ],
       };
     }
@@ -5993,8 +5993,8 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Paystack & Monnify API Settlement Reports · Bank Auto-Sweeps & Reconciliation',
         category: 'Gateway Settlements',
         kpis: [
-          { label: 'Settlement Payouts', value: formatNGN(gatewaysPayouts.reduce((s, p) => s + (p.amount || 0), 0) || 276875), subtitle: 'Settled to Bank Accounts', icon: <PointOfSale />, color: SUCCESS },
-          { label: 'Gateway Deductions', value: formatNGN(gatewaysPayouts.reduce((s, p) => s + (p.fees || 0), 0) || 3120), subtitle: 'Processing Surcharges', icon: <Receipt />, color: WARNING },
+          { label: 'Settlement Payouts', value: formatNGN(gatewaysPayouts.reduce((s, p) => s + (p.amount || 0), 0) || 0), subtitle: 'Settled to Bank Accounts', icon: <PointOfSale />, color: SUCCESS },
+          { label: 'Gateway Deductions', value: formatNGN(gatewaysPayouts.reduce((s, p) => s + (p.fees || 0), 0) || 0), subtitle: 'Processing Surcharges', icon: <Receipt />, color: WARNING },
           { label: 'Settlement Runs', value: `${gatewaysPayouts.length} Batches`, subtitle: 'Daily Automated Sweeps', icon: <Autorenew />, color: PRIMARY },
           { label: 'Settlement Health', value: '100% Matched', subtitle: 'Bank Feed Reconciliation', icon: <Shield />, color: TEAL },
         ],
@@ -6008,7 +6008,7 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Velocity Controls, Journal Overrides & Compliance Audits (FR-FIN-030)',
         category: 'Risk & Controls',
         kpis: [
-          { label: 'Active Risk Items', value: `${risks.length || 2} Controls`, subtitle: 'Monitored Controls', icon: <Shield />, color: TEAL },
+          { label: 'Active Risk Items', value: `${risks.length || 0} Controls`, subtitle: 'Monitored Controls', icon: <Shield />, color: TEAL },
           { label: 'High Impact Risks', value: `${risks.filter(r => r.impact === 'HIGH').length} Tracked`, subtitle: 'Dual-Signoff Mitigations', icon: <Warning />, color: WARNING },
           { label: 'Audit Score', value: '100% Pass', subtitle: 'Internal Audit Metric', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Review Frequency', value: 'Monthly', subtitle: 'Governance Schedule', icon: <DateRange />, color: PURPLE },
@@ -6023,7 +6023,7 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'AI Anomaly Detection · Duplicate Payment Flagging · Split Voucher Auditing',
         category: 'Fraud Watchlist',
         kpis: [
-          { label: 'Total Alerts', value: `${fraud.length || 2} Anomalies`, subtitle: 'AI Security Logs', icon: <Security />, color: DANGER },
+          { label: 'Total Alerts', value: `${fraud.length || 0} Anomalies`, subtitle: 'AI Security Logs', icon: <Security />, color: DANGER },
           { label: 'Under Investigation', value: `${fraud.filter(f => f.status === 'UNDER_INVESTIGATION').length} Open`, subtitle: 'Active Audit Reviews', icon: <Warning />, color: WARNING },
           { label: 'Resolved Anomalies', value: `${fraud.filter(f => f.status === 'RESOLVED').length} Cleared`, subtitle: 'Audited & Closed', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Risk Rating', value: 'LOW RISK', subtitle: 'Zero Exposure', icon: <Shield />, color: TEAL },
@@ -6038,9 +6038,9 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         subtitle: 'Paystack & Monnify Live Simulators · Instant General Ledger Synchronization · Digital Till',
         category: 'Payment Gateways',
         kpis: [
-          { label: 'Processed Volume', value: formatNGN(gatewaysTxns.reduce((s, t) => s + (t.amount || 0), 0) || 160000), subtitle: 'Simulated Digital Volume', icon: <CreditCard />, color: PRIMARY },
+          { label: 'Processed Volume', value: formatNGN(gatewaysTxns.reduce((s, t) => s + (t.amount || 0), 0) || 0), subtitle: 'Simulated Digital Volume', icon: <CreditCard />, color: PRIMARY },
           { label: 'Transactions', value: `${gatewaysTxns.length} Payments`, subtitle: 'Paystack & Monnify Live', icon: <PointOfSale />, color: SUCCESS },
-          { label: 'Gateway Fees', value: formatNGN(gatewaysTxns.reduce((s, t) => s + (t.fees || 0), 0) || 2000), subtitle: 'Processing Fees', icon: <Receipt />, color: WARNING },
+          { label: 'Gateway Fees', value: formatNGN(gatewaysTxns.reduce((s, t) => s + (t.fees || 0), 0) || 0), subtitle: 'Processing Fees', icon: <Receipt />, color: WARNING },
           { label: 'Success Rate', value: '100% Capture', subtitle: 'Instant Ledger Sync', icon: <CheckCircle />, color: TEAL },
         ],
       };
@@ -6054,7 +6054,7 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
       category: 'General Ledger',
       kpis: [
         { label: 'GL Accounts', value: `${accounts.length || 0} Accounts`, subtitle: 'Active Chart of Accounts', icon: <AccountBalance />, color: PRIMARY },
-        { label: 'Operating Cash', value: formatNGN(analytics.operatingCash || 45000000), subtitle: 'Bank & Till Balances', icon: <LocalAtm />, color: SUCCESS },
+        { label: 'Operating Cash', value: formatNGN(analytics.operatingCash || 0), subtitle: 'Bank & Till Balances', icon: <LocalAtm />, color: SUCCESS },
         { label: 'Journal Vouchers', value: `${journals.length} Posted`, subtitle: '100% Balanced Double-Entry', icon: <Receipt />, color: TEAL },
         { label: 'Fiscal Period', value: 'FY2026 Open', subtitle: 'Period Control Active', icon: <DateRange />, color: PURPLE },
       ],

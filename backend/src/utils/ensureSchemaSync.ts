@@ -9,13 +9,27 @@ import { prisma } from '../prisma.js';
  */
 export async function ensureSchemaSync(): Promise<void> {
   const statements = [
-    // 1. Staff regulatory & licensing columns
+    // 1. Staff regulatory & licensing columns + phone login support
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT`,
+    `ALTER TABLE staff ADD COLUMN IF NOT EXISTS phone TEXT`,
     `ALTER TABLE staff ADD COLUMN IF NOT EXISTS mdcn_folio_number TEXT`,
     `ALTER TABLE staff ADD COLUMN IF NOT EXISTS nmcn_number TEXT`,
     `ALTER TABLE staff ADD COLUMN IF NOT EXISTS pcn_number TEXT`,
     `ALTER TABLE staff ADD COLUMN IF NOT EXISTS mlscn_number TEXT`,
     `ALTER TABLE staff ADD COLUMN IF NOT EXISTS national_provider_id TEXT`,
     `ALTER TABLE staff ADD COLUMN IF NOT EXISTS regulatory_council TEXT`,
+
+    // 1b. WebAuthn / Mobile Fingerprint biometric login credentials
+    `CREATE TABLE IF NOT EXISTS user_biometric_credentials (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      credential_id TEXT NOT NULL UNIQUE,
+      public_key TEXT,
+      device_label TEXT,
+      created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW(),
+      last_used_at TIMESTAMP WITHOUT TIME ZONE
+    )`,
+    `CREATE INDEX IF NOT EXISTS user_biometric_credentials_user_id_idx ON user_biometric_credentials(user_id)`,
 
     // 2. Pharmacy inventory classifications
     `ALTER TABLE pharmacy_inventory_items ADD COLUMN IF NOT EXISTS atc_code TEXT`,

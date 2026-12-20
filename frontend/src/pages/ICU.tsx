@@ -112,7 +112,7 @@ export default function ICU() {
         kpis: [
           { label: 'Active Inotrope Drips', value: '6 Titrating', subtitle: 'Norepinephrine/Dobutamine', icon: <Healing />, color: '#ae3ec9' },
           { label: 'Double-Check Passed', value: '100%', subtitle: 'Nurse Verification', icon: <CheckCircle />, color: '#2f9e44' },
-          { label: 'Critical Med Orders', value: `${admissions.length || 2} Patients`, subtitle: 'ICU eMAR', icon: <LocalHospital />, color: '#1c7ed6' },
+          { label: 'Critical Med Orders', value: `${admissions.length || 0} Patients`, subtitle: 'ICU eMAR', icon: <LocalHospital />, color: '#1c7ed6' },
           { label: 'Infusion Alerts', value: '0 Escalated', subtitle: 'Safety Compliance', icon: <Shield />, color: '#7048e8' },
         ],
       };

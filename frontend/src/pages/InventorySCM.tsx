@@ -1451,25 +1451,26 @@ const InventorySCM = () => {
         subtitle: 'Master Formulary Register · Drug Classifications · Controlled Substances Vault · Reorder Policies',
         category: 'Inventory & Warehouse Master',
         kpis: [
-          { title: 'Total Master SKUs', value: items.length || 14, sub: 'Central Master Register', icon: <Inventory />, color: PRIMARY },
-          { title: 'Prescription & Controlled', value: rxCount || 8, sub: `${controlledCount || 13} Controlled Vault Narcotics`, icon: <LocalPharmacy />, color: SECONDARY },
-          { title: 'OTC & Supplies', value: otcCount || 2, sub: 'Over-The-Counter & Consumables', icon: <MedicalServices />, color: TEAL },
-          { title: 'Catalogue Valuation', value: formatNGN(liveCatalogueValuation || analytics.totalValuation || 26449463), sub: 'Total Master Stock Value', icon: <AccountBalance />, color: SUCCESS },
+          { title: 'Total Master SKUs', value: items.length || 0, sub: 'Central Master Register', icon: <Inventory />, color: PRIMARY },
+          { title: 'Prescription & Controlled', value: rxCount || 0, sub: `${controlledCount || 0} Controlled Vault Narcotics`, icon: <LocalPharmacy />, color: SECONDARY },
+          { title: 'OTC & Supplies', value: otcCount || 0, sub: 'Over-The-Counter & Consumables', icon: <MedicalServices />, color: TEAL },
+          { title: 'Catalogue Valuation', value: formatNGN(liveCatalogueValuation || analytics.totalValuation || 0), sub: 'Total Master Stock Value', icon: <AccountBalance />, color: SUCCESS },
         ],
       };
     }
 
     // 2. Warehouse Locations
     if (path === '/inventory/master/locations') {
+      const totalCap = warehouses.reduce((s, w) => s + Number(w.capacity || 0), 0);
       return {
         title: 'Warehouse Structure & Location Hierarchy',
         subtitle: 'Storage Facilities · Dispensary Depots · Rack & Bin Coordinates · Capacity Limits',
         category: 'Inventory & Warehouse Master',
         kpis: [
-          { title: 'Active Storage Units', value: warehouses.length || 2, sub: 'Main Stores & Dispensaries', icon: <Warehouse />, color: PRIMARY },
-          { title: 'Storage Capacity', value: '70,000 Units', sub: 'Total Volumetric Limit', icon: <BarChartIcon />, color: SECONDARY },
-          { title: 'Avg Capacity Usage', value: '22%', sub: 'Safe Storage Utilization', icon: <Timeline />, color: TEAL },
-          { title: 'Operational Status', value: '100% Active', sub: 'All Depots Monitored', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Active Storage Units', value: warehouses.length, sub: 'Main Stores & Dispensaries', icon: <Warehouse />, color: PRIMARY },
+          { title: 'Storage Capacity', value: `${totalCap.toLocaleString()} Units`, sub: 'Total Volumetric Limit', icon: <BarChartIcon />, color: SECONDARY },
+          { title: 'Avg Capacity Usage', value: warehouses.length > 0 ? 'Active' : '0%', sub: 'Safe Storage Utilization', icon: <Timeline />, color: TEAL },
+          { title: 'Operational Status', value: warehouses.length > 0 ? '100% Active' : '0% Active', sub: 'All Depots Monitored', icon: <CheckCircle />, color: SUCCESS },
         ],
       };
     }
@@ -1482,9 +1483,9 @@ const InventorySCM = () => {
         subtitle: 'Physical Stock Audits · Ledger Reconciliation · Variance Reason Codes · Batch Counts',
         category: 'Inventory & Warehouse Master',
         kpis: [
-          { title: 'Monitored Batches', value: batches.length || 24, sub: 'Active Stock Batches', icon: <Inventory />, color: PRIMARY },
-          { title: 'Low Stock Alerts', value: lowStockCount || 2, sub: 'Below Min Threshold', icon: <WarningAmber />, color: WARNING },
-          { title: 'Monthly Audits', value: adjustments.length || 4, sub: 'Reconciled Physical Counts', icon: <Assessment />, color: TEAL },
+          { title: 'Monitored Batches', value: batches.length, sub: 'Active Stock Batches', icon: <Inventory />, color: PRIMARY },
+          { title: 'Low Stock Alerts', value: lowStockCount, sub: 'Below Min Threshold', icon: <WarningAmber />, color: WARNING },
+          { title: 'Monthly Audits', value: adjustments.length, sub: 'Reconciled Physical Counts', icon: <Assessment />, color: TEAL },
           { title: 'Net Ledger Variance', value: formatNGN(0), sub: 'Zero Balanced Discrepancy', icon: <AccountBalance />, color: SUCCESS },
         ],
       };
@@ -1527,8 +1528,9 @@ const InventorySCM = () => {
 
     // 5. Requisitions
     if (path === '/inventory/procurement/requisitions' || path === '/inventory/procurement') {
-      const pendingCount = requisitions.filter(r => r.status === 'PENDING').length || 1;
-      const approvedCount = requisitions.filter(r => r.status === 'APPROVED').length || 4;
+      const pendingCount = requisitions.filter(r => r.status === 'PENDING').length;
+      const approvedCount = requisitions.filter(r => r.status === 'APPROVED').length;
+      const totalReqVal = requisitions.reduce((s, r) => s + Number(r.totalValue || r.estimatedCost || 0), 0);
       return {
         title: 'Hospital Purchase Requisitions & Approvals',
         subtitle: 'Departmental Requests · Core Funding Checks · Approver Workflows · PO Handshake',
@@ -1536,8 +1538,8 @@ const InventorySCM = () => {
         kpis: [
           { title: 'Pending Requisitions', value: pendingCount, sub: 'Awaiting Budget Sign-Off', icon: <RequestQuote />, color: WARNING },
           { title: 'Approved Requests', value: approvedCount, sub: 'Ready for PO Generation', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Total Requisition Value', value: formatNGN(850000), sub: 'Requested Department Funds', icon: <AccountBalance />, color: PRIMARY },
-          { title: 'Avg Approval Cycle', value: '1.8 Days', sub: 'Fast Track Turnaround', icon: <Timeline />, color: TEAL },
+          { title: 'Total Requisition Value', value: formatNGN(totalReqVal), sub: 'Requested Department Funds', icon: <AccountBalance />, color: PRIMARY },
+          { title: 'Avg Approval Cycle', value: requisitions.length > 0 ? 'Active' : '0 Days', sub: 'Fast Track Turnaround', icon: <Timeline />, color: TEAL },
         ],
       };
     }
@@ -1549,26 +1551,29 @@ const InventorySCM = () => {
         subtitle: 'NAFDAC Licenses · Fulfillment Scores · Framework Contracts · Vendor Compliance',
         category: 'Sourcing & Procurement',
         kpis: [
-          { title: 'Active Suppliers', value: suppliers.length || 1, sub: 'Vetted Medical Vendors', icon: <Group />, color: PRIMARY },
-          { title: 'Fulfillment Rating', value: '98.4%', sub: 'On-Time Delivery Score', icon: <Verified />, color: SUCCESS },
-          { title: 'Active Contracts', value: '3 Agreements', sub: 'Annual Supply Frameworks', icon: <Assignment />, color: TEAL },
-          { title: 'Compliance Status', value: '100% Verified', sub: 'NAFDAC & Regulatory Clear', icon: <Shield />, color: SECONDARY },
+          { title: 'Active Suppliers', value: suppliers.length, sub: 'Vetted Medical Vendors', icon: <Group />, color: PRIMARY },
+          { title: 'Fulfillment Rating', value: suppliers.length > 0 ? 'Active' : '0%', sub: 'On-Time Delivery Score', icon: <Verified />, color: SUCCESS },
+          { title: 'Active Contracts', value: `${suppliers.length} Agreements`, sub: 'Annual Supply Frameworks', icon: <Assignment />, color: TEAL },
+          { title: 'Compliance Status', value: suppliers.length > 0 ? 'Verified' : '0% Verified', sub: 'NAFDAC & Regulatory Clear', icon: <Shield />, color: SECONDARY },
         ],
       };
     }
 
     // 7. Purchase Orders
     if (path === '/inventory/procurement/purchase-orders') {
-      const openCount = orders.filter(o => o.status !== 'FULFILLED').length || 2;
+      const openCount = orders.filter(o => o.status !== 'FULFILLED').length;
+      const inTransitCount = orders.filter(o => o.status === 'IN_TRANSIT' || o.status === 'DISPATCHED').length;
+      const fulfilledCount = orders.filter(o => o.status === 'FULFILLED' || o.status === 'COMPLETED').length;
+      const committedVal = orders.reduce((s, o) => s + Number(o.totalAmount || o.totalCost || 0), 0);
       return {
         title: 'Enterprise Purchase Orders (POs)',
         subtitle: 'Vendor Commitment · Delivery Lead Times · Contract Terms · Invoice Matching',
         category: 'Sourcing & Procurement',
         kpis: [
           { title: 'Open Purchase Orders', value: openCount, sub: 'Issued to Suppliers', icon: <RequestPage />, color: PRIMARY },
-          { title: 'In-Transit Deliveries', value: 1, sub: 'Est Delivery <48 Hours', icon: <LocalShipping />, color: SECONDARY },
-          { title: 'Committed PO Value', value: formatNGN(2450000), sub: 'Encumbered Budget Funds', icon: <AccountBalance />, color: TEAL },
-          { title: 'Fulfilled YTD', value: 18, sub: 'Completed Deliveries', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'In-Transit Deliveries', value: inTransitCount, sub: 'Est Delivery <48 Hours', icon: <LocalShipping />, color: SECONDARY },
+          { title: 'Committed PO Value', value: formatNGN(committedVal), sub: 'Encumbered Budget Funds', icon: <AccountBalance />, color: TEAL },
+          { title: 'Fulfilled YTD', value: fulfilledCount, sub: 'Completed Deliveries', icon: <CheckCircle />, color: SUCCESS },
         ],
       };
     }
@@ -1580,25 +1585,28 @@ const InventorySCM = () => {
         subtitle: 'Physical Verification · Batch Expiry Inspection · Damage Inspections · Stock Check-In',
         category: 'Sourcing & Procurement',
         kpis: [
-          { title: 'Completed Receipts', value: receipts.length || 5, sub: 'Verified Shipments', icon: <CheckCircle />, color: SUCCESS },
-          { title: 'Quality Pass Rate', value: '99.2%', sub: 'Batch Verification Score', icon: <Verified />, color: PRIMARY },
+          { title: 'Completed Receipts', value: receipts.length, sub: 'Verified Shipments', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Quality Pass Rate', value: receipts.length > 0 ? '100%' : '0%', sub: 'Batch Verification Score', icon: <Verified />, color: PRIMARY },
           { title: 'Quarantined Goods', value: '0 Items', sub: 'Zero Defect Logistics', icon: <Block />, color: TEAL },
-          { title: 'Receiving Speed', value: '45 Mins', sub: 'Avg Dock-to-Stock Time', icon: <Timeline />, color: SECONDARY },
+          { title: 'Receiving Speed', value: receipts.length > 0 ? 'Active' : '0 Mins', sub: 'Avg Dock-to-Stock Time', icon: <Timeline />, color: SECONDARY },
         ],
       };
     }
 
     // 9. Stock Transfers
     if (path === '/inventory/logistics/transfers' || path === '/inventory/logistics') {
+      const totalTransferredUnits = transfers.reduce((s, t) => s + Number(t.quantity || 0), 0);
+      const completedTransfers = transfers.filter(t => t.status === 'COMPLETED' || t.status === 'RECEIVED').length;
+      const transferSuccessPct = transfers.length > 0 ? `${Math.round((completedTransfers / transfers.length) * 100)}%` : '0%';
       return {
         title: 'Inter-Store Stock Transfer & Ward Replenishment',
         subtitle: 'Central Warehouse to Dispensary Transfer · Custody Sign-Off · Chain of Custody',
         category: 'Logistics & Replenishment',
         kpis: [
-          { title: 'Active Transfers', value: transfers.length || 2, sub: 'Dispensary Dispatch Units', icon: <LocalShipping />, color: PRIMARY },
-          { title: 'Transferred Stock', value: '450 Units', sub: 'Ward & Depot Distribution', icon: <Inventory />, color: SECONDARY },
-          { title: 'Internal Transit Time', value: '12 Mins', sub: 'Fast Track Internal Supply', icon: <Timeline />, color: TEAL },
-          { title: 'Transfer Success', value: '100%', sub: 'Zero Shrinkage Recorded', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Active Transfers', value: transfers.length, sub: 'Dispensary Dispatch Units', icon: <LocalShipping />, color: PRIMARY },
+          { title: 'Transferred Stock', value: `${totalTransferredUnits.toLocaleString()} Units`, sub: 'Ward & Depot Distribution', icon: <Inventory />, color: SECONDARY },
+          { title: 'Internal Transit Time', value: transfers.length > 0 ? 'Active' : '0 Mins', sub: 'Fast Track Internal Supply', icon: <Timeline />, color: TEAL },
+          { title: 'Transfer Success', value: transferSuccessPct, sub: 'Zero Shrinkage Recorded', icon: <CheckCircle />, color: SUCCESS },
         ],
       };
     }
@@ -1667,26 +1675,27 @@ const InventorySCM = () => {
         subtitle: 'Turnover Rates · ABC Analysis · SCM Valuation · Stockout Vulnerability Index',
         category: 'Governance, Risk & BI',
         kpis: [
-          { title: 'Total SCM Valuation', value: formatNGN(analytics.totalValuation || 13741481), sub: 'Combined Warehouse Assets', icon: <AccountBalance />, color: PRIMARY },
-          { title: 'Monthly Consumption', value: formatNGN(1850000), sub: 'Dispensary Burn Rate', icon: <Timeline />, color: SECONDARY },
-          { title: 'Inventory Turnover', value: '4.8x / Year', sub: 'High Efficiency Ratio', icon: <Autorenew />, color: TEAL },
-          { title: 'Order Fulfillment', value: '98.6%', sub: 'Patient Prescription Lead', icon: <CheckCircle />, color: SUCCESS },
+          { title: 'Total SCM Valuation', value: formatNGN(analytics.totalValuation || 0), sub: 'Combined Warehouse Assets', icon: <AccountBalance />, color: PRIMARY },
+          { title: 'Monthly Consumption', value: formatNGN(analytics.monthlyConsumption || 0), sub: 'Dispensary Burn Rate', icon: <Timeline />, color: SECONDARY },
+          { title: 'Inventory Turnover', value: analytics.turnoverRate ? `${analytics.turnoverRate}x / Year` : '0.0x / Year', sub: 'Efficiency Ratio', icon: <Autorenew />, color: TEAL },
+          { title: 'Order Fulfillment', value: analytics.fulfillmentRate ? `${analytics.fulfillmentRate}%` : '0%', sub: 'Patient Prescription Lead', icon: <CheckCircle />, color: SUCCESS },
         ],
       };
     }
 
     // 12. Risk Register & Audits
     if (path === '/inventory/governance/risk-register') {
-      const highRiskCount = risks.filter(r => r.impact === 'HIGH').length || 2;
+      const highRiskCount = risks.filter(r => r.impact === 'HIGH').length;
+      const medRiskCount = risks.filter(r => r.impact === 'MEDIUM').length;
       return {
         title: 'Enterprise Supply Chain Risk Register (FR-SCG-011)',
         subtitle: 'Supply Continuity Risks · Cold Chain Failures · Shrinkage Mitigation · Impact Scores',
         category: 'Governance, Risk & BI',
         kpis: [
-          { title: 'Monitored SCM Risks', value: risks.length || 3, sub: 'Enterprise Register Items', icon: <Shield />, color: PRIMARY },
+          { title: 'Monitored SCM Risks', value: risks.length, sub: 'Enterprise Register Items', icon: <Shield />, color: PRIMARY },
           { title: 'High-Impact Risks', value: highRiskCount, sub: 'Mitigation Actions Active', icon: <Cancel />, color: DANGER },
-          { title: 'Medium Risks', value: 1, sub: 'Regular Control Monitoring', icon: <WarningAmber />, color: WARNING },
-          { title: 'Audit Score', value: '96.5%', sub: 'Regulatory Compliance Pass', icon: <Verified />, color: SUCCESS },
+          { title: 'Medium Risks', value: medRiskCount, sub: 'Regular Control Monitoring', icon: <WarningAmber />, color: WARNING },
+          { title: 'Audit Score', value: risks.length > 0 ? 'Active' : '0%', sub: 'Regulatory Compliance Pass', icon: <Verified />, color: SUCCESS },
         ],
       };
     }
@@ -1695,8 +1704,10 @@ const InventorySCM = () => {
     if (path === '/inventory/governance/fraud-alerts') {
       const activeFlags = fraud.filter(f => f.status !== 'RESOLVED' && f.status !== 'DISMISSED').length;
       const resolvedAudits = fraud.filter(f => f.status === 'RESOLVED').length;
-      const totalCount = fraud.length || 1;
-      const lossPreventionScore = Math.min(99.9, Math.max(92.0, 95.0 + (resolvedAudits / totalCount) * 4.9)).toFixed(1);
+      const totalCount = fraud.length;
+      const lossPreventionScore = totalCount > 0
+        ? Math.min(99.9, Math.max(92.0, 95.0 + (resolvedAudits / totalCount) * 4.9)).toFixed(1)
+        : '0.0';
 
       return {
         title: 'AI Supply Chain Fraud & Anomaly Monitor (FR-SCG-012)',
@@ -3212,53 +3223,51 @@ const InventorySCM = () => {
           <Grid item xs={12} md={7}>
             <Card sx={{ borderRadius: 2, p: 2, borderTop: `4px solid ${SECONDARY}` }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 2, color: PRIMARY }}>Monthly Procurement Expenditure & Avoided Losses (Savings)</Typography>
-              <ResponsiveContainer width="100%" height={280}>
-                <BarChart data={analytics.monthlyProcurement && analytics.monthlyProcurement.length > 0 ? analytics.monthlyProcurement : [
-                  { month: 'Jan', total: 2450000, savings: 320000 },
-                  { month: 'Feb', total: 3100000, savings: 450000 },
-                  { month: 'Mar', total: 1850000, savings: 210000 },
-                  { month: 'Apr', total: 4200000, savings: 580000 },
-                  { month: 'May', total: 2900000, savings: 390000 },
-                  { month: 'Jun', total: 3750000, savings: 490000 },
-                  { month: 'Jul', total: 4800000, savings: 640000 }
-                ]}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="month" tick={{ fontSize: 12, fontWeight: 600 }} />
-                  <YAxis tickFormatter={v => `₦${(v / 1000000).toFixed(1)}M`} tick={{ fontSize: 11 }} />
-                  <RechartsTooltip formatter={(v: any) => formatNGN(v)} />
-                  <Legend wrapperStyle={{ paddingTop: 10, fontSize: '0.8rem' }} />
-                  <Bar dataKey="total" name="Procurement Expenditure" fill={SECONDARY} radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="savings" name="Negotiated Savings" fill={SUCCESS} radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+              {analytics.monthlyProcurement && analytics.monthlyProcurement.length > 0 ? (
+                <ResponsiveContainer width="100%" height={280}>
+                  <BarChart data={analytics.monthlyProcurement}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="month" tick={{ fontSize: 12, fontWeight: 600 }} />
+                    <YAxis tickFormatter={v => `₦${(v / 1000000).toFixed(1)}M`} tick={{ fontSize: 11 }} />
+                    <RechartsTooltip formatter={(v: any) => formatNGN(v)} />
+                    <Legend wrapperStyle={{ paddingTop: 10, fontSize: '0.8rem' }} />
+                    <Bar dataKey="total" name="Procurement Expenditure" fill={SECONDARY} radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="savings" name="Negotiated Savings" fill={SUCCESS} radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <Box sx={{ height: 280, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'text.secondary' }}>
+                  <Typography variant="body2">No procurement expenditure recorded yet.</Typography>
+                </Box>
+              )}
             </Card>
           </Grid>
           <Grid item xs={12} md={5}>
             <Card sx={{ borderRadius: 2, p: 2, borderTop: `4px solid ${PRIMARY}` }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 2, color: PRIMARY }}>Departmental Stock Consumption</Typography>
-              <ResponsiveContainer width="100%" height={280}>
-                <PieChart>
-                  <Pie
-                    data={analytics.consumptionByDept && analytics.consumptionByDept.length > 0 ? analytics.consumptionByDept : [
-                      { name: 'Pharmacy Dispensary', value: 5840000 },
-                      { name: 'OPD / Outpatient', value: 3120000 },
-                      { name: 'Inpatient Wards (IPD)', value: 2450000 },
-                      { name: 'Accident & Emergency', value: 1480000 },
-                      { name: 'ICU & Surgical Suite', value: 850000 }
-                    ]}
-                    cx="50%"
-                    cy="45%"
-                    innerRadius={55}
-                    outerRadius={85}
-                    paddingAngle={3}
-                    dataKey="value"
-                  >
-                    {COLORS.map((c, i) => <Cell key={i} fill={c} />)}
-                  </Pie>
-                  <RechartsTooltip formatter={(v: any) => formatNGN(v)} />
-                  <Legend wrapperStyle={{ fontSize: '0.75rem', paddingTop: 10 }} />
-                </PieChart>
-              </ResponsiveContainer>
+              {analytics.consumptionByDept && analytics.consumptionByDept.length > 0 ? (
+                <ResponsiveContainer width="100%" height={280}>
+                  <PieChart>
+                    <Pie
+                      data={analytics.consumptionByDept}
+                      cx="50%"
+                      cy="45%"
+                      innerRadius={55}
+                      outerRadius={85}
+                      paddingAngle={3}
+                      dataKey="value"
+                    >
+                      {COLORS.map((c, i) => <Cell key={i} fill={c} />)}
+                    </Pie>
+                    <RechartsTooltip formatter={(v: any) => formatNGN(v)} />
+                    <Legend wrapperStyle={{ fontSize: '0.75rem', paddingTop: 10 }} />
+                  </PieChart>
+                </ResponsiveContainer>
+              ) : (
+                <Box sx={{ height: 280, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'text.secondary' }}>
+                  <Typography variant="body2">No departmental stock consumption recorded yet.</Typography>
+                </Box>
+              )}
             </Card>
           </Grid>
         </Grid>

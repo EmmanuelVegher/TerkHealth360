@@ -4131,7 +4131,7 @@ const MortuaryFuneral = () => {
         subtitle: 'Coroner Postmortems · Forensic Autopsy Reports · Cause of Death Audit',
         category: 'Mortuary & Funeral',
         kpis: [
-          { label: 'Autopsies Logged', value: `${totalCount || 4} Cases`, subtitle: 'Postmortems Done', icon: <HistoryEdu />, color: PURPLE },
+          { label: 'Autopsies Logged', value: `${totalCount || 0} Cases`, subtitle: 'Postmortems Done', icon: <HistoryEdu />, color: PURPLE },
           { label: 'Coroner Cases', value: '1 Active', subtitle: 'Police Medico-Legal', icon: <Policy />, color: DANGER },
           { label: 'Autopsy Reports Signed', value: totalCount > 0 ? `${Math.round((loggedCount / totalCount) * 100)}%` : '100%', subtitle: 'Pathology Sign-Off', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Avg Autopsy TAT', value: '24 Hours', subtitle: 'Intake to Report', icon: <Assessment />, color: TEAL },
@@ -4146,7 +4146,7 @@ const MortuaryFuneral = () => {
         subtitle: 'Death Certificate Verification · Funeral Parlour Handovers · Vault Fee Billing',
         category: 'Mortuary & Funeral',
         kpis: [
-          { label: 'Bodies Released', value: `${releasedCount || 1} Released`, subtitle: 'Family Handovers', icon: <CheckCircle />, color: SUCCESS },
+          { label: 'Bodies Released', value: `${releasedCount || 0} Released`, subtitle: 'Family Handovers', icon: <CheckCircle />, color: SUCCESS },
           { label: 'Funeral Billing', value: '100% Settled', subtitle: 'Vault Storage Fees', icon: <LocalActivity />, color: PRIMARY },
           { label: 'Death Certificates', value: `${admissions.length} Certified`, subtitle: 'Registrar Audits', icon: <Verified />, color: TEAL },
           { label: 'Next-of-Kin Verifications', value: '100%', subtitle: 'Biometric/NIN Check', icon: <Security />, color: PURPLE },

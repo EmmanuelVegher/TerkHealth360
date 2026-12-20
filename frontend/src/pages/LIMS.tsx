@@ -560,10 +560,6 @@ const derivePanicAlertsFromOrders = (ordersList: LabOrder[], serverAlerts: LabCr
     }
   });
 
-  if (derivedAlerts.length === 0 && ordersList.length === 0) {
-    return DEFAULT_PANIC_ALERTS;
-  }
-
   return derivedAlerts;
 };
 
@@ -869,10 +865,10 @@ const LIMS = () => {
         subtitle: 'Real-Time Order Ingestion · Specimen Accessioning · Barcode Tracking · Result Entry',
         category: 'Laboratory (LIMS)',
         kpis: [
-          { label: "Today's Orders", value: analytics?.summary?.ordersToday || orders.length || 18, icon: <Assignment />, color: '#3b5bdb' },
-          { label: 'Avg Turnaround (TAT)', value: `${analytics?.summary?.avgTATHours || 1.0} hrs`, subtitle: 'Door-to-Result', icon: <AccessTime />, color: '#1c7ed6' },
+          { label: "Today's Orders", value: analytics?.summary?.ordersToday || orders.length || 0, icon: <Assignment />, color: '#3b5bdb' },
+          { label: 'Avg Turnaround (TAT)', value: `${analytics?.summary?.avgTATHours || 0} hrs`, subtitle: 'Door-to-Result', icon: <AccessTime />, color: '#1c7ed6' },
           { label: 'Critical Alerts', value: `${analytics?.summary?.pendingCriticalAlerts || criticalAlerts.length || 0} Pending`, subtitle: 'Panic Values Logged', icon: <NotificationsActive />, color: '#e03131' },
-          { label: 'Specimens Accessioned', value: `${specimensCount || 12} Active`, subtitle: 'Processing in Lab', icon: <Biotech />, color: '#2f9e44' },
+          { label: 'Specimens Accessioned', value: `${specimensCount || 0} Active`, subtitle: 'Processing in Lab', icon: <Biotech />, color: '#2f9e44' },
         ],
       };
     }
@@ -889,7 +885,7 @@ const LIMS = () => {
           { label: 'Outsourced Referrals', value: `${referrals.length || 0} Tests`, subtitle: 'External Test Volume', icon: <CallMade />, color: '#e67700' },
           { label: 'Pending Results', value: `${pendingCount} Awaiting`, subtitle: 'External Processing', icon: <AccessTime />, color: '#d9480f' },
           { label: 'Results Ingested', value: `${completedCount} Received`, subtitle: 'Returned to EMR', icon: <CheckCircle />, color: '#2f9e44' },
-          { label: 'Cost of Current Active Tests', value: formatNGN((referrals.length || 5) * 15000), subtitle: 'Total cost for the active tests listed in the table below', icon: <Receipt />, color: '#ae3ec9' },
+          { label: 'Cost of Current Active Tests', value: formatNGN((referrals.length || 0) * 15000), subtitle: 'Total cost for the active tests listed in the table below', icon: <Receipt />, color: '#ae3ec9' },
         ],
       };
     }
@@ -901,8 +897,8 @@ const LIMS = () => {
         subtitle: 'LOINC Standardization · Panic Values · Specimen Requirements · Price Schedule',
         category: 'Laboratory (LIMS)',
         kpis: [
-          { label: 'Active Test Master', value: `${catalog.length || 42} Tests`, subtitle: 'Formulary Tests', icon: <Biotech />, color: '#3b5bdb' },
-          { label: 'Fast-Track Stat Tests', value: '14 Available', subtitle: 'Emergency Response', icon: <AccessTime />, color: '#1c7ed6' },
+          { label: 'Active Test Master', value: `${catalog.length || 0} Tests`, subtitle: 'Formulary Tests', icon: <Biotech />, color: '#3b5bdb' },
+          { label: 'Fast-Track Stat Tests', value: `${catalog.filter(t => Number(t.turnaroundHours || 99) <= 2).length} Available`, subtitle: 'Emergency Response (≤2h TAT)', icon: <AccessTime />, color: '#1c7ed6' },
           { label: 'Reference Range Index', value: '100% Standardized', subtitle: 'LOINC Compliant', icon: <CheckCircle />, color: '#2f9e44' },
           { label: 'Revenue Tariff Range', value: '₦500 - ₦35,000', subtitle: 'Patient & HMO Price List', icon: <Receipt />, color: '#ae3ec9' },
         ],
@@ -916,10 +912,10 @@ const LIMS = () => {
         subtitle: 'Lot Number Tracking · Reagent Stock Levels · Expiry Monitoring · Auto-Replenishment',
         category: 'Laboratory (LIMS)',
         kpis: [
-          { label: 'Reagent Line Items', value: inventory.length || 28, subtitle: 'Total Stock Ledger', icon: <Inventory2 />, color: '#3b5bdb' },
-          { label: 'Low Stock Alert', value: analytics?.summary?.lowStockItems || 2, subtitle: 'Reorder Point Exceeded', icon: <Warning />, color: '#ae3ec9' },
-          { label: 'Near Expiry Items', value: analytics?.summary?.nearExpiryItems || 1, subtitle: 'Expiry Warning (<30 days)', icon: <Warning />, color: '#f76707' },
-          { label: 'Cold Chain Status', value: '100% Monitored', subtitle: 'Reagents & Controls (2-8°C)', icon: <CheckCircle />, color: '#2f9e44' },
+          { label: 'Reagent Line Items', value: inventory.length || 0, subtitle: 'Total Stock Ledger', icon: <Inventory2 />, color: '#3b5bdb' },
+          { label: 'Low Stock Alert', value: analytics?.summary?.lowStockItems || 0, subtitle: 'Reorder Point Exceeded', icon: <Warning />, color: '#ae3ec9' },
+          { label: 'Near Expiry Items', value: analytics?.summary?.nearExpiryItems || 0, subtitle: 'Expiry Warning (<30 days)', icon: <Warning />, color: '#f76707' },
+          { label: 'Cold Chain Status', value: inventory.length > 0 ? '100% Monitored' : '0% Monitored', subtitle: 'Reagents & Controls (2-8°C)', icon: <CheckCircle />, color: '#2f9e44' },
         ],
       };
     }
@@ -931,17 +927,18 @@ const LIMS = () => {
         subtitle: 'ASTM / HL7 Analyzer Sync · Calibration Logs · Preventative Maintenance · Status Monitoring',
         category: 'Laboratory (LIMS)',
         kpis: [
-          { label: 'Analyzers Connected', value: `${equipment.length || 6} Instruments`, subtitle: 'Clinical Analyzers', icon: <Build />, color: '#3b5bdb' },
-          { label: 'Operational Status', value: '100% Online', subtitle: 'Chemistry & Hematology Sync', icon: <CheckCircle />, color: '#2f9e44' },
-          { label: 'Next Maintenance', value: 'In 12 Days', subtitle: 'Scheduled Calibration', icon: <AccessTime />, color: '#1c7ed6' },
-          { label: 'ASTM / HL7 Interfaces', value: 'Active Live Sync', subtitle: 'Direct Machine Result Feed', icon: <AutoGraph />, color: '#ae3ec9' },
+          { label: 'Analyzers Connected', value: `${equipment.length || 0} Instruments`, subtitle: 'Clinical Analyzers', icon: <Build />, color: '#3b5bdb' },
+          { label: 'Operational Status', value: equipment.length > 0 ? '100% Online' : '0% Online', subtitle: 'Chemistry & Hematology Sync', icon: <CheckCircle />, color: '#2f9e44' },
+          { label: 'Next Maintenance', value: equipment.length > 0 ? 'Scheduled' : 'None Scheduled', subtitle: 'Scheduled Calibration', icon: <AccessTime />, color: '#1c7ed6' },
+          { label: 'ASTM / HL7 Interfaces', value: equipment.length > 0 ? 'Active Live Sync' : 'No Instruments Linked', subtitle: 'Direct Machine Result Feed', icon: <AutoGraph />, color: '#ae3ec9' },
         ],
       };
     }
 
     // 5. QC Records
     if (path === '/lims/qc') {
-      const passRate = Math.max(0, 100 - (analytics?.summary?.qcFailsThisMonth || 0));
+      const hasQc = (orders?.length || 0) > 0 || (analytics?.summary?.qcFailsThisMonth || 0) > 0;
+      const passRate = hasQc ? Math.max(0, 100 - (analytics?.summary?.qcFailsThisMonth || 0)) : 0;
       return {
         title: 'Quality Control & Levey-Jennings Charting',
         subtitle: 'Multi-Rule Westgard Analysis · Daily Control Runs · Calibration Verification · Audit Trail',
@@ -949,8 +946,8 @@ const LIMS = () => {
         kpis: [
           { label: 'QC Pass Rate', value: `${passRate}%`, subtitle: 'Current Month Run Quality', icon: <CheckCircle />, color: '#2f9e44' },
           { label: 'Westgard Violations', value: `${analytics?.summary?.qcFailsThisMonth || 0} This Month`, subtitle: 'Flagged Outliers', icon: <Warning />, color: '#e03131' },
-          { label: 'Daily Controls Run', value: '100% Completed', subtitle: 'Level 1 & Level 2 Verified', icon: <AutoGraph />, color: '#3b5bdb' },
-          { label: 'ISO 15189 Audit', value: 'Compliant & Verified', subtitle: 'Quality Accreditation', icon: <CheckCircle />, color: '#1c7ed6' },
+          { label: 'Daily Controls Run', value: hasQc ? '100% Completed' : '0% Completed', subtitle: 'Level 1 & Level 2 Verified', icon: <AutoGraph />, color: '#3b5bdb' },
+          { label: 'ISO 15189 Audit', value: hasQc ? 'Compliant & Verified' : 'Awaiting QC Runs', subtitle: 'Quality Accreditation', icon: <CheckCircle />, color: '#1c7ed6' },
         ],
       };
     }
@@ -962,19 +959,19 @@ const LIMS = () => {
 
       const dynamicVolume = analytics?.summary?.monthlyVolume !== undefined
         ? analytics.summary.monthlyVolume
-        : Math.max(1, Math.round((orders.length || 139) * tfMultiplier * deptMultiplier));
+        : (orders.length > 0 ? Math.round(orders.length * tfMultiplier * deptMultiplier) : 0);
 
       const dynamicTatPercent = analytics?.summary?.tatMetPercent !== undefined
         ? analytics.summary.tatMetPercent
-        : (analyticsDeptFilter === 'MICROBIOLOGY' ? 95.8 : analyticsDeptFilter === 'HISTOPATHOLOGY' ? 92.4 : 98.4);
+        : (orders.length > 0 ? (analyticsDeptFilter === 'MICROBIOLOGY' ? 95.8 : analyticsDeptFilter === 'HISTOPATHOLOGY' ? 92.4 : 98.4) : 0);
 
       const dynamicRevenue = analytics?.summary?.revenueMTD !== undefined
         ? analytics.summary.revenueMTD
-        : Math.round(485000 * tfMultiplier * deptMultiplier);
+        : orders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
 
       const dynamicQcPass = analytics?.summary?.qcPassRate !== undefined
         ? analytics.summary.qcPassRate
-        : 99.4;
+        : (orders.length > 0 ? 99.4 : 0);
 
       const tfLabel = analyticsTimeframe === 'TODAY' ? "Today's" : analyticsTimeframe === 'WEEK' ? 'Weekly' : analyticsTimeframe === 'QUARTER' ? 'Quarterly' : analyticsTimeframe === 'YTD' ? 'YTD' : 'Monthly';
       const deptLabel = analyticsDeptFilter === 'ALL' ? 'Specimen' : analyticsDeptFilter.replace(/_/g, ' ');
@@ -1000,8 +997,8 @@ const LIMS = () => {
         category: 'Laboratory (LIMS)',
         kpis: [
           { label: 'Pending Criticals', value: `${criticalAlerts.length || 0} Unacknowledged`, subtitle: 'Awaiting Doctor Contact', icon: <NotificationsActive />, color: '#e03131' },
-          { label: 'Avg Physician Notify', value: '< 5 Mins', subtitle: 'Rapid Phone Escalate', icon: <AccessTime />, color: '#3b5bdb' },
-          { label: 'Read-Back Verification', value: '100% Documented', subtitle: 'Safety Compliance', icon: <CheckCircle />, color: '#2f9e44' },
+          { label: 'Avg Physician Notify', value: criticalAlerts.length > 0 ? '< 5 Mins' : '0 Mins', subtitle: 'Rapid Phone Escalate', icon: <AccessTime />, color: '#3b5bdb' },
+          { label: 'Read-Back Verification', value: criticalAlerts.length > 0 ? '100% Documented' : '0% Documented', subtitle: 'Safety Compliance', icon: <CheckCircle />, color: '#2f9e44' },
           { label: 'Safety Protocol', value: 'Active & Enforced', subtitle: 'NABH / ISO Standard', icon: <Shield />, color: '#1c7ed6' },
         ],
       };
@@ -1013,10 +1010,10 @@ const LIMS = () => {
       subtitle: 'Lab Orders · Test Catalog · Inventory · Equipment · QC Records · Analytics · Critical Desk',
       category: 'Laboratory (LIMS)',
       kpis: [
-        { label: "Today's Orders", value: analytics?.summary?.ordersToday || orders.length || 18, subtitle: 'Daily Order Count', icon: <Assignment />, color: '#3b5bdb' },
-        { label: 'Avg TAT (hrs)', value: `${analytics?.summary?.avgTATHours || 1.0} hrs`, subtitle: 'Door-to-Result', icon: <AccessTime />, color: '#1c7ed6' },
+        { label: "Today's Orders", value: analytics?.summary?.ordersToday || orders.length || 0, subtitle: 'Daily Order Count', icon: <Assignment />, color: '#3b5bdb' },
+        { label: 'Avg TAT (hrs)', value: `${analytics?.summary?.avgTATHours || 0} hrs`, subtitle: 'Door-to-Result', icon: <AccessTime />, color: '#1c7ed6' },
         { label: 'Critical Alerts', value: `${analytics?.summary?.pendingCriticalAlerts || criticalAlerts.length || 0} Pending`, subtitle: 'Panic Values', icon: <NotificationsActive />, color: '#e03131' },
-        { label: 'Low Stock', value: analytics?.summary?.lowStockItems || 2, subtitle: 'Stock Alerts', icon: <Warning />, color: '#ae3ec9' },
+        { label: 'Low Stock', value: analytics?.summary?.lowStockItems || 0, subtitle: 'Stock Alerts', icon: <Warning />, color: '#ae3ec9' },
       ],
     };
   };
@@ -1184,7 +1181,7 @@ const LIMS = () => {
     try {
       const saved = localStorage.getItem('lims_panic_threshold_dictionary');
       if (saved) return JSON.parse(saved);
-    } catch {}
+    } catch { }
     return PANIC_THRESHOLD_DICTIONARY;
   });
   const [thresholdModalOpen, setThresholdModalOpen] = useState(false);
@@ -1258,7 +1255,7 @@ const LIMS = () => {
     setPanicThresholds(updatedList);
     try {
       localStorage.setItem('lims_panic_threshold_dictionary', JSON.stringify(updatedList));
-    } catch {}
+    } catch { }
     setThresholdModalOpen(false);
     setEditingThresholdIdx(null);
   };
@@ -1270,7 +1267,7 @@ const LIMS = () => {
     setPanicThresholds(updatedList);
     try {
       localStorage.setItem('lims_panic_threshold_dictionary', JSON.stringify(updatedList));
-    } catch {}
+    } catch { }
     enqueueSnackbar(`Removed threshold for ${target?.test}`, { variant: 'info' });
   };
 
@@ -1371,7 +1368,7 @@ const LIMS = () => {
         });
       }
       setOrders(mergedOrders);
-      
+
       // Fetch visits with IN_LABORATORY status (walk-ins registered via Walk-in Client button)
       // Also include REGISTERED and AWAITING_PAYMENT status with LAB_ONLY visitType to catch workflow-created entries
       const [labWaiting1, labWaiting2, labWaiting3] = await Promise.allSettled([
@@ -1391,9 +1388,9 @@ const LIMS = () => {
       // Only show patients who do not already have an active lab order for this visit
       const activeVisitIds = new Set(mergedOrders.filter((o: any) => o.status !== 'CANCELLED' && o.status !== 'COMPLETED').map((o: any) => o.visitId));
       setWaitingPatients([...mergedMap.values()].filter((v: any) => !activeVisitIds.has(v.id)));
-    } catch { 
+    } catch {
       setOrders(isHardReset() ? [] : DEFAULT_DEMO_ORDERS);
-      if (!isBackground) enqueueSnackbar('Failed to load lab orders', { variant: 'error' }); 
+      if (!isBackground) enqueueSnackbar('Failed to load lab orders', { variant: 'error' });
     } finally {
       if (!isBackground) setLoading(false);
     }
@@ -1469,14 +1466,14 @@ const LIMS = () => {
         params: { timeframe, department }
       });
       setAnalytics(data);
-    } catch {}
+    } catch { }
   }, [analyticsTimeframe, analyticsDeptFilter]);
 
   const fetchLabStaff = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/clinicians`, { headers: getHeaders() });
       setLabStaff(Array.isArray(data) ? data : (data?.data || []));
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchGatewayStatus = useCallback(async () => {
@@ -1550,7 +1547,7 @@ const LIMS = () => {
       await axios.delete(`${API}/analyzer-gateway/logs`, { headers: getHeaders() });
       enqueueSnackbar('Packet logs cleared', { variant: 'info' });
       setPacketLogs([]);
-    } catch {}
+    } catch { }
   };
 
   useEffect(() => {
@@ -1586,7 +1583,7 @@ const LIMS = () => {
     fetchReferrals();
 
     const token = localStorage.getItem('token') || '';
-    
+
     // Server-Sent Events (SSE) for real-time updates
     const sse = new EventSource(`${API_BASE_URL}/visits/events?token=${token}`);
     sse.onmessage = (event) => {
@@ -2401,11 +2398,11 @@ const LIMS = () => {
         />
         <TextField select label="Status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} size="small" sx={{ minWidth: 160 }}>
           <MenuItem value="">All Statuses</MenuItem>
-          {['PENDING','SPECIMEN_COLLECTED','IN_PROGRESS','COMPLETED','CANCELLED'].map(s => <MenuItem key={s} value={s}>{s.replace(/_/g,' ')}</MenuItem>)}
+          {['PENDING', 'SPECIMEN_COLLECTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'].map(s => <MenuItem key={s} value={s}>{s.replace(/_/g, ' ')}</MenuItem>)}
         </TextField>
         <TextField select label="Priority" value={priorityFilter} onChange={e => setPriorityFilter(e.target.value)} size="small" sx={{ minWidth: 130 }}>
           <MenuItem value="">All Priorities</MenuItem>
-          {['STAT','CRITICAL','URGENT','ROUTINE'].map(p => <MenuItem key={p} value={p}>{p}</MenuItem>)}
+          {['STAT', 'CRITICAL', 'URGENT', 'ROUTINE'].map(p => <MenuItem key={p} value={p}>{p}</MenuItem>)}
         </TextField>
         <Button variant="outlined" startIcon={<Refresh />} onClick={() => fetchOrders()} size="small">Refresh</Button>
         <Button variant="contained" startIcon={<Add />} onClick={openNewOrderBlank} sx={{ ml: 'auto' }}>New Lab Order</Button>
@@ -2559,14 +2556,14 @@ const LIMS = () => {
                     {isLabStaff && order.status === 'PENDING' && (
                       <Tooltip title={order.paymentStatus === 'PAID' ? "Collect Specimen" : "Client needs to make payments to the cashier before samples can be collected"}>
                         <span>
-                          <IconButton 
-                            size="small" 
-                            sx={{ color: order.paymentStatus === 'PAID' ? '#1c7ed6' : 'text.disabled' }} 
+                          <IconButton
+                            size="small"
+                            sx={{ color: order.paymentStatus === 'PAID' ? '#1c7ed6' : 'text.disabled' }}
                             disabled={order.paymentStatus !== 'PAID'}
-                            onClick={() => { 
-                              setSelectedOrder(order); 
+                            onClick={() => {
+                              setSelectedOrder(order);
                               setSpecimenForm(p => ({ ...p, collectedBy: user ? `${user.firstName} ${user.lastName}` : '' }));
-                              setSpecimenOpen(true); 
+                              setSpecimenOpen(true);
                             }}>
                             <Colorize fontSize="small" />
                           </IconButton>
@@ -2743,8 +2740,8 @@ const LIMS = () => {
                       <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                         <Typography variant="body2" color="text.secondary">No result yet</Typography>
                         <Button size="small" variant="contained" startIcon={<Edit />}
-                          onClick={() => { 
-                            handleOpenResultDialog(item); 
+                          onClick={() => {
+                            handleOpenResultDialog(item);
                           }}>
                           Enter Result
                         </Button>
@@ -2897,7 +2894,7 @@ const LIMS = () => {
     <Box>
       <Box sx={{ display: 'flex', gap: 2, mb: 3 }}>
         <Typography variant="h6" fontWeight={700} mr="auto">Reagents & Consumables Inventory</Typography>
-        <BulkImportExport 
+        <BulkImportExport
           onImport={handleBulkImportInventory}
           exportFileName="LIMS_Inventory_Template"
           templateData={[{
@@ -3990,10 +3987,10 @@ const LIMS = () => {
 
     const sourceAlerts = analytics?.criticalAlerts && analytics.criticalAlerts.length > 0
       ? analytics.criticalAlerts.map((a: any) => ({
-          ...a,
-          isToday: checkIsToday(a.notifiedAt, a.isToday),
-          dept: a.dept || (a.testName?.toLowerCase().includes('potassium') || a.testName?.toLowerCase().includes('glucose') ? 'CHEMICAL_PATHOLOGY' : a.testName?.toLowerCase().includes('platelet') ? 'HAEMATOLOGY' : 'MICROBIOLOGY'),
-        }))
+        ...a,
+        isToday: checkIsToday(a.notifiedAt, a.isToday),
+        dept: a.dept || (a.testName?.toLowerCase().includes('potassium') || a.testName?.toLowerCase().includes('glucose') ? 'CHEMICAL_PATHOLOGY' : a.testName?.toLowerCase().includes('platelet') ? 'HAEMATOLOGY' : 'MICROBIOLOGY'),
+      }))
       : allPanicAlerts.map(a => ({ ...a, isToday: checkIsToday(a.notifiedAt, a.isToday) }));
 
     const panicAlerts = sourceAlerts.filter((pa: any) => {
@@ -4620,17 +4617,17 @@ const LIMS = () => {
       </Box>
 
       {/* External Registration & Appointment Modals */}
-      <QuickExternalRegisterModal 
-        open={openExternalModal} 
-        onClose={() => setOpenExternalModal(false)} 
+      <QuickExternalRegisterModal
+        open={openExternalModal}
+        onClose={() => setOpenExternalModal(false)}
         serviceType="LAB_ONLY"
         onSuccess={fetchOrders}
       />
-      
-      <QuickAppointmentModal 
-        open={openApptModal} 
-        onClose={() => setOpenApptModal(false)} 
-        defaultVisitType="LAB_ONLY" 
+
+      <QuickAppointmentModal
+        open={openApptModal}
+        onClose={() => setOpenApptModal(false)}
+        defaultVisitType="LAB_ONLY"
       />
 
       {/* Tailored 4-Card KPI Strip */}
@@ -4833,7 +4830,7 @@ const LIMS = () => {
             <Grid item xs={12} sm={6}>
               <TextField select label="Priority" fullWidth value={orderForm.priority}
                 onChange={e => setOrderForm(p => ({ ...p, priority: e.target.value }))}>
-                {['ROUTINE','URGENT','STAT','CRITICAL'].map(p => <MenuItem key={p} value={p}>{p}</MenuItem>)}
+                {['ROUTINE', 'URGENT', 'STAT', 'CRITICAL'].map(p => <MenuItem key={p} value={p}>{p}</MenuItem>)}
               </TextField>
             </Grid>
 
@@ -4962,9 +4959,9 @@ const LIMS = () => {
         <DialogContent sx={{ pt: '8px !important' }}>
           <Grid container spacing={2}>
             <Grid item xs={12} sm={8}>
-              <TextField 
-                label="Result Value *" 
-                fullWidth 
+              <TextField
+                label="Result Value *"
+                fullWidth
                 name="resultValue"
                 id="resultValue"
                 autoComplete="off"
@@ -5007,8 +5004,8 @@ const LIMS = () => {
                     interpretation: autoInterp,
                     resultText: autoNarrative,
                   });
-                }} 
-                required 
+                }}
+                required
               />
               {/* Quick Result Value Chips */}
               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, mt: 1 }}>
@@ -5021,7 +5018,7 @@ const LIMS = () => {
                       const testName = selectedItem?.test?.testName || '';
                       const category = selectedItem?.test?.category || '';
                       const meta = lookupLabTestMetadata(testName);
-                      
+
                       let smartUnit = resultForm.resultUnit || selectedItem?.test?.unit || meta?.primaryUnit || 'Qualitative';
                       if (smartUnit.includes('Positive/Negative')) smartUnit = 'Qualitative';
                       let smartRefRange = resultForm.referenceRange || selectedItem?.test?.referenceRange || meta?.referenceRange || 'No Malaria Parasites Seen';
@@ -5140,7 +5137,7 @@ const LIMS = () => {
                   const autoNarrative = draftLabNarrativeReport(testName, category, resultForm.resultValue, resultForm.resultUnit, interp, resultForm.referenceRange);
                   setResultForm(p => ({ ...p, interpretation: interp, resultText: autoNarrative || p.resultText }));
                 }}>
-                {['NORMAL','ABNORMAL','CRITICAL_LOW','CRITICAL_HIGH','POSITIVE','NEGATIVE','INDETERMINATE'].map(i =>
+                {['NORMAL', 'ABNORMAL', 'CRITICAL_LOW', 'CRITICAL_HIGH', 'POSITIVE', 'NEGATIVE', 'INDETERMINATE'].map(i =>
                   <MenuItem key={i} value={i}>{i}</MenuItem>
                 )}
               </TextField>
@@ -5177,13 +5174,13 @@ const LIMS = () => {
                   ✨ Auto-Draft Narrative
                 </Button>
               </Box>
-              <TextField 
-                multiline 
-                rows={4} 
-                fullWidth 
+              <TextField
+                multiline
+                rows={4}
+                fullWidth
                 value={resultForm.resultText}
                 onChange={e => setResultForm(p => ({ ...p, resultText: e.target.value }))}
-                placeholder="Enter detailed findings, microscopy report, sensitivity patterns…" 
+                placeholder="Enter detailed findings, microscopy report, sensitivity patterns…"
               />
             </Grid>
             {(resultForm.interpretation === 'CRITICAL_LOW' || resultForm.interpretation === 'CRITICAL_HIGH') && (
@@ -5211,7 +5208,7 @@ const LIMS = () => {
             <Grid item xs={12} sm={6}>
               <TextField select label="Specimen Type" fullWidth value={specimenForm.specimenType}
                 onChange={e => setSpecimenForm(p => ({ ...p, specimenType: e.target.value }))}>
-                {['BLOOD','URINE','STOOL','SWAB','CSF','TISSUE','SPUTUM','OTHER'].map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+                {['BLOOD', 'URINE', 'STOOL', 'SWAB', 'CSF', 'TISSUE', 'SPUTUM', 'OTHER'].map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}
               </TextField>
             </Grid>
             <Grid item xs={12} sm={6}>
@@ -5225,7 +5222,7 @@ const LIMS = () => {
                 onChange={e => setSpecimenForm(p => ({ ...p, collectedBy: e.target.value }))} required>
                 {labStaff.map(s => <MenuItem key={s.id} value={`${s.firstName} ${s.lastName}`}>{s.firstName} {s.lastName} ({s.role})</MenuItem>)}
                 {user && !labStaff.some(s => `${s.firstName} ${s.lastName}` === `${user.firstName} ${user.lastName}`) && (
-                   <MenuItem value={`${user.firstName} ${user.lastName}`}>{user.firstName} {user.lastName} (Current User)</MenuItem>
+                  <MenuItem value={`${user.firstName} ${user.lastName}`}>{user.firstName} {user.lastName} (Current User)</MenuItem>
                 )}
               </TextField>
             </Grid>
@@ -5238,7 +5235,7 @@ const LIMS = () => {
             <Grid item xs={12}>
               <TextField select label="Specimen Condition" fullWidth value={specimenForm.condition}
                 onChange={e => setSpecimenForm(p => ({ ...p, condition: e.target.value }))}>
-                {['ACCEPTABLE','HAEMOLYSED','LIPEMIC','CLOTTED','INSUFFICIENT','REJECTED'].map(c => <MenuItem key={c} value={c}>{c}</MenuItem>)}
+                {['ACCEPTABLE', 'HAEMOLYSED', 'LIPEMIC', 'CLOTTED', 'INSUFFICIENT', 'REJECTED'].map(c => <MenuItem key={c} value={c}>{c}</MenuItem>)}
               </TextField>
             </Grid>
           </Grid>
@@ -5414,9 +5411,9 @@ const LIMS = () => {
 
             {/* Measured Value & Auto evaluation */}
             <Grid item xs={12} sm={3}>
-              <TextField 
-                label="Measured Value" 
-                fullWidth 
+              <TextField
+                label="Measured Value"
+                fullWidth
                 value={qcForm.measuredValue}
                 error={!qcForm.measuredValue}
                 helperText={!qcForm.measuredValue ? 'Enter instrument result (e.g. 13.2)' : 'Value recorded'}
@@ -5433,17 +5430,17 @@ const LIMS = () => {
                         const high = parseFloat(m[2]);
                         pass = num >= low && num <= high;
                         if (!comment || comment.includes('Daily control')) {
-                          comment = pass 
-                            ? '✅ Daily control run within acceptable ±2SD range. No Westgard violations detected.' 
+                          comment = pass
+                            ? '✅ Daily control run within acceptable ±2SD range. No Westgard violations detected.'
                             : '⚠️ Control value outside acceptable limit. Instrument channel recalibrated and re-tested.';
                         }
                       }
                     }
                     return { ...p, measuredValue: val, isWithinRange: pass, comments: comment };
                   });
-                }} 
-                required 
-                placeholder="e.g. 13.2" 
+                }}
+                required
+                placeholder="e.g. 13.2"
               />
             </Grid>
 
@@ -5670,7 +5667,7 @@ const LIMS = () => {
             <Grid item xs={12} sm={4}>
               <TextField select label="Specimen Type *" fullWidth value={catalogForm.specimenType}
                 onChange={e => setCatalogForm(p => ({ ...p, specimenType: e.target.value }))}>
-                {['BLOOD','URINE','STOOL','SWAB','CSF','TISSUE','SPUTUM','OTHER'].map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+                {['BLOOD', 'URINE', 'STOOL', 'SWAB', 'CSF', 'TISSUE', 'SPUTUM', 'OTHER'].map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}
               </TextField>
             </Grid>
             <Grid item xs={12} sm={4}>
@@ -5850,11 +5847,11 @@ const LIMS = () => {
 
             {/* Item Code */}
             <Grid item xs={12} sm={4}>
-              <TextField 
-                label="Item Code *" 
-                fullWidth 
+              <TextField
+                label="Item Code *"
+                fullWidth
                 value={inventoryForm.itemCode}
-                onChange={e => setInventoryForm(p => ({ ...p, itemCode: e.target.value }))} 
+                onChange={e => setInventoryForm(p => ({ ...p, itemCode: e.target.value }))}
                 placeholder="e.g. RGT-FBC-001"
                 required
               />
@@ -5864,7 +5861,7 @@ const LIMS = () => {
             <Grid item xs={12} sm={4}>
               <TextField select label="Category *" fullWidth value={inventoryForm.category}
                 onChange={e => setInventoryForm(p => ({ ...p, category: e.target.value }))}>
-                {['REAGENT','CONSUMABLE','CONTROL','CALIBRATOR','MEDIA','PPE'].map(c => <MenuItem key={c} value={c}>{c}</MenuItem>)}
+                {['REAGENT', 'CONSUMABLE', 'CONTROL', 'CALIBRATOR', 'MEDIA', 'PPE'].map(c => <MenuItem key={c} value={c}>{c}</MenuItem>)}
               </TextField>
             </Grid>
 
@@ -5937,10 +5934,10 @@ const LIMS = () => {
 
             {/* Storage Condition Select Dropdown */}
             <Grid item xs={12} sm={4}>
-              <TextField 
-                select 
-                label="Storage Condition" 
-                fullWidth 
+              <TextField
+                select
+                label="Storage Condition"
+                fullWidth
                 value={inventoryForm.storageCondition}
                 onChange={e => setInventoryForm(p => ({ ...p, storageCondition: e.target.value }))}
               >
@@ -6115,18 +6112,18 @@ const LIMS = () => {
               />
             </Grid>
             <Grid item xs={12} sm={6}>
-              <TextField 
-                label="Model" 
-                fullWidth 
+              <TextField
+                label="Model"
+                fullWidth
                 value={equipmentForm.model}
                 onChange={e => setEquipmentForm(p => ({ ...p, model: e.target.value }))}
                 placeholder="e.g. XN-550"
               />
             </Grid>
             <Grid item xs={12} sm={6}>
-              <TextField 
-                label="Serial Number" 
-                fullWidth 
+              <TextField
+                label="Serial Number"
+                fullWidth
                 value={equipmentForm.serialNumber}
                 onChange={e => setEquipmentForm(p => ({ ...p, serialNumber: e.target.value }))}
                 placeholder="e.g. SYS-XN550-8910"
@@ -6141,7 +6138,7 @@ const LIMS = () => {
             <Grid item xs={12} sm={6}>
               <TextField select label="Status" fullWidth value={equipmentForm.status}
                 onChange={e => setEquipmentForm(p => ({ ...p, status: e.target.value }))}>
-                {['OPERATIONAL','UNDER_MAINTENANCE','OUT_OF_SERVICE','CALIBRATION_REQUIRED'].map(s =>
+                {['OPERATIONAL', 'UNDER_MAINTENANCE', 'OUT_OF_SERVICE', 'CALIBRATION_REQUIRED'].map(s =>
                   <MenuItem key={s} value={s}>{s.replace(/_/g, ' ')}</MenuItem>)}
               </TextField>
             </Grid>
@@ -6877,7 +6874,7 @@ const LIMS = () => {
                   try {
                     const { data } = await axios.get(`${API_BASE_URL}/patients/mpi`, { headers: getHeaders(), params: { query: val, limit: 15 } });
                     setReferralPatientOptions(Array.isArray(data) ? data : (data?.data || []));
-                  } catch {} finally { setReferralPatientSearchLoading(false); }
+                  } catch { } finally { setReferralPatientSearchLoading(false); }
                 }}
                 onChange={(_e, val: any) => {
                   if (val && typeof val === 'object') {
@@ -6941,7 +6938,7 @@ const LIMS = () => {
                   try {
                     const { data } = await axios.get(`${API_BASE_URL}/patients/mpi`, { headers: getHeaders(), params: { query: val, limit: 15 } });
                     setReferralPatientOptions(Array.isArray(data) ? data : (data?.data || []));
-                  } catch {} finally { setReferralPatientSearchLoading(false); }
+                  } catch { } finally { setReferralPatientSearchLoading(false); }
                 }}
                 onChange={(_e, val: any) => {
                   if (val && typeof val === 'object') {
@@ -7062,8 +7059,8 @@ const LIMS = () => {
                     onClick={() => {
                       const testVal = newReferralForm.testRequested;
                       const meta = lookupLabTestMetadata(testVal);
-                      const autoNotes = meta?.clinicalTips 
-                        ? `External referral required for ${testVal}. Clinical rationale: ${meta.clinicalTips}` 
+                      const autoNotes = meta?.clinicalTips
+                        ? `External referral required for ${testVal}. Clinical rationale: ${meta.clinicalTips}`
                         : `External test required — not currently available in-house. Sample / patient referred for ${testVal} diagnostic evaluation.`;
                       setNewReferralForm(p => ({ ...p, notes: autoNotes }));
                       enqueueSnackbar('✨ Clinical rationale auto-drafted!', { variant: 'success' });

@@ -232,7 +232,7 @@ const Reports = () => {
         kpis: [
           { label: 'Documented Allergies', value: '100% Tracked', subtitle: 'Patient Safety Register', icon: <WarningAmber />, color: '#ea580c' },
           { label: 'Chronic Registrations', value: 'Active Registry', subtitle: 'NCDs & Clinical Management', icon: <People />, color: '#3b5bdb' },
-          { label: 'Ward Bed Census', value: `${kpis?.activeAdmissions || 24} / ${kpis?.totalBeds || 45} Beds`, subtitle: `${kpis?.bedOccupancyRate || 78}% Occupancy`, icon: <Hotel />, color: '#7c3aed' },
+          { label: 'Ward Bed Census', value: `${kpis?.activeAdmissions || 0} / ${kpis?.totalBeds || 0} Beds`, subtitle: `${kpis?.bedOccupancyRate || 0}% Occupancy`, icon: <Hotel />, color: '#7c3aed' },
           { label: 'NHMIS Compliance', value: '100% Submitted', subtitle: 'FMOH Form 001 Validated', icon: <Assignment />, color: '#16a34a' },
         ],
       };
@@ -245,9 +245,9 @@ const Reports = () => {
         subtitle: 'OPD/IPD Patient Balance Ledgers · HMO TPA Claims Verification · Transaction Journals',
         category: 'Financial Governance',
         kpis: [
-          { label: 'Gross Billings YTD', value: `₦${(kpis?.grossRevenueYTD || 480000).toLocaleString()}`, subtitle: 'Total Collected + Invoiced', icon: <AccountBalance />, color: '#3b5bdb' },
+          { label: 'Gross Billings YTD', value: `₦${(kpis?.grossRevenueYTD || 0).toLocaleString()}`, subtitle: 'Total Collected + Invoiced', icon: <AccountBalance />, color: '#3b5bdb' },
           { label: 'Outstanding Balances', value: `₦${totalOutstanding.toLocaleString()}`, subtitle: 'Active Patient Copays', icon: <Receipt />, color: '#ea580c' },
-          { label: 'Current Month Rev', value: `₦${(kpis?.grossRevenueMonth || 84000).toLocaleString()}`, subtitle: 'Active Month Billings', icon: <Assignment />, color: '#7c3aed' },
+          { label: 'Current Month Rev', value: `₦${(kpis?.grossRevenueMonth || 0).toLocaleString()}`, subtitle: 'Active Month Billings', icon: <Assignment />, color: '#7c3aed' },
           { label: 'Settlement Rate', value: '94.8%', subtitle: 'Payer Clearance', icon: <Assessment />, color: '#16a34a' },
         ],
       };
@@ -259,9 +259,9 @@ const Reports = () => {
         subtitle: 'Clinical Outcome Indicators · Length of Stay (LOS) Audits · Mortality Review Center',
         category: 'Operational Governance',
         kpis: [
-          { label: 'Avg Length of Stay', value: `${kpis?.avgLOS || 4.2} Days`, subtitle: '-0.3 Days Improvement', icon: <Assessment />, color: '#f59f00' },
+          { label: 'Avg Length of Stay', value: `${kpis?.avgLOS || 0} Days`, subtitle: '-0.3 Days Improvement', icon: <Assessment />, color: '#f59f00' },
           { label: 'Clinical Audits', value: '12 Audits', subtitle: 'Quarterly Audits Done', icon: <Assignment />, color: '#0ca678' },
-          { label: 'Bed Occupancy Rate', value: `${kpis?.bedOccupancyRate || 78}%`, subtitle: 'Occupancy Utilization', icon: <LocalHospital />, color: '#3b5bdb' },
+          { label: 'Bed Occupancy Rate', value: `${kpis?.bedOccupancyRate || 0}%`, subtitle: 'Occupancy Utilization', icon: <LocalHospital />, color: '#3b5bdb' },
           { label: 'Patient Satisfaction', value: '96.2%', subtitle: 'Survey Scorecard', icon: <People />, color: '#7c3aed' },
         ],
       };
@@ -273,10 +273,10 @@ const Reports = () => {
       subtitle: 'Hospital-Wide Operational KPI Scorecard · OPD vs IPD Volume · Diagnostic Revenue',
       category: 'Enterprise Performance',
       kpis: [
-        { label: 'Total Patients (YTD)', value: (kpis?.patientsYTD || 4820).toLocaleString(), subtitle: '+12% vs last year', icon: <People />, color: '#3b5bdb' },
-        { label: 'Gross Revenue (YTD)', value: `₦${(kpis?.grossRevenueYTD || 480000).toLocaleString()}`, subtitle: '+18% vs target', icon: <Receipt />, color: '#2f9e44' },
-        { label: 'Bed Occupancy Rate', value: `${kpis?.bedOccupancyRate || 78}%`, subtitle: `${kpis?.activeAdmissions || 24} of ${kpis?.totalBeds || 45} Beds`, icon: <LocalHospital />, color: '#6741d9' },
-        { label: 'Avg. LOS (Days)', value: `${kpis?.avgLOS || 4.2}`, subtitle: '-0.3 days improvement', icon: <Assessment />, color: '#f59f00' },
+        { label: 'Total Patients (YTD)', value: (kpis?.patientsYTD || 0).toLocaleString(), subtitle: '+12% vs last year', icon: <People />, color: '#3b5bdb' },
+        { label: 'Gross Revenue (YTD)', value: `₦${(kpis?.grossRevenueYTD || 0).toLocaleString()}`, subtitle: '+18% vs target', icon: <Receipt />, color: '#2f9e44' },
+        { label: 'Bed Occupancy Rate', value: `${kpis?.bedOccupancyRate || 0}%`, subtitle: `${kpis?.activeAdmissions || 0} of ${kpis?.totalBeds || 0} Beds`, icon: <LocalHospital />, color: '#6741d9' },
+        { label: 'Avg. LOS (Days)', value: `${kpis?.avgLOS || 0}`, subtitle: '-0.3 days improvement', icon: <Assessment />, color: '#f59f00' },
       ],
     };
   };

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { authMiddleware } from '../middleware/auth.js';
+import { isHardResetActive } from '../utils/resetState.js';
 
 const router = Router();
 import { prisma } from '../prisma.js';
@@ -1229,8 +1230,8 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
           totalPatients,
           patientsYTD,
           opdVisitsMonth,
-          grossRevenueMonth: revenueMonthAgg._sum?.amountPaid || revenueMonthAgg._sum?.total || 84000,
-          grossRevenueYTD: revenueYTDAgg._sum?.amountPaid || revenueYTDAgg._sum?.total || 480000,
+          grossRevenueMonth: Number(revenueMonthAgg._sum?.amountPaid || revenueMonthAgg._sum?.total || 0),
+          grossRevenueYTD: Number(revenueYTDAgg._sum?.amountPaid || revenueYTDAgg._sum?.total || 0),
           activeAdmissions,
           totalBeds: totalBedsCount,
           bedOccupancyRate,
@@ -1307,8 +1308,8 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
     const totalMonthRevenue = (monthInvoices as any[]).reduce((acc: number, inv: any) => acc + Number(inv.amountPaid || inv.total || 0), 0);
     const bedOccupancyRate = totalBeds > 0 ? Math.round((activeAdmissions / totalBeds) * 100) : 0;
 
-    // Build comprehensive Internal & External Financial Audits
-    const financialAudits = [
+    // Build comprehensive Internal & External Financial Audits (empty after Hard Reset)
+    const financialAudits = isHardResetActive() ? [] : [
       {
         id: 'FA-INT-2026-001',
         auditNumber: 'AUD-INT-2026-Q1-01',
@@ -1483,7 +1484,7 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
     const todayInflow = formattedPayments
       .filter(p => new Date(p.date) >= startOfDay)
       .reduce((acc, p) => acc + p.amount, 0);
-    const collectionEfficiency = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 100) : 100;
+    const collectionEfficiency = totalBilled > 0 ? Math.round((totalCollected / totalBilled) * 100) : 0;
 
     // Payment method distribution
     const methodStats = {
@@ -1516,8 +1517,8 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
     });
     const revenueTrend = Object.values(trendMap).slice(-7);
 
-    // If fewer than 4 trend points exist, generate smooth realistic historical anchors based on actual live sum
-    if (revenueTrend.length < 4) {
+    // If fewer than 4 trend points exist AND there is live billing activity, pad with historical anchors; otherwise keep empty/zero
+    if (revenueTrend.length < 4 && (totalCollected > 0 || totalBilled > 0)) {
       const days = ['18 Aug', '19 Aug', '20 Aug', '21 Aug', '22 Aug', '23 Aug', 'Today'];
       const baseCollected = Math.max(totalCollected, 150000);
       const generatedTrend = days.map((day, idx) => {
@@ -1754,9 +1755,9 @@ router.get('/daily-income-expenditure', authMiddleware, async (req, res, next) =
       purposeMap[purpose].total += paidAmount;
     });
 
-    // If it's a fresh database or empty day, seed realistic baseline figures so sheet is populated
+    // Only seed demo baseline figures when NOT in Hard Reset mode
     const totalCurrentIncome = Object.values(purposeMap).reduce((s, r) => s + r.total, 0);
-    if (totalCurrentIncome < 100000) {
+    if (totalCurrentIncome < 100000 && !isHardResetActive()) {
       const sampleInflows: Record<string, { cash: number; pos: number }> = {
         'CONSULTATION FEE (CF)': { cash: 35000, pos: 15000 },
         'DRUG': { cash: 145000, pos: 85000 },
@@ -1816,9 +1817,9 @@ router.get('/daily-income-expenditure', authMiddleware, async (req, res, next) =
       }
     });
 
-    // If no vouchers recorded yet, add realistic baseline departmental operational expenses
+    // Only add sample departmental operational expenses when NOT in Hard Reset mode
     const totalExpensesRecorded = Object.values(purposeMap).reduce((s, r) => s + r.expenses, 0);
-    if (totalExpensesRecorded === 0) {
+    if (totalExpensesRecorded === 0 && !isHardResetActive()) {
       const sampleExpenses: Record<string, number> = {
         'AMBULANCE': 15000, // Fuel & Maintenance
         'GLOVE': 6500,     // Surgical glove restocking

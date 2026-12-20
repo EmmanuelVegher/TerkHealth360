@@ -1162,7 +1162,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
         <Grid item xs={6} md={3}>
           <KPICard
             title="Active Duty Shifts"
-            value={isAdmin ? (shifts.filter(s => s.status === 'OPEN').length || 3) : `${filteredShifts.filter(s => s.status === 'OPEN').length} Active`}
+            value={isAdmin ? shifts.filter(s => s.status === 'OPEN').length : `${filteredShifts.filter(s => s.status === 'OPEN').length} Active`}
             sub={isAdmin ? "Staff Currently On Duty" : `${userRoleCategory} Staff On Duty`}
             icon={<LocalHospital />}
             color={TEAL}
@@ -1180,7 +1180,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
         <Grid item xs={6} md={3}>
           <KPICard
             title="Clinical On-Call Cover"
-            value="100% Scheduled"
+            value={shifts.length > 0 ? 'Scheduled' : '0% Scheduled'}
             sub="Doctors & Ward Nurses"
             icon={<MedicalServices />}
             color={SUCCESS}
@@ -1189,7 +1189,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
         <Grid item xs={6} md={3}>
           <KPICard
             title="Revenue Till Coverage"
-            value={`${shifts.filter(s => (s.cashierName || '').includes('Cashier') && s.status === 'OPEN').length || 2} Desks Open`}
+            value={`${shifts.filter(s => (s.cashierName || '').includes('Cashier') && s.status === 'OPEN').length} Desks Open`}
             sub="Cashiers & POS Stations"
             icon={<LocalAtm />}
             color={PURPLE}

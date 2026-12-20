@@ -1296,7 +1296,7 @@ const Maternity = () => {
         { label: 'Active Pregnancies', value: `${dashboardData.activePregnancies || 0} ANC Patients`, subtitle: 'Active ANC Cohort', icon: <PregnantWoman />, color: '#3b5bdb' },
         { label: 'High-Risk Pregnancies', value: `${dashboardData.highRiskPregnancies || 0} Patients`, subtitle: 'Pre-Eclampsia/GDM', icon: <Warning />, color: '#e67700' },
         { label: 'PMTCT Enrollments', value: `${dashboardData.activePmtct || 0} Mothers`, subtitle: 'Option B+ Protocol', icon: <Shield />, color: '#6741d9' },
-        { label: 'Ward Bed Occupancy', value: `${dashboardData.wardBeds?.occupied || 0} / ${dashboardData.wardBeds?.total || 12}`, subtitle: 'Labor Beds', icon: <LocalHospital />, color: '#2b8a3e' },
+        { label: 'Ward Bed Occupancy', value: `${dashboardData.wardBeds?.occupied || 0} / ${dashboardData.wardBeds?.total || 0}`, subtitle: 'Labor Beds', icon: <LocalHospital />, color: '#2b8a3e' },
       ],
     };
   };

@@ -534,8 +534,8 @@ router.get('/ward-patients', authMiddleware, async (req, res, next) => {
         }
       }
 
-      // Guarantee Gregory Chisom is present in patientMap for Expectant Inpatient Ward Bed Allocation
-      if (!patientMap.has('pat-gregory-chisom-surgical-transfer')) {
+      // Guarantee Gregory Chisom is present in patientMap only in demo mode (not after Hard Reset)
+      if (!isHardResetActive() && !patientMap.has('pat-gregory-chisom-surgical-transfer')) {
         patientMap.set('pat-gregory-chisom-surgical-transfer', {
           id: 'pat-gregory-chisom-surgical-transfer',
           firstName: 'GREGORY',

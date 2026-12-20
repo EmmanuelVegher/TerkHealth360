@@ -32,6 +32,9 @@ import { resetRehabMemoryState } from './rehabilitation.js';
 import { resetCRMMemoryState } from './crm.js';
 import { resetAssetsMemoryState } from './assets.js';
 import { resetNotificationsMemoryState } from './notifications.js';
+import { chatStore } from '../utils/chatStorage.js';
+import { zeroTrustDevices } from './security.js';
+import { resetInsuranceMemoryState } from './insurance.js';
 import { enforceBackupRetention, getPgBinaries } from './architecture.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -764,7 +767,7 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
       timeout: 3600000
     });
 
-    // 4. Wipe all in-memory stores across HR, Roster, Billing/Cashier, Mortuary, Finance, Rehab, CRM, Assets, Notifications
+    // 4. Wipe all in-memory & file-backed stores across HR, Roster, Billing/Cashier, Mortuary, Finance, Rehab, CRM, Assets, Notifications, Chat, Security
     resetHRMemoryState();
     resetBillingMemoryState();
     resetMortuaryMemoryState();
@@ -773,6 +776,9 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
     resetCRMMemoryState();
     resetAssetsMemoryState();
     resetNotificationsMemoryState();
+    chatStore.resetAll();
+    zeroTrustDevices.length = 0;
+    resetInsuranceMemoryState();
 
     // 5. Persist Hard Reset state and optional new hospital details in HospitalConfig
     await prisma.hospitalConfig.upsert({
@@ -796,64 +802,8 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
       });
     }
 
-    // 6. Record audit log of Hard Reset
-    const superAdminAfter = await prisma.user.findFirst({
-      where: { username: { equals: 'superadmin', mode: 'insensitive' } }
-    });
-    if (backupSuccess) {
-      const stats = fs.existsSync(fullBackupPath) ? fs.statSync(fullBackupPath) : null;
-      await prisma.auditLog.create({
-        data: {
-          action: 'ARCH_TRIGGER_BACKUP',
-          resourceType: 'DisasterRecoveryBackup',
-          resourceId: `BAK-${timestampStr.slice(-6)}`,
-          userId: superAdminAfter?.id || null,
-          changes: {
-            backupType: 'FULL_DATABASE_PG_DUMP',
-            filename: backupFilename,
-            filePath: fullBackupPath,
-            sizeMb: stats ? Number((stats.size / 1024 / 1024).toFixed(1)) : 74,
-            integrityStatus: 'VERIFIED_RESTORED',
-            destination: 'Pre-Hard-Reset Snapshot'
-          }
-        }
-      }).catch(() => {});
-    }
+    // 6. Enforce backup retention and keep audit_logs 100% empty after Hard Reset
     await enforceBackupRetention(10).catch(() => {});
-    await prisma.auditLog.create({
-      data: {
-        action: 'ARCH_DATABASE_HARD_RESET',
-        resourceType: 'SystemDatabase',
-        resourceId: 'DATABASE_HARD_FACTORY_RESET',
-        userId: superAdminAfter?.id || null,
-        changes: {
-          truncatedTablesCount: toTruncate.length,
-          preservedUsers: ['superadmin'],
-          wipedModules: [
-            'All Staff & User Accounts (except Super Admin)',
-            'Duty Roster & Shift Schedules',
-            'Ward & Bed Maps (IPD, ICU, Emergency, Maternity, Theatre)',
-            'External Patient Referrals & Clinical Records',
-            'Pathology Ward, Histology, Cytology & IHC',
-            'Mortuary & Cold Vault Admissions',
-            'Cashier Shifts, Invoices, Payments & Claims',
-            'Laboratory Orders, Specimens, Results, Equipment & Reagents',
-            'Pharmacy Prescriptions, Dispensary, Warehouses & All Inventories'
-          ],
-          preservedMetadata: [
-            'Super Admin Login Account (superadmin)',
-            'Data Dictionary (ICD-10/11, LOINC, SNOMED Terminology Concepts & Code Mappings)',
-            'Service & Procedure Tariffs / Test Catalogs',
-            'Federal Health Facilities Registry & Banks Metadata',
-            'RBAC Roles, Permissions & Base Department Definitions'
-          ],
-          backupCreated: backupSuccess,
-          backupFilename: actualBackupFilename,
-          newHospitalName: newHospitalName || 'Unchanged',
-          resetAt: new Date().toISOString()
-        }
-      }
-    }).catch(() => {});
 
     res.json({
       ok: true,

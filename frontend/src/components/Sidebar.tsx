@@ -842,7 +842,6 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
           ],
         },
         */
-        /*
         {
           text: 'Staff Management',
           icon: <Work />,
@@ -894,7 +893,6 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
             },
           ],
         },
-        */
         { text: 'Internal Requests', icon: <Assessment />,     path: '/internal-requests', permission: 'user:read', allowedDesignations: ['Secretary', 'Admin'] },
         { text: 'Admin Collaboration', icon: <People />,       path: '/admin-interactive', permission: 'user:read', allowedDesignations: ['Secretary', 'Admin'] },
         // { text: 'Internal Memos', icon: <Event />,             path: '/internal-memos', allowedDesignations: ['Secretary', 'Admin'] },

@@ -445,7 +445,7 @@ const TechnicalArchitecture = () => {
         kpis: [
           { label: 'Public Tables', value: `${schemaMeta.totalTables || 240} Tables`, subtitle: 'Information Schema', icon: <MenuBook />, color: PRIMARY },
           { label: 'Database Footprint', value: schemaMeta.totalDbSize || '2,496 MB', subtitle: 'PostgreSQL 16 Engine', icon: <Storage />, color: TEAL },
-          { label: 'Live Tuple Records', value: `${(schemaMeta.totalRows || 40278).toLocaleString()} Rows`, subtitle: 'Indexed System Data', icon: <Dns />, color: PURPLE },
+          { label: 'Live Tuple Records', value: `${(schemaMeta.totalRows || 0).toLocaleString()} Rows`, subtitle: 'Indexed System Data', icon: <Dns />, color: PURPLE },
           { label: 'Database Health', value: `${dbInfo.latencyMs || 2}ms Query Ping`, subtitle: 'Zero Replication Lag', icon: <CheckCircle />, color: SUCCESS },
         ],
       };
@@ -473,8 +473,8 @@ const TechnicalArchitecture = () => {
       kpis: [
         { label: 'Relational Schemas', value: `${schemaMeta.totalTables || 240} Tables`, subtitle: 'Active Relational Entities', icon: <MenuBook />, color: PRIMARY },
         { label: 'Database Storage', value: schemaMeta.totalDbSize || '2,496 MB', subtitle: 'PostgreSQL 16 Primary', icon: <Storage />, color: TEAL },
-        { label: 'Sync Queue Stream', value: `${(metrics.syncQueueCount || 9211).toLocaleString()} Events`, subtitle: 'Live Write Replication', icon: <Dns />, color: PURPLE },
-        { label: 'Audit Trail Records', value: `${(metrics.totalAuditLogs || 2561).toLocaleString()} Logs`, subtitle: 'Immutable Security Logs', icon: <CheckCircle />, color: SUCCESS },
+        { label: 'Sync Queue Stream', value: `${(metrics.syncQueueCount || 0).toLocaleString()} Events`, subtitle: 'Live Write Replication', icon: <Dns />, color: PURPLE },
+        { label: 'Audit Trail Records', value: `${(metrics.totalAuditLogs || 0).toLocaleString()} Logs`, subtitle: 'Immutable Security Logs', icon: <CheckCircle />, color: SUCCESS },
       ],
     };
   };
