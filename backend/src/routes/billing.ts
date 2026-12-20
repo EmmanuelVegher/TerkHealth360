@@ -1144,10 +1144,22 @@ router.post('/payments', async (req: Request, res: Response) => {
     const methodsTotal = methods.reduce((sum: number, m: any) => sum + m.amount, 0);
     if (Math.abs(methodsTotal - totalPaid) > 0.01) return res.status(400).json({ success: false, message: 'Payment methods total must equal total paid amount' });
 
-    // Resolve Target Shift
-    let targetShift = shiftId ? cashierShifts.find(s => s.id === shiftId || s.shiftNumber === shiftId) : null;
+    // Resolve Target Shift — Cashier MUST have an OPEN shift before accepting any payment
+    const reqUserId = (req as any).user?.id;
+    let targetShift = shiftId
+      ? cashierShifts.find(s => (s.id === shiftId || s.shiftNumber === shiftId) && s.status === 'OPEN')
+      : null;
     if (!targetShift) {
-      targetShift = cashierShifts.find(s => s.status === 'OPEN' && (s.userId === (req as any).user?.id || s.cashierId === cashierId)) || cashierShifts.find(s => s.status === 'OPEN');
+      targetShift = cashierShifts.find(
+        s => s.status === 'OPEN' && (s.userId === reqUserId || s.cashierId === cashierId || s.cashierId === reqUserId)
+      );
+    }
+    if (!targetShift) {
+      return res.status(400).json({
+        success: false,
+        code: 'NO_OPEN_SHIFT',
+        message: 'An open cashier shift is required before accepting any payment. Please open your shift first so the payment is credited to your till.',
+      });
     }
 
     // Resolve Cashier Staff Name
@@ -2161,41 +2173,28 @@ router.get('/cashiers-lookup', async (_req: Request, res: Response) => {
         return false;
       }
 
+      // Exclude Record Officers / Patient Registration staff unless they explicitly hold a Cashier/Billing title
+      const isRecordOfficer =
+        (desig.includes('record') || desig.includes('registration') || dept.includes('emr/records')) &&
+        !desig.includes('cashier') && !desig.includes('billing') && !desig.includes('revenue');
+      if (isRecordOfficer) return false;
+
       const isCashierKeyword = 
         desig.includes('cashier') ||
         desig.includes('revenue') ||
         desig.includes('billing') ||
-        desig.includes('account') ||
-        desig.includes('finance') ||
-        desig.includes('cfo') ||
+        desig.includes('treasury') ||
+        desig.includes('teller') ||
         desig.includes('bursar') ||
-        desig.includes('claims') ||
-        desig.includes('hmo') ||
-        desig.includes('reception') ||
-        desig.includes('front desk');
+        desig.includes('cash desk');
 
       const isDeptKeyword = 
         dept.includes('billing') ||
         dept.includes('revenue') ||
-        dept.includes('finance') ||
-        dept.includes('account') ||
-        dept.includes('front desk') ||
         dept.includes('bursary') ||
-        dept.includes('hmo') ||
-        dept.includes('insurance');
+        dept.includes('cashier');
 
-      const isRoleMatch = role === 'RECEPTIONIST' || (role === 'STAFF' && (isCashierKeyword || isDeptKeyword));
-
-      const isExplicitCashier = 
-        name.includes('mary okon') || 
-        name.includes('blessing ugwu') || 
-        name.includes('ibrahim danladi') || 
-        name.includes('david adeleke') ||
-        name.includes('chinedu okafor') ||
-        name.includes('tunde bakare') ||
-        name.includes('ngozi eze');
-
-      return isCashierKeyword || isDeptKeyword || isRoleMatch || isExplicitCashier;
+      return isCashierKeyword || isDeptKeyword;
     });
 
     const cashiers: any[] = cashierStaff.map(s => ({
@@ -2203,40 +2202,14 @@ router.get('/cashiers-lookup', async (_req: Request, res: Response) => {
       staffId: s.id,
       name: `${s.firstName} ${s.lastName}`.trim(),
       department: s.department || 'Billing & Finance',
-      designation: s.designation || 'Cashier / Revenue Officer'
+      designation: s.designation || 'Cashier'
     }));
 
-    if (!cashiers.some(c => c.name.toLowerCase().includes('mary okon'))) {
-      cashiers.unshift({ id: 'cashier', staffId: 'staff_mary', name: 'Mary Okon', department: 'Billing & Finance', designation: 'Senior Revenue Cashier' });
-    }
-    if (!cashiers.some(c => c.name.toLowerCase().includes('blessing ugwu'))) {
-      cashiers.push({ id: 'cashier01', staffId: 'staff_blessing', name: 'Blessing Ugwu', department: 'Billing & Finance', designation: 'Front Desk Cashier' });
-    }
-    if (!cashiers.some(c => c.name.toLowerCase().includes('ibrahim danladi'))) {
-      cashiers.push({ id: 'cashier02', staffId: 'staff_ibrahim', name: 'Ibrahim Danladi', department: 'Emergency & IPD Billing', designation: 'Cashier Officer' });
-    }
-
-    // Sort so Mary Okon (Senior Revenue Cashier) and Front Desk cashiers appear first
-    cashiers.sort((a, b) => {
-      if (a.name.toLowerCase().includes('mary okon')) return -1;
-      if (b.name.toLowerCase().includes('mary okon')) return 1;
-      if (a.name.toLowerCase().includes('blessing ugwu')) return -1;
-      if (b.name.toLowerCase().includes('blessing ugwu')) return 1;
-      return a.name.localeCompare(b.name);
-    });
+    cashiers.sort((a, b) => a.name.localeCompare(b.name));
 
     res.json({ success: true, data: cashiers });
   } catch (err) {
-    res.json({
-      success: true,
-      data: [
-        { id: 'cashier', name: 'Mary Okon', department: 'Billing & Finance', designation: 'Senior Revenue Cashier' },
-        { id: 'cashier01', name: 'Blessing Ugwu', department: 'Billing & Finance', designation: 'Front Desk Cashier' },
-        { id: 'cashier02', name: 'Ibrahim Danladi', department: 'Emergency & IPD Billing', designation: 'Cashier Officer' },
-        { id: 'cashier03', name: 'David Adeleke', department: 'Billing & Finance', designation: 'Senior Accountant & Auditor' },
-        { id: 'cashier04', name: 'Chinedu Okafor', department: 'Billing & Finance', designation: 'Chief Financial Officer (CFO)' },
-      ]
-    });
+    res.json({ success: true, data: [] });
   }
 });
 

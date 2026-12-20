@@ -163,13 +163,37 @@ const QueueManagement = () => {
     }
   };
 
+  const [selectedRoom, setSelectedRoom] = useState<string>(() => localStorage.getItem('doctor_consultation_room') || 'Consultation Room 1');
+
+  const CONSULTATION_ROOMS = [
+    'Consultation Room 1',
+    'Consultation Room 2',
+    'Consultation Room 3',
+    'Consultation Room 4',
+    'Consultation Room 5',
+    'Consultation Room 6',
+    'Specialist Consulting Suite A',
+    'Specialist Consulting Suite B',
+    'Antenatal Clinic Room',
+    'Emergency Triage Bay',
+  ];
+
   const handleAction = async (id: string, newStatus: string, ticketObj?: any) => {
     try {
       const res = await api.post('/queues/action', {
         queueId: id,
         status: newStatus,
+        consultationRoom: selectedRoom,
       });
-      const docName = res.data?.doctorName || (user as any)?.fullName || ((user as any)?.username ? `Dr. ${(user as any).username}` : 'Dr. Medical Officer');
+      const userFullName =
+        ((user as any)?.firstName || (user as any)?.lastName)
+          ? `${(user as any)?.firstName || ''} ${(user as any)?.lastName || ''}`.trim()
+          : ((user as any)?.fullName || '');
+      const fallbackDoc = userFullName
+        ? (/^dr\.?\s/i.test(userFullName) ? userFullName : `Dr. ${userFullName}`)
+        : 'Dr. Medical Officer';
+      const docName = res.data?.doctorName || fallbackDoc;
+      const roomName = res.data?.consultationRoom || selectedRoom;
       
       if (newStatus === 'CALLED' && ticketObj) {
         const patName = `${ticketObj.patient?.firstName || ''} ${ticketObj.patient?.lastName || ''}`.trim() || 'Patient';
@@ -178,9 +202,10 @@ const QueueManagement = () => {
           patientName: patName,
           tokenNumber: ticketObj.tokenNumber,
           department: DEPT_THEMES[selectedDept]?.label || selectedDept,
+          consultationRoom: roomName,
           timestamp: new Date().toISOString(),
         });
-        handleCallAnnouncement(ticketObj.tokenNumber, patName);
+        enqueueSnackbar(`Calling ${patName} to ${roomName} (${docName})`, { variant: 'success' });
       }
 
       enqueueSnackbar(`Ticket status updated: ${newStatus}`, { variant: 'info' });
@@ -247,21 +272,41 @@ const QueueManagement = () => {
             Manage real-time patient status, auditory announcements, and clinical waitlists.
           </Typography>
         </Box>
-        <FormControl sx={{ minWidth: 260 }} size="small">
-          <InputLabel>Active Department</InputLabel>
-          <Select 
-            value={selectedDept} 
-            onChange={e => setSelectedDept(e.target.value)} 
-            label="Active Department"
-            sx={{ borderRadius: '10px', fontWeight: 700 }}
-          >
-            {DEPARTMENTS.map(d => (
-              <MenuItem key={d} value={d} sx={{ fontWeight: 600 }}>
-                {DEPT_THEMES[d]?.label || d}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
+        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+          <FormControl sx={{ minWidth: 210 }} size="small">
+            <InputLabel>Consultation Room</InputLabel>
+            <Select
+              value={selectedRoom}
+              onChange={e => {
+                setSelectedRoom(e.target.value);
+                localStorage.setItem('doctor_consultation_room', e.target.value);
+              }}
+              label="Consultation Room"
+              sx={{ borderRadius: '10px', fontWeight: 700 }}
+            >
+              {CONSULTATION_ROOMS.map(room => (
+                <MenuItem key={room} value={room} sx={{ fontWeight: 600 }}>
+                  {room}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+          <FormControl sx={{ minWidth: 240 }} size="small">
+            <InputLabel>Active Department</InputLabel>
+            <Select 
+              value={selectedDept} 
+              onChange={e => setSelectedDept(e.target.value)} 
+              label="Active Department"
+              sx={{ borderRadius: '10px', fontWeight: 700 }}
+            >
+              {DEPARTMENTS.map(d => (
+                <MenuItem key={d} value={d} sx={{ fontWeight: 600 }}>
+                  {DEPT_THEMES[d]?.label || d}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        </Box>
       </Box>
 
       {/* KPI Cards & Quick Check-in Panel */}

@@ -378,7 +378,7 @@ const Billing = () => {
     shift: 'MORNING_8H',
     startDate: new Date().toISOString().slice(0, 10),
     endDate: '',
-    cashDrawer: 'Drawer A (Mary Okon)',
+    cashDrawer: 'Drawer-01',
     openingBalance: 20000,
     isPrimary: false,
   });
@@ -788,6 +788,12 @@ const Billing = () => {
     if (!selectedInvoice || payTotal <= 0) return;
     const openShifts = shifts.filter(s => s.status === 'OPEN');
     const effectiveShiftId = paymentShiftId || activeShiftId || openShifts[0]?.id;
+    if (openShifts.length === 0 || !effectiveShiftId) {
+      enqueueSnackbar('You must open an active cashier shift before accepting any payment.', { variant: 'warning' });
+      setPaymentDialogOpen(false);
+      setShiftDialogOpen(true);
+      return;
+    }
     setLoading(true);
     try {
       await api.post('/billing/payments', { 
@@ -1350,11 +1356,12 @@ const Billing = () => {
 
     // 1. Billing & Charge Capture Page
     if (path === '/billing/billing' || path === '/billing') {
-      const approvedRefundsTotal = Number(analytics.totalRefunded ?? (refunds.filter(r => r.status === 'APPROVED').reduce((s, r) => s + Number(r.amount || 0), 0)) ?? 5000);
-      const grossBilled = Number(analytics.totalBilled || 1407870);
+      const approvedRefundsTotal = Number(analytics.totalRefunded ?? (refunds.filter(r => r.status === 'APPROVED').reduce((s, r) => s + Number(r.amount || 0), 0)) ?? 0);
+      const grossBilled = Number(analytics.totalBilled ?? 0);
       const netBilled = Number(analytics.netBilled ?? Math.max(0, grossBilled - approvedRefundsTotal));
-      const grossCollected = Number(analytics.grossCollected || 1378020);
-      const netCollected = Number(analytics.totalCollected || analytics.netCollected || Math.max(0, grossCollected - approvedRefundsTotal));
+      const grossCollected = Number(analytics.grossCollected ?? 0);
+      const netCollected = Number(analytics.totalCollected ?? analytics.netCollected ?? Math.max(0, grossCollected - approvedRefundsTotal));
+      const collectionPct = grossBilled > 0 ? Math.min(100, Math.round((grossCollected / grossBilled) * 100)) : 0;
 
       return {
         title: 'Billing & Charge Capture',
@@ -1373,7 +1380,7 @@ const Billing = () => {
           {
             title: 'Collected Revenue',
             value: formatNGN(approvedRefundsTotal > 0 ? netCollected : grossCollected),
-            sub: approvedRefundsTotal > 0 ? `Net Collected (Less ${formatNGN(approvedRefundsTotal)} Refund)` : '100% Collection Rate',
+            sub: approvedRefundsTotal > 0 ? `Net Collected (Less ${formatNGN(approvedRefundsTotal)} Refund)` : `${collectionPct}% Collection Rate`,
             icon: <NairaCircleIcon />,
             color: SUCCESS
           },
@@ -1383,11 +1390,11 @@ const Billing = () => {
 
     // 2. Invoice Manager
     if (path === '/billing/billing/invoices') {
-      const approvedRefundsTotal = Number(analytics.totalRefunded ?? (refunds.filter(r => r.status === 'APPROVED').reduce((s, r) => s + Number(r.amount || 0), 0)) ?? 5000);
-      const grossBilled = Number(analytics.totalBilled || 1407870);
+      const approvedRefundsTotal = Number(analytics.totalRefunded ?? (refunds.filter(r => r.status === 'APPROVED').reduce((s, r) => s + Number(r.amount || 0), 0)) ?? 0);
+      const grossBilled = Number(analytics.totalBilled ?? 0);
       const netBilled = Number(analytics.netBilled ?? Math.max(0, grossBilled - approvedRefundsTotal));
-      const grossCollected = Number(analytics.grossCollected || 1378020);
-      const netCollected = Number(analytics.totalCollected || analytics.netCollected || Math.max(0, grossCollected - approvedRefundsTotal));
+      const grossCollected = Number(analytics.grossCollected ?? 0);
+      const netCollected = Number(analytics.totalCollected ?? analytics.netCollected ?? Math.max(0, grossCollected - approvedRefundsTotal));
 
       return {
         title: 'Patient Invoice Manager & Billing Statements',
@@ -5084,9 +5091,15 @@ const Billing = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setPaymentDialogOpen(false)}>Cancel</Button>
-          <Button variant="contained" color="success" onClick={handlePayment} disabled={loading || payTotal <= 0 || payTotal > (selectedInvoice?.outstanding + 0.01)}>
-            Confirm Payment & Issue Receipt
-          </Button>
+          {shifts.filter(s => s.status === 'OPEN').length === 0 ? (
+            <Button variant="contained" color="warning" onClick={() => { setPaymentDialogOpen(false); setShiftDialogOpen(true); }}>
+              Open Shift First to Accept Payment
+            </Button>
+          ) : (
+            <Button variant="contained" color="success" onClick={handlePayment} disabled={loading || payTotal <= 0 || payTotal > (selectedInvoice?.outstanding + 0.01)}>
+              Confirm Payment & Issue Receipt
+            </Button>
+          )}
         </DialogActions>
       </Dialog>
 
@@ -5422,7 +5435,7 @@ const Billing = () => {
                 fullWidth
                 defaultValue="Drawer-01"
               >
-                {['Drawer-01', 'Drawer-02', 'Drawer-03', 'Drawer A (Mary Okon)', 'Drawer B (Blessing Ugwu)', 'Drawer C (Emergency)'].map(d => (
+                {['Drawer-01', 'Drawer-02', 'Drawer-03', 'Emergency Cash Drawer', 'Pharmacy Cash Drawer'].map(d => (
                   <MenuItem key={d} value={d}>{d}</MenuItem>
                 ))}
               </TextField>
@@ -6048,8 +6061,8 @@ const Billing = () => {
                     onChange={e => setAssignRosterForm(f => ({ ...f, cashDrawer: e.target.value }))}
                   >
                     {[
-                      'Drawer A (Mary Okon)',
-                      'Drawer B (Blessing Ugwu)',
+                      'Drawer-01',
+                      'Drawer-02',
                       'Drawer C (Emergency)',
                       'Drawer-01',
                       'Drawer-02'

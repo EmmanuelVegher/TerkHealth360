@@ -204,6 +204,55 @@ router.post('/speak', async (req: Request, res: Response) => {
  * POST /api/voicebox/announce-queue
  * Formats and synthesizes a natural Hospital Waiting-Room Queue Call Announcement.
  */
+let lastQueueTemplateIdx = -1;
+
+function buildNaturalQueueScript(params: {
+  patientName: string;
+  doctorName?: string;
+  consultationRoom?: string;
+  department: string;
+}): string {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const patient = params.patientName.trim();
+  const doc = (params.doctorName || '').trim();
+  const spokenDept = params.department
+    .replace(/_/g, ' ')
+    .replace(/\bOPD\b/gi, 'Outpatient Department')
+    .replace(/\bLIMS\b/gi, 'Laboratory');
+  const room = (params.consultationRoom || '').trim() || spokenDept;
+
+  const withDoctorTemplates = [
+    `${greeting}, ${patient}. Please make your way to ${room}, ${doc} is ready to see you now.`,
+    `Hello ${patient}, it is your turn now. Kindly head over to ${room} to see ${doc}.`,
+    `May I have the attention of ${patient}, please. ${doc} is waiting for you in ${room}.`,
+    `${patient}, whenever you are ready, please step into ${room}. ${doc} will attend to you now.`,
+    `Excuse me, ${patient}. ${doc} would like to see you now in ${room}. Thank you.`,
+    `${greeting}. Calling ${patient}, please walk into ${room} for your consultation with ${doc}.`,
+    `${patient}, you are up next. Please go to ${room}, where ${doc} is ready for you.`,
+    `Kindly calling ${patient} to ${room}. ${doc} is ready to begin your consultation.`,
+    `Hi ${patient}, please proceed to ${room} now. ${doc} is available to see you.`,
+    `Attention in the waiting area. ${patient}, ${doc} is ready for you in ${room}.`,
+    `${patient}, thank you for waiting. Please come into ${room} to meet with ${doc}.`,
+    `${greeting}, ${patient}. You may now enter ${room} to see ${doc}.`,
+  ];
+
+  const withoutDoctorTemplates = [
+    `${greeting}, ${patient}. Please make your way to ${room}, you are ready to be seen now.`,
+    `Hello ${patient}, it is your turn now. Kindly head over to ${room}.`,
+    `May I have the attention of ${patient}, please. You are now being called to ${room}.`,
+    `${patient}, thank you for waiting. Please step into ${room} now.`,
+  ];
+
+  const pool = doc ? withDoctorTemplates : withoutDoctorTemplates;
+  let idx = Math.floor(Math.random() * pool.length);
+  if (pool.length > 1 && idx === lastQueueTemplateIdx) {
+    idx = (idx + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length;
+  }
+  lastQueueTemplateIdx = idx;
+  return pool[idx];
+}
+
 router.post('/announce-queue', async (req: Request, res: Response) => {
   try {
     const schema = z.object({
@@ -211,22 +260,21 @@ router.post('/announce-queue', async (req: Request, res: Response) => {
       patientName: z.string().min(1),
       department: z.string().min(1),
       doctorName: z.string().optional(),
+      consultationRoom: z.string().optional(),
       profile: z.string().optional(),
       engine: z.string().optional(),
       language: z.string().optional(),
     });
 
-    const { tokenNumber, patientName, department, doctorName, profile, engine, language } =
+    const { patientName, department, doctorName, consultationRoom, profile, engine, language } =
       schema.parse(req.body || {});
 
-    const spokenDept = department
-      .replace(/_/g, ' ')
-      .replace(/\bOPD\b/gi, 'Outpatient Department')
-      .replace(/\bLIMS\b/gi, 'Laboratory');
-
-    const announcementText = doctorName
-      ? `Attention please. Ticket number ${tokenNumber}, ${patientName}, please proceed to ${spokenDept} to see ${doctorName}.`
-      : `Attention please. Ticket number ${tokenNumber}, ${patientName}, please proceed to ${spokenDept}.`;
+    const announcementText = buildNaturalQueueScript({
+      patientName,
+      doctorName,
+      consultationRoom,
+      department,
+    });
 
     const cfg = getVoiceboxConfig();
     const synthesis = await synthesizeSpeechWithVoicebox({

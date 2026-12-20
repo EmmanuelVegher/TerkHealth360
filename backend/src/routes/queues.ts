@@ -328,9 +328,20 @@ router.post('/action', authMiddleware, async (req: any, res, next) => {
       include: { staff: true }
     }).catch(() => null);
 
-    const doctorId = userRecord?.staffId || userRecord?.staff?.id || userRecord?.id || req.user?.staffId || req.user?.id || req.user?.userId || 'SYSTEM_DOC';
-    const rawDocName = userRecord?.fullName || (userRecord?.firstName ? `${userRecord.firstName} ${userRecord.lastName || ''}`.trim() : null) || userRecord?.username || req.user?.fullName;
-    const doctorName = rawDocName ? (rawDocName.startsWith('Dr.') ? rawDocName : `Dr. ${rawDocName}`) : 'Dr. Medical Officer';
+    const doctorId = userRecord?.staff?.id || userRecord?.staffId || userRecord?.id || req.user?.staffId || req.user?.id || req.user?.userId || 'SYSTEM_DOC';
+    const staffFullName = userRecord?.staff
+      ? `${userRecord.staff.firstName || ''} ${userRecord.staff.lastName || ''}`.trim()
+      : '';
+    const rawDocName =
+      staffFullName ||
+      userRecord?.fullName ||
+      (userRecord?.firstName ? `${userRecord.firstName} ${userRecord.lastName || ''}`.trim() : null) ||
+      req.user?.fullName ||
+      userRecord?.username;
+    const doctorName = rawDocName
+      ? (/^dr\.?\s/i.test(rawDocName) ? rawDocName : `Dr. ${rawDocName}`)
+      : 'Dr. Medical Officer';
+    const consultationRoom = (req.body?.consultationRoom && String(req.body.consultationRoom).trim()) || 'Consultation Room 1';
 
     const updateData: any = { status: data.status };
 
@@ -403,7 +414,7 @@ router.post('/action', authMiddleware, async (req: any, res, next) => {
       userAgent: req.headers['user-agent'],
     });
 
-    res.json({ success: true, queueTicket: updated, doctorName, doctorId });
+    res.json({ success: true, queueTicket: updated, doctorName, doctorId, consultationRoom });
   } catch (error) {
     next(error);
   }

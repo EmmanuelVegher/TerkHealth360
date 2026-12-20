@@ -153,9 +153,86 @@ export async function audioBlobTo16kPcmBase64(blob: Blob): Promise<string> {
   }
 }
 
+let lastLocalQueueTemplateIdx = -1;
+
+export function buildNaturalQueueAnnouncement(params: {
+  patientName: string;
+  doctorName?: string;
+  consultationRoom?: string;
+  department: string;
+}): string {
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const patient = params.patientName.trim();
+  const doc = (params.doctorName || '').trim();
+  const room = (params.consultationRoom || '').trim() || params.department;
+
+  const withDoctorTemplates = [
+    `${greeting}, ${patient}. Please make your way to ${room}, ${doc} is ready to see you now.`,
+    `Hello ${patient}, it is your turn now. Kindly head over to ${room} to see ${doc}.`,
+    `May I have the attention of ${patient}, please. ${doc} is waiting for you in ${room}.`,
+    `${patient}, whenever you are ready, please step into ${room}. ${doc} will attend to you now.`,
+    `Excuse me, ${patient}. ${doc} would like to see you now in ${room}. Thank you.`,
+    `${greeting}. Calling ${patient}, please walk into ${room} for your consultation with ${doc}.`,
+    `${patient}, you are up next. Please go to ${room}, where ${doc} is ready for you.`,
+    `Kindly calling ${patient} to ${room}. ${doc} is ready to begin your consultation.`,
+    `Hi ${patient}, please proceed to ${room} now. ${doc} is available to see you.`,
+    `Attention in the waiting area. ${patient}, ${doc} is ready for you in ${room}.`,
+    `${patient}, thank you for waiting. Please come into ${room} to meet with ${doc}.`,
+    `${greeting}, ${patient}. You may now enter ${room} to see ${doc}.`,
+  ];
+
+  const withoutDoctorTemplates = [
+    `${greeting}, ${patient}. Please make your way to ${room}, you are ready to be seen now.`,
+    `Hello ${patient}, it is your turn now. Kindly head over to ${room}.`,
+    `May I have the attention of ${patient}, please. You are now being called to ${room}.`,
+    `${patient}, thank you for waiting. Please step into ${room} now.`,
+  ];
+
+  const pool = doc ? withDoctorTemplates : withoutDoctorTemplates;
+  let idx = Math.floor(Math.random() * pool.length);
+  if (pool.length > 1 && idx === lastLocalQueueTemplateIdx) {
+    idx = (idx + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length;
+  }
+  lastLocalQueueTemplateIdx = idx;
+  return pool[idx];
+}
+
+function pickMostHumanVoice(
+  voices: SpeechSynthesisVoice[],
+  langPrefix = 'en',
+  requireLocalOnly = false
+): SpeechSynthesisVoice | undefined {
+  const roboticPenalty = /albert|bad news|bahh|bells|boing|bubbles|cellos|fred|good news|hysterical|jester|junior|kathy|organ|ralph|superstar|trinoids|whisper|wobble|zarvox|espeak|compact/i;
+  const isOffline = requireLocalOnly || (typeof navigator !== 'undefined' && navigator.onLine === false);
+  const candidateVoices = isOffline ? voices.filter((v) => v.localService) : voices;
+  const activeSet = candidateVoices.length > 0 ? candidateVoices : voices;
+  const englishVoices = activeSet.filter((v) => v.lang.toLowerCase().startsWith(langPrefix.toLowerCase()));
+  const pool = englishVoices.length > 0 ? englishVoices : activeSet;
+
+  let best: SpeechSynthesisVoice | undefined;
+  let bestScore = -999;
+
+  for (const v of pool) {
+    let score = 0;
+    const name = v.name || '';
+    if (roboticPenalty.test(name)) score -= 100;
+    if (/premium|enhanced|natural|neural/i.test(name)) score += 60;
+    if (/ava|zoe|serena|samantha|karen|moira|tessa|daniel|martha|arthur|aria|jenny|sonia|libby|zira|hazel|george|susan|google uk english female|google us english/i.test(name)) score += 40;
+    if (/en-ng|en-gb|en-us|en-au|en-ie/i.test(v.lang)) score += 10;
+    // Always favor offline-safe local OS voices so Core i5 Windows/Mac/Linux laptops speak reliably with zero internet
+    if (v.localService) score += 25;
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
+  }
+  return best;
+}
+
 /**
  * Play base64-encoded WAV/MP3 audio in the browser, or fall back to
- * Web Speech Synthesis (`window.speechSynthesis`) when running without a GPU sidecar.
+ * natural-paced Web Speech Synthesis (`window.speechSynthesis`) when running without a GPU sidecar.
  */
 export async function playSynthesizedOrFallbackAudio(params: {
   audioBase64?: string;
@@ -178,20 +255,52 @@ export async function playSynthesizedOrFallbackAudio(params: {
   if (typeof window !== 'undefined' && 'speechSynthesis' in window && params.fallbackText) {
     try {
       window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(params.fallbackText);
-      utterance.lang = params.language && params.language.length >= 2 ? params.language : 'en-US';
-      utterance.rate = params.rate || 0.98;
-      utterance.pitch = 1.0;
 
-      const voices = window.speechSynthesis.getVoices();
-      const preferred =
-        voices.find((v) => /natural|neural|samantha|victoria|daniel|google uk|google us/i.test(v.name)) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith((params.language || 'en').toLowerCase()));
-      if (preferred) {
-        utterance.voice = preferred;
+      let voices = window.speechSynthesis.getVoices();
+      if (voices.length === 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 250);
+          window.speechSynthesis.onvoiceschanged = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        voices = window.speechSynthesis.getVoices();
       }
 
-      window.speechSynthesis.speak(utterance);
+      const langPrefix = (params.language || 'en').slice(0, 2);
+      const preferred = pickMostHumanVoice(voices, langPrefix, false);
+      const localFallbackVoice = pickMostHumanVoice(voices, langPrefix, true);
+
+      // Speak sentence-by-sentence with subtle natural pauses so it sounds conversational, not robotic
+      const sentences = params.fallbackText
+        .split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const chunks = sentences.length > 0 ? sentences : [params.fallbackText];
+      const baseRate = params.rate || 0.96;
+
+      const speakChunksWithVoice = (voice?: SpeechSynthesisVoice, allowRetry = true) => {
+        chunks.forEach((sentence, idx) => {
+          const utterance = new SpeechSynthesisUtterance(sentence);
+          utterance.lang = voice?.lang || (params.language && params.language.length >= 2 ? params.language : 'en-GB');
+          utterance.rate = Math.max(0.88, Math.min(1.04, baseRate + (idx % 2 === 0 ? 0 : -0.02)));
+          utterance.pitch = 1.0;
+          utterance.volume = 1.0;
+          if (voice) {
+            utterance.voice = voice;
+          }
+          if (allowRetry && voice && !voice.localService && localFallbackVoice && idx === 0) {
+            utterance.onerror = () => {
+              window.speechSynthesis.cancel();
+              speakChunksWithVoice(localFallbackVoice, false);
+            };
+          }
+          window.speechSynthesis.speak(utterance);
+        });
+      };
+
+      speakChunksWithVoice(preferred, true);
       return { playedVia: 'browser-web-speech' };
     } catch (err) {
       console.warn('[VoiceboxBridge] Web Speech synthesis failed:', err);
@@ -284,6 +393,7 @@ export const voiceboxService = {
     patientName: string;
     department: string;
     doctorName?: string;
+    consultationRoom?: string;
     profile?: string;
     engine?: string;
     language?: string;
@@ -295,16 +405,19 @@ export const voiceboxService = {
         audioBase64: data.audioBase64,
         mimeType: data.mimeType,
         fallbackText: data.announcementText,
-        language: params.language || 'en-US',
+        language: params.language || 'en-GB',
       });
       return { ...data, ...playback };
     } catch {
-      const fallbackScript = params.doctorName
-        ? `Attention please. Ticket number ${params.tokenNumber}, ${params.patientName}, please proceed to ${params.department} to see ${params.doctorName}.`
-        : `Attention please. Ticket number ${params.tokenNumber}, ${params.patientName}, please proceed to ${params.department}.`;
+      const fallbackScript = buildNaturalQueueAnnouncement({
+        patientName: params.patientName,
+        doctorName: params.doctorName,
+        consultationRoom: params.consultationRoom,
+        department: params.department,
+      });
       const playback = await playSynthesizedOrFallbackAudio({
         fallbackText: fallbackScript,
-        language: params.language || 'en-US',
+        language: params.language || 'en-GB',
       });
       return {
         announcementText: fallbackScript,

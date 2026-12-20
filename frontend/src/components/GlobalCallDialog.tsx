@@ -24,6 +24,7 @@ export interface DoctorCallEventDetail {
   patientId?: string;
   tokenNumber: string;
   department: string;
+  consultationRoom?: string;
   timestamp: string;
 }
 
@@ -55,6 +56,7 @@ export const GlobalCallDialog: React.FC = () => {
           patientName: customEv.detail.patientName,
           department: customEv.detail.department,
           doctorName: customEv.detail.doctorName,
+          consultationRoom: customEv.detail.consultationRoom,
         }).catch(() => {});
       }
     };
@@ -74,6 +76,7 @@ export const GlobalCallDialog: React.FC = () => {
             patientName: ev.data.patientName,
             department: ev.data.department,
             doctorName: ev.data.doctorName,
+            consultationRoom: ev.data.consultationRoom,
           }).catch(() => {});
         }
       };
@@ -158,7 +161,7 @@ export const GlobalCallDialog: React.FC = () => {
             </Typography>
           </Box>
           <Typography variant="caption" sx={{ color: '#cbd5e1', display: 'block' }}>
-            Destination: <strong>{callData.department}</strong>
+            Consultation Room: <strong>{callData.consultationRoom || 'Consultation Room 1'}</strong> · {callData.department}
           </Typography>
         </Box>
       </DialogContent>
@@ -172,6 +175,7 @@ export const GlobalCallDialog: React.FC = () => {
               patientName: callData.patientName,
               department: callData.department,
               doctorName: callData.doctorName,
+              consultationRoom: callData.consultationRoom,
             }).catch(() => {});
           }}
           sx={{
