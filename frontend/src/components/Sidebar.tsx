@@ -3,7 +3,7 @@ import { assetUrl } from '../utils/assetUrl';
 import { api } from '../services/api';
 import {
   Box, List, ListItemButton, ListItemIcon, ListItemText,
-  Typography, Divider, Avatar, Collapse, Drawer, IconButton,
+  Typography, Divider, Avatar, Collapse, Drawer, IconButton, Button,
   useTheme, useMediaQuery, Tooltip,
 } from '@mui/material';
 import {
@@ -17,7 +17,7 @@ import {
   SettingsInputComponent, LocalGasStation, BarChart, AccessTime, LocalAtm, PlusOne, AutoGraph, NotificationsActive, TrendingUp, BabyChangingStation, CalendarMonth, DateRange, Description, PersonalVideo, Speed,
   Healing, AutoAwesome, MonitorHeart, Person, CallMade, Close, RateReview, Hotel, Sensors, AccountTree,
   Gavel, WorkHistory, RemoveRedEye, Palette, CloudSync, SyncAlt, CloudDownload,
-  HealthAndSafety, Vaccines, Coronavirus, Masks, BugReport, SwapHoriz, Storage,
+  HealthAndSafety, Vaccines, Coronavirus, Masks, BugReport, SwapHoriz, Storage, Logout,
 } from '@mui/icons-material';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { alpha } from '@mui/material/styles';
@@ -79,7 +79,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const { pathname } = useLocation();
-  const { user, checkPermission } = useAuth();
+  const { user, checkPermission, logout } = useAuth();
   const userDesignation = user?.designation || '';
   const userRole = user?.role || '';
   const isSuperAdmin = userRole === 'SUPER_ADMIN' || user?.roles?.includes('SUPER_ADMIN') || userRole?.toUpperCase() === 'SUPER_ADMIN';
@@ -1813,6 +1813,33 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
             </Typography>
           </Box>
         </Box>
+        {user && (
+          <Button
+            fullWidth
+            size="small"
+            variant="outlined"
+            onClick={() => logout()}
+            startIcon={<Logout sx={{ fontSize: 15 }} />}
+            sx={{
+              mt: 1.25,
+              borderRadius: '10px',
+              textTransform: 'none',
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              py: 0.6,
+              color: '#fca5a5',
+              borderColor: 'rgba(248, 113, 113, 0.35)',
+              backgroundColor: 'rgba(239, 68, 68, 0.12)',
+              '&:hover': {
+                borderColor: '#f87171',
+                backgroundColor: 'rgba(239, 68, 68, 0.25)',
+                color: '#ffffff',
+              },
+            }}
+          >
+            Sign Out
+          </Button>
+        )}
       </Box>
     </Box>
   );

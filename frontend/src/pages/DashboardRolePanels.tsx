@@ -1863,6 +1863,7 @@ export const AdminDashboard = ({ data }: { data: any }) => {
   const [staffData, setStaffData] = useState<any>(null);
   const [masterOverview, setMasterOverview] = useState<any>(null);
   const [clinicalData, setClinicalData] = useState<any>(null);
+  const [scorecardIndicators, setScorecardIndicators] = useState<any[] | null>(null);
   const [loading, setLoading] = useState(true);
 
   const authHeaders = useCallback((): Record<string, string> => {
@@ -1875,14 +1876,18 @@ export const AdminDashboard = ({ data }: { data: any }) => {
     const load = async () => {
       setLoading(true);
       try {
-        const [usersRes, masterRes, clinRes] = await Promise.all([
+        const [usersRes, masterRes, clinRes, scorecardRes] = await Promise.all([
           fetch(`${API_BASE_URL}/users?limit=5`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
           fetch(`${API_BASE_URL}/reports/master-overview`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
           fetch(`${API_BASE_URL}/reports/clinical-registers`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
+          fetch(`${API_BASE_URL}/system/scorecard-indicators`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
         ]);
         if (usersRes) setStaffData(usersRes);
         if (masterRes?.success && masterRes?.data) setMasterOverview(masterRes.data);
         if (clinRes) setClinicalData(clinRes);
+        if (scorecardRes?.success && Array.isArray(scorecardRes.indicators)) {
+          setScorecardIndicators(scorecardRes.indicators);
+        }
       } catch { /* silent */ } finally { setLoading(false); }
     };
     load();
@@ -1916,17 +1921,29 @@ export const AdminDashboard = ({ data }: { data: any }) => {
         { month: 'Dec', opd: 0, revenue: 0 },
       ];
 
-  // FMOH NHMIS Form 001 Indicators (reflecting live counts — 0 when freshly reset)
-  const nhmisIndicators = [
-    { code: 'NHMIS-001', indicator: 'Total Outpatient Attendance (OPD)', target: '1,500', actual: todayAppts.toLocaleString(), compliance: `${Math.min(100, Math.round((todayAppts / 1500) * 100))}%`, status: todayAppts > 0 ? 'Active' : 'No Data Yet' },
-    { code: 'NHMIS-002', indicator: 'Ante-Natal Care (ANC) 1st Visits <20 Wks', target: '90', actual: '0', compliance: '0%', status: 'No Data Yet' },
-    { code: 'NHMIS-003', indicator: 'Deliveries by Skilled Health Personnel', target: '40', actual: '0', compliance: '0%', status: 'No Data Yet' },
-    { code: 'NHMIS-004', indicator: 'Confirmed Malaria Treated with ACT', target: '350', actual: String(topDiagnoses.find((d: any) => String(d.code || '').startsWith('B50'))?.count ?? 0), compliance: `${Math.min(100, Math.round(((topDiagnoses.find((d: any) => String(d.code || '').startsWith('B50'))?.count ?? 0) / 350) * 100))}%`, status: topDiagnoses.some((d: any) => String(d.code || '').startsWith('B50')) ? 'Active' : 'No Data Yet' },
-    { code: 'NHMIS-005', indicator: 'Infants Immunized with Penta-3', target: '110', actual: '0', compliance: '0%', status: 'No Data Yet' },
-    { code: 'NHMIS-006', indicator: 'Hypertension & NCD Screenings', target: '300', actual: String(topDiagnoses.find((d: any) => String(d.code || '').startsWith('I10'))?.count ?? 0), compliance: `${Math.min(100, Math.round(((topDiagnoses.find((d: any) => String(d.code || '').startsWith('I10'))?.count ?? 0) / 300) * 100))}%`, status: topDiagnoses.some((d: any) => String(d.code || '').startsWith('I10')) ? 'Active' : 'No Data Yet' },
-    { code: 'NHMIS-007', indicator: 'Ward Bed Occupancy Rate (BOR)', target: '80%', actual: `${bedOccupancyRate}%`, compliance: `${Math.min(100, Math.round((bedOccupancyRate / 80) * 100))}%`, status: totalBeds > 0 ? 'Active' : 'No Data Yet' },
-    { code: 'NHMIS-008', indicator: 'Institutional Maternal Mortality', target: '0', actual: '0 Deaths', compliance: '100%', status: 'Zero Benchmark' },
-  ];
+  // FMOH NHMIS Form 001 & Custom Hospital Scorecard Indicators (PostgreSQL-backed via Settings)
+  const nhmisIndicators = scorecardIndicators && scorecardIndicators.length > 0
+    ? scorecardIndicators.map((ind: any) => ({
+        code: ind.code,
+        indicator: ind.indicator,
+        target: ind.targetFormatted ?? String(ind.target ?? 0),
+        actual: ind.actualFormatted ?? String(ind.actualValue ?? 0),
+        compliance: ind.complianceFormatted ?? `${ind.compliancePct ?? 0}%`,
+        status: ind.status || 'No Data Yet',
+      }))
+    : [
+        { code: 'NHMIS-001', indicator: 'Total Outpatient Attendance (OPD)', target: '1,500', actual: todayAppts.toLocaleString(), compliance: `${Math.min(100, Math.round((todayAppts / 1500) * 100))}%`, status: todayAppts > 0 ? 'Active' : 'No Data Yet' },
+        { code: 'NHMIS-002', indicator: 'Ante-Natal Care (ANC) 1st Visits <20 Wks', target: '90', actual: '0', compliance: '0%', status: 'No Data Yet' },
+        { code: 'NHMIS-003', indicator: 'Deliveries by Skilled Health Personnel', target: '40', actual: '0', compliance: '0%', status: 'No Data Yet' },
+        { code: 'NHMIS-004', indicator: 'Confirmed Malaria Treated with ACT', target: '350', actual: String(topDiagnoses.find((d: any) => String(d.code || '').startsWith('B50'))?.count ?? 0), compliance: `${Math.min(100, Math.round(((topDiagnoses.find((d: any) => String(d.code || '').startsWith('B50'))?.count ?? 0) / 350) * 100))}%`, status: topDiagnoses.some((d: any) => String(d.code || '').startsWith('B50')) ? 'Active' : 'No Data Yet' },
+        { code: 'NHMIS-005', indicator: 'Infants Immunized with Penta-3', target: '110', actual: '0', compliance: '0%', status: 'No Data Yet' },
+        { code: 'NHMIS-006', indicator: 'Hypertension & NCD Screenings', target: '300', actual: String(topDiagnoses.find((d: any) => String(d.code || '').startsWith('I10'))?.count ?? 0), compliance: `${Math.min(100, Math.round(((topDiagnoses.find((d: any) => String(d.code || '').startsWith('I10'))?.count ?? 0) / 300) * 100))}%`, status: topDiagnoses.some((d: any) => String(d.code || '').startsWith('I10')) ? 'Active' : 'No Data Yet' },
+        { code: 'NHMIS-007', indicator: 'Ward Bed Occupancy Rate (BOR)', target: '80%', actual: `${bedOccupancyRate}%`, compliance: `${Math.min(100, Math.round((bedOccupancyRate / 80) * 100))}%`, status: activeAdmissions > 0 ? 'Active' : 'No Data Yet' },
+        { code: 'NHMIS-008', indicator: 'Institutional Maternal Mortality', target: '0', actual: '0 Deaths', compliance: '100%', status: 'Zero Benchmark' },
+      ];
+
+  const verifiedNhmisCount = nhmisIndicators.filter((item) => ['Active', 'Target Met', 'On Target'].includes(item.status)).length;
+  const nhmisCompliancePct = nhmisIndicators.length > 0 ? Math.round((verifiedNhmisCount / nhmisIndicators.length) * 100) : 0;
 
   const deptStats = [
     { label: 'Outpatient Department (OPD)', value: todayAppts, color: C.blue },
@@ -2126,7 +2143,7 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                     NHMIS & Governance
                   </Typography>
                   <Typography variant="h4" sx={{ fontWeight: 900, color: C.violet, mt: 0.5, lineHeight: 1.1 }}>
-                    {hasLiveActivity ? '100%' : '0%'} <Typography component="span" variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>Form 001</Typography>
+                    {nhmisCompliancePct}% <Typography component="span" variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>Form 001</Typography>
                   </Typography>
                 </Box>
                 <Avatar sx={{ width: 44, height: 44, borderRadius: 2.5, bgcolor: alpha(C.violet, 0.12), color: C.violet }}>
@@ -2134,7 +2151,7 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                 </Avatar>
               </Stack>
               <Typography variant="caption" color="text.secondary" fontWeight={600} display="block">
-                FMOH Compliance: {hasLiveActivity ? '8 of 8 Metrics Verified' : 'Awaiting clinical records'}
+                FMOH Compliance: {verifiedNhmisCount > 0 ? `${verifiedNhmisCount} of ${nhmisIndicators.length} Metrics Active` : 'Awaiting clinical records'}
               </Typography>
               <Typography variant="caption" sx={{ color: C.violet, fontWeight: 700 }}>
                 {grossRevMonth > 0 ? 'Live operating margin active' : '0% Net Operating Cashflow Margin'}
@@ -2280,7 +2297,23 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                 Verified national indicators for maternal health, disease surveillance, and hospital utilization
               </Typography>
             </Box>
-            <Chip icon={<CheckCircle sx={{ fontSize: 16 }} />} label="100% Quality Validated" color="success" size="small" sx={{ fontWeight: 700 }} />
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => { window.location.href = '/settings'; }}
+                sx={{ fontWeight: 700, borderRadius: 2, textTransform: 'none' }}
+              >
+                Edit Scorecard in Settings
+              </Button>
+              <Chip
+                icon={<CheckCircle sx={{ fontSize: 16 }} />}
+                label={verifiedNhmisCount > 0 ? `${nhmisCompliancePct}% Active` : 'Live DB Synced'}
+                color={verifiedNhmisCount > 0 ? 'success' : 'default'}
+                size="small"
+                sx={{ fontWeight: 700 }}
+              />
+            </Stack>
           </Stack>
 
           <TableContainer sx={{ borderRadius: 2.5, border: `1px solid ${C.border}` }}>
@@ -2307,7 +2340,12 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                       <Chip
                         label={row.status}
                         size="small"
-                        color={row.status === 'Zero Benchmark' ? 'info' : 'success'}
+                        color={
+                          row.status === 'Zero Benchmark' ? 'info'
+                          : row.status === 'Alert' || row.status === 'Exceeds Threshold' ? 'error'
+                          : row.status === 'No Data Yet' ? 'default'
+                          : 'success'
+                        }
                         sx={{ height: 22, fontSize: '0.68rem', fontWeight: 750 }}
                       />
                     </TableCell>

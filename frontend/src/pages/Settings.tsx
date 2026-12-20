@@ -18,6 +18,7 @@ import { useSnackbar } from 'notistack';
 import SystemHealthPanel from '../components/SystemHealthPanel';
 import { api } from '../services/api';
 import { WorkflowBuilder } from '../components/WorkflowBuilder';
+import { NhmisScorecardManager } from '../components/NhmisScorecardManager';
 import { ModuleConfig } from '../components/ModuleConfig';
 import { PrintTemplateConfig } from '../components/PrintTemplateConfig';
 import UniversalInteropStudio from '../components/UniversalInteropStudio';
@@ -1281,6 +1282,11 @@ const Settings = () => {
 
         <Grid item xs={12}>
           <WorkflowBuilder />
+        </Grid>
+
+        {/* ── NHMIS Form 001 & Hospital Quality Scorecard Manager ── */}
+        <Grid item xs={12}>
+          <NhmisScorecardManager />
         </Grid>
 
         {/* ── Nigeria Medical Records System (NMRS) & Public Health Integration ── */}

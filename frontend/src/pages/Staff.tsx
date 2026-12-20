@@ -27,9 +27,11 @@ const ROLE_ENUM_MAP: Record<string, string> = {
   'Lab Technician':      'LAB_TECHNICIAN',
   'Lab Scientist':       'LAB_SCIENTIST',
   'Pathologist':         'PATHOLOGIST',
+  'Hospital Administrator':'ADMIN',
   'Admin':               'ADMIN',
   'Receptionist':        'RECEPTIONIST',
   'Accountant':          'STAFF',
+  'Cashier':             'STAFF',
   'Auditor':             'STAFF',
   'Insurance Officer':   'STAFF',
   'Secretary':           'STAFF',
@@ -46,9 +48,11 @@ const ROLE_MODULES: Record<string, string[]> = {
   'Lab Technician':      ['LIMS', 'Lab', 'Pathology', 'Inventory'],
   'Lab Scientist':       ['LIMS', 'Lab', 'Pathology', 'Inventory'],
   'Pathologist':         ['Pathology', 'LIMS', 'Lab', 'Inventory'],
+  'Hospital Administrator':['Dashboard', 'Staff', 'Timesheets', 'Reports', 'Analytics'],
   'Admin':               ['Dashboard', 'Staff', 'Timesheets', 'Reports', 'Analytics'],
   'Receptionist':        ['OPD', 'Appointments', 'Queue', 'Patients'],
   'Accountant':          ['Finance', 'Billing', 'Reports'],
+  'Cashier':             ['Billing', 'Finance', 'Reports'],
   'Auditor':             ['Audit', 'Reports'],
   'Insurance Officer':   ['Billing', 'Finance', 'Reports', 'Documents'],
   'Mortician':           ['Mortuary'],
@@ -97,10 +101,11 @@ export const normalizeStaffRole = (role?: string, designation?: string, departme
   if (combined.includes('mortician') || combined.includes('mortuary') || combined.includes('funeral')) return 'Mortician';
   if (combined.includes('record') || combined.includes('him') || combined.includes('health info') || combined.includes('emr/records') || combined.includes('archivist')) return 'Record Officer';
   if (combined.includes('insurance') || combined.includes('hmo') || combined.includes('nhis') || combined.includes('claims')) return 'Insurance Officer';
-  if (combined.includes('accountant') || combined.includes('accounting') || combined.includes('accounts') || combined.includes('finance') || combined.includes('bursar') || combined.includes('cashier') || combined.includes('ican') || combined.includes('anand')) return 'Accountant';
+  if (combined.includes('cashier') || combined.includes('billing officer') || combined.includes('revenue & reconciliation') || combined.includes('cash desk') || combined.includes('teller')) return 'Cashier';
+  if (combined.includes('accountant') || combined.includes('accounting') || combined.includes('accounts') || combined.includes('finance') || combined.includes('bursar') || combined.includes('ican') || combined.includes('anand')) return 'Accountant';
   if (combined.includes('auditor') || combined.includes('audit') || combined.includes('compliance officer')) return 'Auditor';
   if (combined.includes('secretary') || combined.includes('clerk') || combined.includes('assistant') || combined.includes('front desk') || combined.includes('receptionist')) return 'Secretary';
-  if (combined.includes('admin') || combined.includes('ceo') || combined.includes('coordinator') || combined.includes('executive') || combined.includes('operations')) return 'Admin';
+  if (combined.includes('admin') || combined.includes('ceo') || combined.includes('coordinator') || combined.includes('executive') || combined.includes('operations')) return 'Hospital Administrator';
   
   return 'Doctor';
 };
@@ -183,6 +188,15 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Senior Medical Laboratory Technician',
     'Medical Laboratory Technician',
   ],
+  'Hospital Administrator': [
+    'Hospital Administrator (HA)',
+    'Director of Administration',
+    'Head of Human Resources',
+    'Principal Administrative Officer',
+    'Senior Administrative Officer',
+    'Administrative Officer I',
+    'Administrative Officer II',
+  ],
   'Admin': [
     'Hospital Administrator (HA)',
     'Director of Administration',
@@ -195,12 +209,18 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
   'Accountant': [
     'Chief Financial Officer (CFO)',
     'Chief Accountant',
-    'Head of Treasury & Billing',
     'Principal Accountant',
     'Senior Accountant',
-    'Revenue & Reconciliation Officer',
     'Payroll & Tax Accountant',
+  ],
+  'Cashier': [
+    'Head of Treasury & Billing',
+    'Senior Cashier & Shift Lead',
     'Cashier / Billing Officer',
+    'Revenue & Reconciliation Officer',
+    'Front Desk Cashier',
+    'POS & E-Payment Cashier',
+    'Pharmacy / Lab Point-of-Sale Cashier',
   ],
   'Auditor': [
     'Chief Internal Auditor',
@@ -283,7 +303,7 @@ const roleColor: Record<string, string> = {
   Doctor: '#3b5bdb', Nurse: '#0ca678', Pharmacist: '#f59f00',
   'Pharmacy Technician': '#f59f00', 'Pharmacy Technicians': '#f59f00',
   'Lab Technician': '#1c7ed6', 'Lab Scientist': '#1c7ed6', Admin: '#6741d9', Receptionist: '#f03e3e',
-  Accountant: '#2f9e44', 'Super Admin': '#c2410c', STAFF: '#64748b',
+  Accountant: '#2f9e44', Cashier: '#0d9488', 'Super Admin': '#c2410c', STAFF: '#64748b',
   Auditor: '#0891b2', 'Insurance Officer': '#e64980', Secretary: '#7048e8',
 };
 
@@ -403,7 +423,7 @@ const Staff = () => {
   const roleLabel = (r: string) => {
     const map: Record<string, string> = {
       DOCTOR: 'Doctor', NURSE: 'Nurse', PHARMACIST: 'Pharmacist',
-      LAB_TECHNICIAN: 'Lab Technician', ADMIN: 'Admin', RECEPTIONIST: 'Receptionist',
+      LAB_TECHNICIAN: 'Lab Technician', ADMIN: 'Hospital Administrator', RECEPTIONIST: 'Receptionist',
       STAFF: 'Staff', SUPER_ADMIN: 'Super Admin',
       AUDITOR: 'Auditor', INSURANCE_OFFICER: 'Insurance Officer',
       SECRETARY: 'Secretary',

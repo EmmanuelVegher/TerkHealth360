@@ -389,15 +389,18 @@ const NursingDashboard = () => {
 
     // 2. Triage & Vitals Desk
     if (path === '/nursing/triage') {
+      const vitalsRecordedCount = triageVisits.filter((v: any) => v.patient?.triageRecords?.length > 0).length;
+      const vitalsRate = triageVisits.length > 0 ? `${Math.round((vitalsRecordedCount / triageVisits.length) * 100)}% Complete` : '0% Complete';
+      const urgentCount = triageVisits.filter((v: any) => v.visitType === 'EMERGENCY' || v.patient?.triageRecords?.[0]?.priority === 'IMMEDIATE').length;
       return {
         title: 'Triage & Emergency Vitals Ingestion Desk',
         subtitle: 'Manchester Triage System · Vital Signs Recording · Room Call Announcements · Pager Sync',
         category: 'Nursing Workspace (NMS)',
         kpis: [
           { label: 'Waiting Triage Queue', value: `${triageVisits.length || 0} Patients`, subtitle: 'In Waiting Area', icon: <TrendingUp />, color: '#2563eb' },
-          { label: 'Vitals Ingestion Rate', value: '98.5% Complete', subtitle: 'Routine Ingestion', icon: <CheckCircle />, color: '#0d9488' },
+          { label: 'Vitals Ingestion Rate', value: vitalsRate, subtitle: 'Routine Ingestion', icon: <CheckCircle />, color: '#0d9488' },
           { label: 'Multi-Lingual Pager', value: '5 Languages Active', subtitle: 'Audio Voice Callout', icon: <VolumeUp />, color: '#7c3aed' },
-          { label: 'Immediate Triage', value: '0 Urgent Cases', subtitle: 'Red Tag Alert Queue', icon: <Warning />, color: '#e03131' },
+          { label: 'Immediate Triage', value: `${urgentCount} Urgent Cases`, subtitle: 'Red Tag Alert Queue', icon: <Warning />, color: '#e03131' },
         ],
       };
     }
@@ -1378,21 +1381,7 @@ const NursingDashboard = () => {
       if (st2) localExpectant.push(...JSON.parse(st2));
     } catch (e) {}
 
-    const gregoryChisomDefault = {
-      id: 'pat-gregory-chisom-surgical-transfer',
-      firstName: 'GREGORY',
-      lastName: 'CHISOM',
-      patientNumber: '0TZW9',
-      mrn: '0TZW9',
-      wardName: 'Surgical Ward',
-      bedNumber: '',
-      status: 'PENDING_BED_ASSIGNMENT',
-      visitType: 'INPATIENT',
-      depositCleared: true,
-      transferredFrom: 'Operating Theatre PACU'
-    };
-
-    const combinedPool = [...allWardPatients, ...localExpectant, gregoryChisomDefault];
+    const combinedPool = [...allWardPatients, ...localExpectant];
 
     // Deduplicate combined pool
     const uniquePool = combinedPool.filter((p: any, index: number, self: any[]) => {
@@ -1599,12 +1588,12 @@ const NursingDashboard = () => {
     try {
       setLoading(true);
       const [dashRes, wardPatRes, allPatRes, staffRes, wardRes, triageRes, shiftRes] = await Promise.all([
-        api.get(`/nursing/dashboard?view=${assignmentViewMode}`),
+        api.get(`/nursing/dashboard?view=${assignmentViewMode}`).catch(() => ({ data: { assignments: [], tasks: [], pendingMedications: [] } })),
         api.get('/nursing/ward-patients').catch(() => ({ data: { success: false, data: [] } })),
         api.get('/patients').catch(() => ({ data: [] })),
-        api.get('/ward-roster/staff-list'), // fetch ALL nurses and staff members
-        api.get('/wards'), // to fetch ward lists from /api/wards
-        api.get('/visits?status=WAITING_TRIAGE&status=IN_TRIAGE'), // fetch triage queue
+        api.get('/ward-roster/staff-list').catch(() => ({ data: { success: false, data: [] } })), // fetch ALL nurses and staff members
+        api.get('/wards').catch(() => ({ data: [] })), // to fetch ward lists from /api/wards
+        api.get('/visits?status=WAITING_TRIAGE&status=IN_TRIAGE').catch(() => ({ data: { data: [] } })), // fetch triage queue
         api.get('/ward-roster/shifts').catch(() => ({ data: { success: false, data: [] } })),
       ]);
 
@@ -1662,43 +1651,9 @@ const NursingDashboard = () => {
         setBedsWards(data.wards || []);
       }
     } catch {
-      // If real data unavailable, generate representative mock data
-      const WardsNames = [
-        { name: 'General Ward', cat: 'GENERAL', color: '#2563eb' },
-        { name: 'ICU', cat: 'ICU', color: '#dc2626' },
-        { name: 'Main Operating Theatre', cat: 'THEATRE', color: '#0f766e' },
-        { name: 'Maternity Ward', cat: 'MATERNITY', color: '#7c3aed' },
-        { name: 'Labour & Delivery Ward', cat: 'LABOUR', color: '#c2255c' },
-        { name: 'Paediatric Ward', cat: 'PAEDIATRIC', color: '#0891b2' },
-        { name: 'Private VIP Ward', cat: 'PRIVATE', color: '#d97706' },
-        { name: 'Emergency Ward', cat: 'EMERGENCY', color: '#ea580c' },
-      ];
-      const totalBeds: any[] = [];
-      let bedId = 1;
-      WardsNames.forEach(({ name, cat, color }) => {
-        for (let i = 1; i <= 6; i++) {
-          const statusOptions = ['AVAILABLE', 'AVAILABLE', 'AVAILABLE', 'OCCUPIED', 'CLEANING', 'AVAILABLE'];
-          const status = statusOptions[(i - 1) % statusOptions.length];
-          totalBeds.push({
-            id: `bed-${bedId++}`,
-            number: `${name.slice(0, 3).toUpperCase()}-${i}`,
-            status,
-            wardId: `ward-${cat}`,
-            wardName: name,
-            wardCategory: cat,
-            wardColor: color,
-            patient: status === 'OCCUPIED' ? { name: 'Sample Patient', patientId: `P-${1000 + i}`, gender: 'MALE', age: 42 } : null,
-            losDays: status === 'OCCUPIED' ? Math.floor(Math.random() * 10) + 1 : null,
-            clinicalCondition: status === 'OCCUPIED' ? 'STABLE' : null,
-          });
-        }
-      });
-      setBedsData(totalBeds);
-      const occ = totalBeds.filter(b => b.status === 'OCCUPIED').length;
-      const avail = totalBeds.filter(b => b.status === 'AVAILABLE').length;
-      const cln = totalBeds.filter(b => b.status === 'CLEANING').length;
-      setBedsSummary({ total: totalBeds.length, occupied: occ, available: avail, cleaning: cln, maintenance: 0 });
-      setBedsWards(WardsNames.map(w => ({ id: `ward-${w.cat}`, name: w.name, wardCategory: w.cat, color: w.color })));
+      setBedsData([]);
+      setBedsSummary({ total: 0, occupied: 0, available: 0, cleaning: 0, maintenance: 0 });
+      setBedsWards([]);
     } finally {
       setBedsLoading(false);
     }
@@ -2529,7 +2484,9 @@ const NursingDashboard = () => {
                           <Typography variant="caption" color="text.secondary">No vitals recorded</Typography>
                         )}
                       </TableCell>
-                      <TableCell>{visit.visitType ? `${visit.visitType} Consultation` : 'OPD Consultation'}</TableCell>
+                      <TableCell>
+                        {visit.consultationService?.name || (visit.visitType === 'OUTPATIENT' ? 'OPD Consultation' : visit.visitType ? `${visit.visitType} Consultation` : 'OPD Consultation')}
+                      </TableCell>
                       <TableCell>
                         <Stack direction="row" spacing={1}>
                           <IconButton size="small" color="primary" onClick={() => announcePatientCall(p, 'Triage Room 1')}>
@@ -3079,21 +3036,7 @@ const NursingDashboard = () => {
           if (st2) localExpectant.push(...JSON.parse(st2));
         } catch (e) {}
 
-        const gregoryChisomDefault = {
-          id: 'pat-gregory-chisom-surgical-transfer',
-          firstName: 'GREGORY',
-          lastName: 'CHISOM',
-          patientNumber: '0TZW9',
-          mrn: '0TZW9',
-          wardName: 'Surgical Ward',
-          bedNumber: '',
-          status: 'PENDING_BED_ASSIGNMENT',
-          visitType: 'INPATIENT',
-          depositCleared: true,
-          transferredFrom: 'Operating Theatre PACU'
-        };
-
-        const combinedPatients = [...allWardPatients, ...localExpectant, gregoryChisomDefault];
+        const combinedPatients = [...allWardPatients, ...localExpectant];
         const occupiedPatientIds = new Set(
           bedsData.filter((b: any) => b.status === 'OCCUPIED' && b.patient?.id).map((b: any) => b.patient.id)
         );
@@ -5112,8 +5055,16 @@ const NursingDashboard = () => {
                 onChange={e => setTriageForm(prev => ({ ...prev, patientId: e.target.value }))}
                 label="Select Patient"
               >
-                {patientsList.map(p => (
-                  <MenuItem key={p.id} value={p.id}>{`${p.firstName} ${p.lastName}`}</MenuItem>
+                {Array.from(
+                  new Map(
+                    [
+                      ...triageVisits.map((v: any) => v.patient).filter(Boolean),
+                      ...patientsList,
+                      ...allPatients,
+                    ].map((p: any) => [p.id, p])
+                  ).values()
+                ).map((p: any) => (
+                  <MenuItem key={p.id} value={p.id}>{`${p.firstName || ''} ${p.lastName || ''}`.trim()}{p.patientNumber ? ` (${p.patientNumber})` : ''}</MenuItem>
                 ))}
               </Select>
             </FormControl>

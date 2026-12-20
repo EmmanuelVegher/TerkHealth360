@@ -1274,6 +1274,12 @@ router.post('/employees', async (req: Request, res: Response) => {
         },
       });
 
+      if (req.body.phone) {
+        const cleanPhone = String(req.body.phone).trim();
+        await tx.$executeRawUnsafe(`UPDATE users SET phone = $1 WHERE id = $2`, cleanPhone, newUser.id).catch(() => {});
+        await tx.$executeRawUnsafe(`UPDATE staff SET phone = $1 WHERE "userId" = $2`, cleanPhone, newUser.id).catch(() => {});
+      }
+
       const roleObj = await tx.role.findFirst({
         where: { name: { equals: systemRole, mode: 'insensitive' } },
       });
@@ -1412,6 +1418,12 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
             licenseNumber: req.body.licenseNo || undefined,
           },
         });
+
+        if (req.body.phone) {
+          const cleanPhone = String(req.body.phone).trim();
+          await tx.$executeRawUnsafe(`UPDATE users SET phone = $1 WHERE id = $2`, cleanPhone, staffObj.userId).catch(() => {});
+          await tx.$executeRawUnsafe(`UPDATE staff SET phone = $1 WHERE id = $2`, cleanPhone, staffObj.id).catch(() => {});
+        }
       });
     } else if (index !== -1) {
       const emp = employees[index];

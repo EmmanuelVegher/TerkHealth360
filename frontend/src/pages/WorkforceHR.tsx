@@ -94,12 +94,25 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
 
   const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.roles?.includes('SUPER_ADMIN');
   const baseRoles = [
-    'Accountant', 'Admin', 'Auditor', 'Doctor', 'Insurance Officer',
-    'Lab Scientist', 'Lab Technician', 'Mortician', 'Nurse', 'Pathologist',
-    'Pharmacist', 'Pharmacy Technician', 'Physiotherapist', 'Radiologist',
-    'Record Officer', 'Secretary'
+    'Hospital Administrator',
+    'Doctor',
+    'Nurse',
+    'Pharmacist',
+    'Pharmacy Technician',
+    'Pathologist',
+    'Radiologist',
+    'Lab Scientist',
+    'Lab Technician',
+    'Physiotherapist',
+    'Accountant',
+    'Auditor',
+    'Cashier',
+    'Insurance Officer',
+    'Record Officer',
+    'Secretary',
+    'Mortician',
   ];
-  const availableRoles = isSuperAdmin ? [...baseRoles, 'Bishop'] : baseRoles;
+  const availableRoles = isSuperAdmin ? ['Bishop', ...baseRoles] : baseRoles;
   const [activeTab, setActiveTab] = useState(defaultTab);
   const [loading, setLoading] = useState(false);
 
@@ -611,8 +624,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     'Record Officer': 'EMR/Records',
     'Mortician': 'Mortuary & Funeral',
     'Physiotherapist': 'Physiotherapy',
+    'Hospital Administrator': 'Administration',
     'Admin': 'Administration',
     'Accountant': 'Administration',
+    'Cashier': 'Administration',
     'Auditor': 'Administration',
     'Insurance Officer': 'Administration',
     'Secretary': 'Administration',
@@ -2891,7 +2906,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
         return employees.find(e => e.role === 'Doctor') || employees[0];
       }
       if (user.username.toLowerCase() === 'admin') {
-        return employees.find(e => e.role === 'Admin') || employees[0];
+        return employees.find(e => e.role === 'Hospital Administrator' || e.role === 'Admin') || employees[0];
       }
       return employees[0];
     };
@@ -3547,6 +3562,11 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                   onChange={e => {
                     const r = e.target.value;
                     setOnboardRole(r);
+                    if (PORTFOLIO_MAP[r] && PORTFOLIO_MAP[r].length > 0) {
+                      setOnboardDesignation(PORTFOLIO_MAP[r][0]);
+                    } else {
+                      setOnboardDesignation('');
+                    }
                     if (roleToDeptMap[r]) setOnboardDept(roleToDeptMap[r]);
                   }}
                 >

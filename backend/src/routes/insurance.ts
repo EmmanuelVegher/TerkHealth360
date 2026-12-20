@@ -211,87 +211,8 @@ async function ensureDatabaseSeeded() {
       }
     }
 
-    // 2. Link registered hospital patients into PatientInsurancePolicy if count is low
-    const policyCount = await prisma.patientInsurancePolicy.count();
-    if (policyCount < 20) {
-      const hospitalPatients = await prisma.patient.findMany({
-        take: 30,
-        orderBy: { createdAt: 'desc' },
-      });
-
-      const providers = await prisma.insuranceProvider.findMany({
-        include: { plans: true }
-      });
-
-      if (providers.length > 0 && hospitalPatients.length > 0) {
-        for (let i = 0; i < hospitalPatients.length; i++) {
-          const patient = hospitalPatients[i];
-          const provider = providers[i % providers.length];
-          const plan = provider.plans[0] || provider.plans[i % provider.plans.length];
-
-          if (!plan) continue;
-
-          const membershipNumber = `${provider.code}/POL/${patient.patientNumber || String(10000 + i)}`;
-          const existing = await prisma.patientInsurancePolicy.findFirst({
-            where: { patientId: patient.id }
-          });
-
-          if (!existing) {
-            await prisma.patientInsurancePolicy.create({
-              data: {
-                patientId: patient.id,
-                providerId: provider.id,
-                planId: plan.id,
-                membershipNumber,
-                enrolleeNumber: `EN-${provider.code}-${String(1000 + i)}`,
-                effectiveDate: new Date(2026, 0, 1),
-                expiryDate: new Date(2027, 11, 31),
-                isActive: true,
-                isPrimary: true,
-              }
-            }).catch(() => {});
-          }
-        }
-      }
-    }
-    // 3. Link real claims into PostgreSQL claims table if count is low
-    const claimCount = await prisma.claim.count();
-    if (claimCount < 10) {
-      const dbPolicies = await prisma.patientInsurancePolicy.findMany({
-        include: { provider: true, plan: true, patient: true },
-        take: 30,
-      });
-
-      const sampleServices = [
-        { amount: 175000, approved: 157500, status: 'APPROVED' },
-        { amount: 125000, approved: 112500, status: 'PAID' },
-        { amount: 220000, approved: 0, status: 'SUBMITTED' },
-        { amount: 48000, approved: 43200, status: 'APPROVED' },
-        { amount: 85000, approved: 76500, status: 'APPROVED' },
-        { amount: 195000, approved: 0, status: 'IN_PROGRESS' },
-        { amount: 32000, approved: 28800, status: 'APPROVED' },
-        { amount: 110000, approved: 0, status: 'SUBMITTED' },
-        { amount: 42000, approved: 37800, status: 'APPROVED' },
-        { amount: 65000, approved: 58500, status: 'PAID' },
-        { amount: 140000, approved: 0, status: 'PENDING' },
-        { amount: 55000, approved: 0, status: 'REJECTED' },
-      ];
-
-      for (let i = 0; i < dbPolicies.length; i++) {
-        const pol = dbPolicies[i];
-        const s = sampleServices[i % sampleServices.length];
-        await prisma.claim.create({
-          data: {
-            patientId: pol.patientId,
-            policyId: pol.id,
-            status: s.status,
-            totalAmount: s.amount,
-            approvedAmount: s.approved,
-            createdAt: new Date(Date.now() - (i * 24 * 60 * 60 * 1000 * 1.5)),
-          }
-        }).catch(() => {});
-      }
-    }
+    // Note: Do NOT auto-enroll real patients into fake PatientInsurancePolicy or Claim records.
+    // Patients remain Self-Pay / Private until explicitly enrolled by staff.
 
     hasSeededInitially = true;
   } catch (err) {

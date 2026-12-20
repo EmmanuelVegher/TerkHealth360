@@ -80,6 +80,23 @@ router.post('/save', authMiddleware, async (req: any, res, next) => {
       consciousnessAlert: consciousnessLevel === 'ALERT'
     });
 
+    // Enforce Active Patient Flow Billing Gate: block triage if patient's active non-emergency visit is still AWAITING_PAYMENT
+    const blockedVisit = await prisma.visit.findFirst({
+      where: {
+        patientId,
+        status: 'AWAITING_PAYMENT',
+        visitType: { not: 'EMERGENCY' },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (blockedVisit) {
+      return res.status(402).json({
+        error: `Payment required before triage: Visit ${blockedVisit.visitNumber} is currently Awaiting Payment. Please direct the patient to the Cashier/Billing desk first.`,
+        visitNumber: blockedVisit.visitNumber,
+        status: blockedVisit.status,
+      });
+    }
+
     // Check for idempotent duplicate triage submission within 30 seconds
     const thirtySecondsAgo = new Date(Date.now() - 30 * 1000);
     const recentDuplicate = await prisma.triageRecord.findFirst({

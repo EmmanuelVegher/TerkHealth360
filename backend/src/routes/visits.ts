@@ -125,8 +125,15 @@ router.get('/', authMiddleware, async (req, res, next) => {
         where,
         include: {
           patient: {
-            include: { telecoms: true },
+            include: {
+              telecoms: true,
+              triageRecords: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+              },
+            },
           },
+          consultationService: true,
           encounters: {
             include: { staff: true },
           },
@@ -138,20 +145,30 @@ router.get('/', authMiddleware, async (req, res, next) => {
       prisma.visit.count({ where }),
     ]);
 
-    // Auto-heal visits stuck in AWAITING_PAYMENT when no unpaid invoices exist for the patient
+    // Auto-heal visits stuck in AWAITING_PAYMENT ONLY when a PAID invoice exists and no unpaid invoices remain
     const awaitingVisits = visits.filter(v => v.status === 'AWAITING_PAYMENT');
     if (awaitingVisits.length > 0) {
       for (const v of awaitingVisits) {
-        const unpaidCount = await prisma.invoice.count({
-          where: {
-            patientId: v.patientId,
-            status: { in: ['ISSUED', 'UNPAID', 'PARTIAL'] }
-          }
-        });
-        if (unpaidCount === 0) {
-          console.log(`[Visits] Auto-advancing visit ${v.id} from AWAITING_PAYMENT to WAITING_CONSULTATION`);
-          v.status = 'WAITING_CONSULTATION';
-          await autoAdvanceVisitToStatus(v.id, 'WAITING_CONSULTATION', 'System (Auto-Heal)').catch(() => {});
+        const [unpaidCount, paidCount] = await Promise.all([
+          prisma.invoice.count({
+            where: {
+              patientId: v.patientId,
+              status: { in: ['ISSUED', 'UNPAID', 'PARTIAL'] }
+            }
+          }),
+          prisma.invoice.count({
+            where: {
+              patientId: v.patientId,
+              status: 'PAID',
+              createdAt: { gte: new Date(new Date(v.createdAt).getTime() - 5 * 60 * 1000) }
+            }
+          })
+        ]);
+        if (unpaidCount === 0 && paidCount > 0) {
+          console.log(`[Visits] Auto-advancing visit ${v.id} from AWAITING_PAYMENT via PAYMENT_CONFIRMED (follows active workflow)`);
+          await autoAdvanceVisitToStatus(v.id, 'PAYMENT_CONFIRMED', 'System (Auto-Heal)').catch(() => {});
+          const refreshed = await prisma.visit.findUnique({ where: { id: v.id }, select: { status: true } });
+          if (refreshed) v.status = refreshed.status;
         }
       }
     }
@@ -184,27 +201,8 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
     const count = await prisma.visit.count();
     const visitNum = `VIS-${new Date().getFullYear()}-${(count + 1).toString().padStart(6, '0')}`;
 
-    let finalVisitType = visitType;
-    let isResidentDoctor = false;
-
-    if (consultationServiceId) {
-      const svc = await prisma.consultationService.findUnique({ where: { id: consultationServiceId } });
-      if (svc && svc.code === 'OPD-RESIDENT') {
-        isResidentDoctor = true;
-      }
-    }
-
-    if (isResidentDoctor) {
-      const localTime = new Date();
-      const hour = localTime.getHours();
-      const day = localTime.getDay(); // 0 = Sunday, 6 = Saturday
-      const isWeekend = day === 0 || day === 6;
-      const isNightTime = hour >= 18 || hour < 8;
-
-      if (isWeekend || isNightTime) {
-        finalVisitType = 'EMERGENCY';
-      }
-    }
+    // Respect the visitType selected at check-in (do not silently flip OPD visits to EMERGENCY on weekends/after-hours)
+    const finalVisitType = visitType;
 
     const visit = await prisma.visit.create({
       data: {

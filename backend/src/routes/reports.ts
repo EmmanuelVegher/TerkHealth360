@@ -1098,8 +1098,7 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
         }),
       ]);
 
-      const realRev = Number(invAgg._sum.amountPaid || invAgg._sum.total || 0);
-      const rev = realRev > 0 ? realRev : (encCount * 250 + admCount * 1200);
+      const rev = Number(invAgg._sum.amountPaid || 0);
       const mName = monthNames[d.getMonth()];
       
       barData.push({
@@ -1230,8 +1229,8 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
           totalPatients,
           patientsYTD,
           opdVisitsMonth,
-          grossRevenueMonth: Number(revenueMonthAgg._sum?.amountPaid || revenueMonthAgg._sum?.total || 0),
-          grossRevenueYTD: Number(revenueYTDAgg._sum?.amountPaid || revenueYTDAgg._sum?.total || 0),
+          grossRevenueMonth: Number(revenueMonthAgg._sum?.amountPaid || 0),
+          grossRevenueYTD: Number(revenueYTDAgg._sum?.amountPaid || 0),
           activeAdmissions,
           totalBeds: totalBedsCount,
           bedOccupancyRate,

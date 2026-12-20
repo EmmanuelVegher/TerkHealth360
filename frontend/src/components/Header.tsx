@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import {
   AppBar, Toolbar, Typography, IconButton, Avatar, Box,
-  Badge, Menu, MenuItem, Divider, InputBase, Tooltip, Chip,
+  Badge, Menu, MenuItem, Divider, InputBase, Tooltip, Chip, Button,
 } from '@mui/material';
 import {
   Notifications, Search, Logout, Person, Settings,
@@ -286,6 +286,38 @@ const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: 
               {initials}
             </Avatar>
           </IconButton>
+        </Tooltip>
+        {/* Always-Visible Sign Out Button */}
+        <Tooltip title="Sign Out">
+          <Button
+            variant="outlined"
+            color="error"
+            size="small"
+            onClick={() => logout()}
+            startIcon={<Logout sx={{ fontSize: 16 }} />}
+            sx={{
+              ml: 0.75,
+              borderRadius: '10px',
+              textTransform: 'none',
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              px: { xs: 1, sm: 1.4 },
+              py: 0.45,
+              minWidth: 'auto',
+              borderColor: alpha('#dc2626', 0.35),
+              backgroundColor: alpha('#dc2626', 0.05),
+              color: '#dc2626',
+              '& .MuiButton-startIcon': { mr: { xs: 0, sm: 0.6 } },
+              '&:hover': {
+                borderColor: '#dc2626',
+                backgroundColor: alpha('#dc2626', 0.12),
+              },
+            }}
+          >
+            <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
+              Sign Out
+            </Box>
+          </Button>
         </Tooltip>
         {/* User Menu */}
         <Menu

@@ -6,25 +6,25 @@ import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
 
 const AVAILABLE_BLOCKS = [
-  { id: 'opd', label: 'OPD Consultation', statusCode: 'WAITING_CONSULTATION', assignedRole: 'DOCTOR', module: 'opd', moduleRoute: '/opd', configKey: 'OPD' },
-  { id: 'ipd', label: 'IPD/Ward Admission', statusCode: 'ADMITTED', assignedRole: 'NURSE', module: 'ipd', moduleRoute: '/ipd', configKey: 'IPD' },
-  { id: 'pathology', label: 'Pathology & Laboratory', statusCode: 'AWAITING_INVESTIGATION', assignedRole: 'LAB_TECHNICIAN', module: 'lims', moduleRoute: '/lims', configKey: 'PATHOLOGY' },
-  { id: 'radiology', label: 'Radiology & Imaging', statusCode: 'WAITING_IMAGING', assignedRole: 'RADIOLOGIST', module: 'radiology', moduleRoute: '/radiology', configKey: 'RADIOLOGY' },
-  { id: 'blood_bank', label: 'Blood Bank', statusCode: 'WAITING_BLOOD', assignedRole: 'PHARMACIST', module: 'bloodbank', moduleRoute: '/blood-bank', configKey: 'BLOOD_BANK' },
-  { id: 'operating_theatre', label: 'Operating Theatre', statusCode: 'IN_SURGERY', assignedRole: 'SURGEON', module: 'theatre', moduleRoute: '/theatre', configKey: 'OPERATING_THEATRE' },
-  { id: 'icu', label: 'Intensive Care (ICU)', statusCode: 'IN_ICU', assignedRole: 'DOCTOR', module: 'icu', moduleRoute: '/icu', configKey: 'ICU' },
-  { id: 'emergency', label: 'Accident & Emergency', statusCode: 'IN_EMERGENCY', assignedRole: 'DOCTOR', module: 'emergency', moduleRoute: '/emergency', configKey: 'EMERGENCY' },
-  { id: 'maternity', label: 'Maternity Ward', statusCode: 'IN_MATERNITY', assignedRole: 'MIDWIFE', module: 'maternity', moduleRoute: '/maternity', configKey: 'MATERNITY' },
-  { id: 'labour_delivery', label: 'Labour & Delivery Ward', statusCode: 'IN_LABOUR', assignedRole: 'MIDWIFE', module: 'maternity', moduleRoute: '/labour-ward', configKey: 'MATERNITY' },
-  { id: 'labour_delivered', label: 'Delivered (Birth Record)', statusCode: 'DELIVERED', assignedRole: 'MIDWIFE', module: 'maternity', moduleRoute: '/labour-ward', configKey: 'MATERNITY' },
-  { id: 'labour_recovery', label: 'Post-Delivery Recovery', statusCode: 'RECOVERY', assignedRole: 'NURSE', module: 'maternity', moduleRoute: '/labour-ward', configKey: 'MATERNITY' },
-  { id: 'physio', label: 'Physiotherapy SOAP Assessment', statusCode: 'IN_TRIAGE', assignedRole: 'PHYSIOTHERAPIST', module: 'rehabilitation', moduleRoute: '/rehabilitation', configKey: 'PHYSIO' },
-  { id: 'physio_mirror', label: 'Kinematic Biofeedback Mirror & Therapy', statusCode: 'IN_CONSULTATION', assignedRole: 'PHYSIOTHERAPIST', module: 'rehabilitation', moduleRoute: '/rehabilitation/mirror', configKey: 'PHYSIO' },
-  { id: 'physio_hep', label: 'Discharge / Home Exercise Program (HEP)', statusCode: 'DISCHARGED', assignedRole: 'PHYSIOTHERAPIST', module: 'rehabilitation', moduleRoute: '/rehabilitation', configKey: 'PHYSIO' },
-  { id: 'mortuary', label: 'Mortuary & Funeral', statusCode: 'IN_MORTUARY', assignedRole: 'MORTICIAN', module: 'mortician', moduleRoute: '/mortuary', configKey: 'MORTUARY' },
-  { id: 'pharmacy', label: 'Pharmacy', statusCode: 'WAITING_PHARMACY', assignedRole: 'PHARMACIST', module: 'pharmacy', moduleRoute: '/pharmacy', configKey: 'PHARMACY' },
-  { id: 'triage', label: 'Nursing Triage', statusCode: 'WAITING_TRIAGE', assignedRole: 'NURSE', module: 'nursing', moduleRoute: '/nursing', configKey: 'OPD' },
-  { id: 'billing', label: 'Billing / Cashier', statusCode: 'AWAITING_PAYMENT', assignedRole: 'RECEPTIONIST', module: 'billing', moduleRoute: '/billing', isBillingGate: true, configKey: 'OPD' },
+  { id: 'opd', label: 'OPD Consultation', statusCode: 'WAITING_CONSULTATION', assignedRole: 'DOCTOR', module: 'opd', moduleRoute: '/opd', configKey: 'OPD', templateVisitType: 'OUTPATIENT' },
+  { id: 'ipd', label: 'IPD/Ward Admission', statusCode: 'ADMITTED', assignedRole: 'NURSE', module: 'ipd', moduleRoute: '/ipd', configKey: 'IPD', templateVisitType: 'INPATIENT' },
+  { id: 'pathology', label: 'Pathology & Laboratory', statusCode: 'AWAITING_INVESTIGATION', assignedRole: 'LAB_TECHNICIAN', module: 'lims', moduleRoute: '/lims', configKey: 'PATHOLOGY', templateVisitType: 'LAB_ONLY' },
+  { id: 'radiology', label: 'Radiology & Imaging', statusCode: 'WAITING_IMAGING', assignedRole: 'RADIOLOGIST', module: 'radiology', moduleRoute: '/radiology', configKey: 'RADIOLOGY', templateVisitType: 'RADIOLOGY_ONLY' },
+  { id: 'blood_bank', label: 'Blood Bank', statusCode: 'WAITING_BLOOD', assignedRole: 'PHARMACIST', module: 'bloodbank', moduleRoute: '/blood-bank', configKey: 'BLOOD_BANK', templateVisitType: 'LAB_ONLY' },
+  { id: 'operating_theatre', label: 'Operating Theatre', statusCode: 'IN_SURGERY', assignedRole: 'SURGEON', module: 'theatre', moduleRoute: '/theatre', configKey: 'OPERATING_THEATRE', templateVisitType: 'SURGERY_SCHEDULED' },
+  { id: 'icu', label: 'Intensive Care (ICU)', statusCode: 'IN_ICU', assignedRole: 'DOCTOR', module: 'icu', moduleRoute: '/icu', configKey: 'ICU', templateVisitType: 'INPATIENT' },
+  { id: 'emergency', label: 'Accident & Emergency', statusCode: 'IN_EMERGENCY', assignedRole: 'DOCTOR', module: 'emergency', moduleRoute: '/emergency', configKey: 'EMERGENCY', templateVisitType: 'EMERGENCY' },
+  { id: 'maternity', label: 'Maternity Ward', statusCode: 'IN_MATERNITY', assignedRole: 'MIDWIFE', module: 'maternity', moduleRoute: '/maternity', configKey: 'MATERNITY', templateVisitType: 'MATERNITY' },
+  { id: 'labour_delivery', label: 'Labour & Delivery Ward', statusCode: 'IN_LABOUR', assignedRole: 'MIDWIFE', module: 'maternity', moduleRoute: '/labour-ward', configKey: 'MATERNITY', templateVisitType: 'LABOUR_DELIVERY' },
+  { id: 'labour_delivered', label: 'Delivered (Birth Record)', statusCode: 'DELIVERED', assignedRole: 'MIDWIFE', module: 'maternity', moduleRoute: '/labour-ward', configKey: 'MATERNITY', templateVisitType: 'LABOUR_DELIVERY' },
+  { id: 'labour_recovery', label: 'Post-Delivery Recovery', statusCode: 'RECOVERY', assignedRole: 'NURSE', module: 'maternity', moduleRoute: '/labour-ward', configKey: 'MATERNITY', templateVisitType: 'LABOUR_DELIVERY' },
+  { id: 'physio', label: 'Physiotherapy SOAP Assessment', statusCode: 'IN_TRIAGE', assignedRole: 'PHYSIOTHERAPIST', module: 'rehabilitation', moduleRoute: '/rehabilitation', configKey: 'PHYSIO', templateVisitType: 'PHYSIO' },
+  { id: 'physio_mirror', label: 'Kinematic Biofeedback Mirror & Therapy', statusCode: 'IN_CONSULTATION', assignedRole: 'PHYSIOTHERAPIST', module: 'rehabilitation', moduleRoute: '/rehabilitation/mirror', configKey: 'PHYSIO', templateVisitType: 'PHYSIO' },
+  { id: 'physio_hep', label: 'Discharge / Home Exercise Program (HEP)', statusCode: 'DISCHARGED', assignedRole: 'PHYSIOTHERAPIST', module: 'rehabilitation', moduleRoute: '/rehabilitation', configKey: 'PHYSIO', templateVisitType: 'PHYSIO' },
+  { id: 'mortuary', label: 'Mortuary & Funeral', statusCode: 'IN_MORTUARY', assignedRole: 'MORTICIAN', module: 'mortician', moduleRoute: '/mortuary', configKey: 'MORTUARY', templateVisitType: 'MORTUARY_ONLY' },
+  { id: 'pharmacy', label: 'Pharmacy', statusCode: 'WAITING_PHARMACY', assignedRole: 'PHARMACIST', module: 'pharmacy', moduleRoute: '/pharmacy', configKey: 'PHARMACY', templateVisitType: 'PHARMACY_ONLY' },
+  { id: 'triage', label: 'Nursing Triage', statusCode: 'WAITING_TRIAGE', assignedRole: 'NURSE', module: 'nursing', moduleRoute: '/nursing', configKey: 'OPD', templateVisitType: 'OUTPATIENT' },
+  { id: 'billing', label: 'Billing / Cashier', statusCode: 'AWAITING_PAYMENT', assignedRole: 'RECEPTIONIST', module: 'billing', moduleRoute: '/billing', isBillingGate: true, configKey: 'OPD', templateVisitType: 'OUTPATIENT' },
 ];
 
 export const WorkflowBuilder = () => {
@@ -74,7 +74,8 @@ export const WorkflowBuilder = () => {
 
     if (source.droppableId === 'palette' && destination.droppableId === 'activeFlow') {
       // Adding a new block to the flow
-      const block = AVAILABLE_BLOCKS[source.index];
+      const block = availableBlocksFiltered[source.index];
+      if (!block) return;
       const newStep = {
         id: `temp-${Date.now()}`,
         templateId: selectedTemplateId,
@@ -147,6 +148,26 @@ export const WorkflowBuilder = () => {
   // Filter out blocks that belong to deactivated modules
   const availableBlocksFiltered = AVAILABLE_BLOCKS.filter(b => configs[b.configKey] !== false);
 
+  const selectedTemplate = templates.find(t => t.id === selectedTemplateId);
+
+  const handleClickDepartment = (block: typeof AVAILABLE_BLOCKS[number]) => {
+    if (!templates.length) return;
+    const match =
+      templates.find(t => t.visitType === block.templateVisitType) ||
+      templates.find(t =>
+        (t.name || '').toLowerCase().includes(block.module.toLowerCase()) ||
+        (t.name || '').toLowerCase().includes(block.label.split(' ')[0].toLowerCase())
+      ) ||
+      templates.find(t => t.visitType === 'OUTPATIENT');
+
+    if (match) {
+      if (match.id !== selectedTemplateId) {
+        handleSelectTemplate(match.id);
+      }
+      enqueueSnackbar(`Switched Active Patient Flow to: ${match.name}`, { variant: 'info' });
+    }
+  };
+
   return (
     <Card elevation={0} sx={{ border: '1px solid rgba(0,0,0,0.08)', borderRadius: 3, mb: 3 }}>
       <CardContent sx={{ p: 3 }}>
@@ -172,29 +193,46 @@ export const WorkflowBuilder = () => {
         <DragDropContext onDragEnd={onDragEnd}>
           <Grid container spacing={3}>
             <Grid item xs={12} md={4}>
-              <Typography variant="subtitle2" fontWeight={700} mb={2}>Available Departments (Drag)</Typography>
+              <Typography variant="subtitle2" fontWeight={700} mb={2}>Available Departments (Click to Switch Flow · Drag to Add)</Typography>
               <Droppable droppableId="palette" isDropDisabled={true}>
                 {(provided) => (
                   <Box {...provided.droppableProps} ref={provided.innerRef} sx={{ bgcolor: 'rgba(0,0,0,0.02)', p: 2, borderRadius: 2, minHeight: 400 }}>
-                    {availableBlocksFiltered.map((block, index) => (
-                      <Draggable key={block.id} draggableId={block.id} index={index}>
-                        {(provided, snapshot) => (
-                          <Box
-                            ref={provided.innerRef}
-                            {...provided.draggableProps}
-                            {...provided.dragHandleProps}
-                            sx={{
-                              p: 1.5, mb: 1.5, bgcolor: '#fff', border: '1px solid #ddd', borderRadius: 2,
-                              display: 'flex', alignItems: 'center', gap: 1,
-                              boxShadow: snapshot.isDragging ? 3 : 1
-                            }}
-                          >
-                            <DragIndicator sx={{ color: 'text.secondary' }} />
-                            <Typography variant="body2" fontWeight={600}>{block.label}</Typography>
-                          </Box>
-                        )}
-                      </Draggable>
-                    ))}
+                    {availableBlocksFiltered.map((block, index) => {
+                      const isActiveDept = selectedTemplate?.visitType === block.templateVisitType;
+                      return (
+                        <Draggable key={block.id} draggableId={block.id} index={index}>
+                          {(provided, snapshot) => (
+                            <Box
+                              ref={provided.innerRef}
+                              {...provided.draggableProps}
+                              {...provided.dragHandleProps}
+                              onClick={() => handleClickDepartment(block)}
+                              sx={{
+                                p: 1.5, mb: 1.5,
+                                bgcolor: isActiveDept ? 'rgba(59, 91, 219, 0.08)' : '#fff',
+                                border: isActiveDept ? '1.5px solid #3b5bdb' : '1px solid #ddd',
+                                borderRadius: 2,
+                                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1,
+                                cursor: 'pointer',
+                                transition: 'all 0.15s ease',
+                                '&:hover': { borderColor: '#3b5bdb', bgcolor: 'rgba(59, 91, 219, 0.04)' },
+                                boxShadow: snapshot.isDragging ? 3 : 1
+                              }}
+                            >
+                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                <DragIndicator sx={{ color: isActiveDept ? 'primary.main' : 'text.secondary' }} />
+                                <Typography variant="body2" fontWeight={isActiveDept ? 700 : 600} color={isActiveDept ? 'primary.main' : 'text.primary'}>
+                                  {block.label}
+                                </Typography>
+                              </Box>
+                              {isActiveDept && (
+                                <Chip label="Active" size="small" color="primary" sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }} />
+                              )}
+                            </Box>
+                          )}
+                        </Draggable>
+                      );
+                    })}
                     {provided.placeholder}
                   </Box>
                 )}

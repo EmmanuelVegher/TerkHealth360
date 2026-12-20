@@ -11,6 +11,7 @@ import { logAudit } from '../utils/auditHelper.js';
 import crypto from 'crypto';
 
 import { zeroTrustDevices, parseUserAgentDetails } from './security.js';
+import { loadEmployeeMetadata } from '../utils/metadataHelper.js';
 
 const router = Router();
 import { prisma } from '../prisma.js';
@@ -68,6 +69,29 @@ async function findUserByPhone(rawIdentifier: string) {
     }
   } catch (err) {
     console.warn('[Auth] Phone lookup fallback notice:', (err as any)?.message || err);
+  }
+
+  // Fallback: match against HR employees_metadata.json (for staff created/edited via Staff Directory)
+  try {
+    const metadata = loadEmployeeMetadata();
+    const digitsSet = new Set(digitsList);
+    for (const [empId, meta] of Object.entries(metadata)) {
+      const metaDigits = String(meta?.phone || '').replace(/\D/g, '');
+      if (metaDigits && digitsSet.has(metaDigits)) {
+        const matched = await prisma.user.findFirst({
+          where: {
+            OR: [
+              { username: { equals: empId, mode: 'insensitive' } },
+              { staff: { employeeId: { equals: empId, mode: 'insensitive' } } },
+            ],
+          },
+          include: { patient: true, staff: true },
+        });
+        if (matched) return matched;
+      }
+    }
+  } catch (err) {
+    console.warn('[Auth] Metadata phone lookup notice:', (err as any)?.message || err);
   }
   return null;
 }

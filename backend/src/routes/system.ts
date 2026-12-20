@@ -541,6 +541,11 @@ router.post('/truncate-database', async (req: Request, res: Response) => {
         await tx.$executeRawUnsafe(`DELETE FROM "staff" WHERE "userId" IS NOT NULL AND "userId" NOT IN (SELECT "id" FROM "users");`);
       }
 
+      // Reset all preserved beds back to AVAILABLE so BOR returns to 0%
+      await tx.$executeRawUnsafe(`UPDATE "beds" SET "status" = 'AVAILABLE';`).catch(() => {});
+      await tx.$executeRawUnsafe(`UPDATE "icu_beds" SET "status" = 'AVAILABLE';`).catch(() => {});
+      await tx.$executeRawUnsafe(`UPDATE "emergency_beds" SET "status" = 'AVAILABLE';`).catch(() => {});
+
       // Ensure sync_queue is completely empty after cleanup
       await tx.$executeRawUnsafe(`TRUNCATE TABLE "sync_queue" RESTART IDENTITY CASCADE;`).catch(() => {});
     }, {
@@ -760,6 +765,11 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
         }).catch(() => {});
       }
 
+      // Reset all preserved beds back to AVAILABLE so BOR returns to 0%
+      await tx.$executeRawUnsafe(`UPDATE "beds" SET "status" = 'AVAILABLE';`).catch(() => {});
+      await tx.$executeRawUnsafe(`UPDATE "icu_beds" SET "status" = 'AVAILABLE';`).catch(() => {});
+      await tx.$executeRawUnsafe(`UPDATE "emergency_beds" SET "status" = 'AVAILABLE';`).catch(() => {});
+
       // Ensure sync_queue is completely empty after cleanup
       await tx.$executeRawUnsafe(`TRUNCATE TABLE "sync_queue" RESTART IDENTITY CASCADE;`).catch(() => {});
     }, {
@@ -817,6 +827,281 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('Error during hard reset:', err);
     res.status(500).json({ ok: false, message: 'Failed to execute hard reset', error: err.message });
+  }
+});
+
+// ─── NHMIS Form 001 & Hospital Quality Scorecard (PostgreSQL-backed) ─────────
+
+export interface ScorecardIndicatorConfig {
+  id: string;
+  code: string;
+  indicator: string;
+  target: number;
+  unit: string; // e.g. '', '%', 'Deaths', 'Visits', 'Cases'
+  metricKey:
+    | 'opd_visits'
+    | 'anc_visits'
+    | 'deliveries'
+    | 'malaria_cases'
+    | 'immunizations'
+    | 'hypertension_screenings'
+    | 'bed_occupancy_rate'
+    | 'maternal_mortality'
+    | 'total_patients'
+    | 'active_admissions'
+    | 'lab_orders'
+    | 'radiology_orders'
+    | 'prescriptions'
+    | 'emergency_visits'
+    | 'manual';
+  direction: 'higher_is_better' | 'lower_is_better';
+  manualActual?: number;
+  category?: string;
+  isActive?: boolean;
+}
+
+const DEFAULT_NHMIS_INDICATORS: ScorecardIndicatorConfig[] = [
+  { id: 'nhmis-001', code: 'NHMIS-001', indicator: 'Total Outpatient Attendance (OPD)', target: 1500, unit: '', metricKey: 'opd_visits', direction: 'higher_is_better', category: 'Outpatient', isActive: true },
+  { id: 'nhmis-002', code: 'NHMIS-002', indicator: 'Ante-Natal Care (ANC) 1st Visits <20 Wks', target: 90, unit: '', metricKey: 'anc_visits', direction: 'higher_is_better', category: 'Maternal Health', isActive: true },
+  { id: 'nhmis-003', code: 'NHMIS-003', indicator: 'Deliveries by Skilled Health Personnel', target: 40, unit: '', metricKey: 'deliveries', direction: 'higher_is_better', category: 'Maternal Health', isActive: true },
+  { id: 'nhmis-004', code: 'NHMIS-004', indicator: 'Confirmed Malaria Treated with ACT', target: 350, unit: '', metricKey: 'malaria_cases', direction: 'higher_is_better', category: 'Disease Surveillance', isActive: true },
+  { id: 'nhmis-005', code: 'NHMIS-005', indicator: 'Infants Immunized with Penta-3', target: 110, unit: '', metricKey: 'immunizations', direction: 'higher_is_better', category: 'Immunization', isActive: true },
+  { id: 'nhmis-006', code: 'NHMIS-006', indicator: 'Hypertension & NCD Screenings', target: 300, unit: '', metricKey: 'hypertension_screenings', direction: 'higher_is_better', category: 'NCD Surveillance', isActive: true },
+  { id: 'nhmis-007', code: 'NHMIS-007', indicator: 'Ward Bed Occupancy Rate (BOR)', target: 80, unit: '%', metricKey: 'bed_occupancy_rate', direction: 'higher_is_better', category: 'Inpatient Utilization', isActive: true },
+  { id: 'nhmis-008', code: 'NHMIS-008', indicator: 'Institutional Maternal Mortality', target: 0, unit: 'Deaths', metricKey: 'maternal_mortality', direction: 'lower_is_better', category: 'Patient Safety', isActive: true },
+];
+
+async function computeLiveScorecardMetrics() {
+  const safe = async (fn: () => Promise<number>) => {
+    try { return await fn(); } catch { return 0; }
+  };
+
+  const [
+    opdVisits,
+    ancVisits,
+    deliveries,
+    malariaCases,
+    immunizations,
+    hypertensionScreenings,
+    totalBeds,
+    activeAdmissions,
+    totalPatients,
+    labOrders,
+    radiologyOrders,
+    prescriptions,
+    emergencyVisits,
+  ] = await Promise.all([
+    safe(() => prisma.visit.count({ where: { visitType: 'OUTPATIENT' } })),
+    safe(() => prisma.visit.count({ where: { visitType: 'ANC' } })),
+    safe(() => prisma.visit.count({ where: { visitType: { in: ['LABOUR_DELIVERY', 'MATERNITY'] } } })),
+    safe(() => prisma.condition.count({
+      where: {
+        OR: [
+          { code: { startsWith: 'B50', mode: 'insensitive' } },
+          { display: { contains: 'malaria', mode: 'insensitive' } },
+        ],
+      },
+    })),
+    safe(() => prisma.observation.count({
+      where: {
+        OR: [
+          { code: { contains: 'IMMUN', mode: 'insensitive' } },
+          { display: { contains: 'penta', mode: 'insensitive' } },
+          { display: { contains: 'immuniz', mode: 'insensitive' } },
+        ],
+      },
+    })),
+    safe(() => prisma.condition.count({
+      where: {
+        OR: [
+          { code: { startsWith: 'I10', mode: 'insensitive' } },
+          { display: { contains: 'hypertension', mode: 'insensitive' } },
+        ],
+      },
+    })),
+    safe(() => prisma.bed.count()),
+    safe(() => prisma.admission.count({ where: { status: 'ADMITTED' } })),
+    safe(() => prisma.patient.count()),
+    safe(() => prisma.labOrder.count()),
+    safe(() => prisma.radiologyOrder.count()),
+    safe(() => prisma.medicationRequest.count()),
+    safe(() => prisma.visit.count({ where: { visitType: 'EMERGENCY' } })),
+  ]);
+
+  const bedOccupancyRate = totalBeds > 0 ? Math.round((activeAdmissions / totalBeds) * 100) : 0;
+
+  return {
+    opd_visits: opdVisits,
+    anc_visits: ancVisits,
+    deliveries,
+    malaria_cases: malariaCases,
+    immunizations,
+    hypertension_screenings: hypertensionScreenings,
+    bed_occupancy_rate: bedOccupancyRate,
+    maternal_mortality: 0,
+    total_patients: totalPatients,
+    active_admissions: activeAdmissions,
+    lab_orders: labOrders,
+    radiology_orders: radiologyOrders,
+    prescriptions,
+    emergency_visits: emergencyVisits,
+  };
+}
+
+function evaluateScorecardIndicators(
+  configs: ScorecardIndicatorConfig[],
+  liveMetrics: Record<string, number>
+) {
+  return configs.map((cfg) => {
+    const rawActual = cfg.metricKey === 'manual'
+      ? Number(cfg.manualActual || 0)
+      : Number(liveMetrics[cfg.metricKey] ?? 0);
+    const targetNum = Number(cfg.target || 0);
+    const unit = (cfg.unit || '').trim();
+
+    const formatVal = (val: number) => {
+      if (unit === '%') return `${val}%`;
+      if (unit) return `${val.toLocaleString()} ${unit}`;
+      return val.toLocaleString();
+    };
+
+    let compliancePct = 0;
+    let status = 'No Data Yet';
+
+    if (cfg.direction === 'lower_is_better') {
+      if (targetNum === 0) {
+        compliancePct = rawActual === 0 ? 100 : 0;
+        status = rawActual === 0 ? 'Zero Benchmark' : 'Alert';
+      } else {
+        compliancePct = rawActual <= targetNum ? 100 : Math.max(0, Math.round((targetNum / rawActual) * 100));
+        status = rawActual <= targetNum ? 'On Target' : 'Exceeds Threshold';
+      }
+    } else {
+      compliancePct = targetNum > 0 ? Math.min(100, Math.round((rawActual / targetNum) * 100)) : (rawActual > 0 ? 100 : 0);
+      if (rawActual > 0) {
+        status = compliancePct >= 100 ? 'Target Met' : 'Active';
+      } else {
+        status = 'No Data Yet';
+      }
+    }
+
+    return {
+      ...cfg,
+      actualValue: rawActual,
+      actualFormatted: formatVal(rawActual),
+      targetFormatted: unit === '%' ? `${targetNum}%` : targetNum.toLocaleString() + (unit && unit !== 'Deaths' ? ` ${unit}` : ''),
+      compliancePct,
+      complianceFormatted: `${compliancePct}%`,
+      status,
+    };
+  });
+}
+
+// GET /api/system/scorecard-indicators
+router.get('/scorecard-indicators', authMiddleware, async (_req: Request, res: Response) => {
+  try {
+    const saved = await prisma.hospitalConfig.findUnique({
+      where: { moduleKey: 'NHMIS_SCORECARD_INDICATORS' },
+    }).catch(() => null);
+
+    let configs: ScorecardIndicatorConfig[] = DEFAULT_NHMIS_INDICATORS;
+    if (saved?.description) {
+      try {
+        const parsed = JSON.parse(saved.description);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          configs = parsed;
+        }
+      } catch {
+        configs = DEFAULT_NHMIS_INDICATORS;
+      }
+    }
+
+    const liveMetrics = await computeLiveScorecardMetrics();
+    const indicators = evaluateScorecardIndicators(configs, liveMetrics);
+
+    res.json({
+      success: true,
+      indicators,
+      liveMetrics,
+      isCustomized: Boolean(saved?.description),
+    });
+  } catch (err: any) {
+    console.error('Failed to load NHMIS scorecard indicators:', err);
+    res.status(500).json({ success: false, message: 'Failed to load scorecard indicators', error: err.message });
+  }
+});
+
+// PUT /api/system/scorecard-indicators
+router.put('/scorecard-indicators', authMiddleware, async (req: Request, res: Response) => {
+  try {
+    const userRole = String((req as any).user?.role || '').toUpperCase();
+    if (!['SUPER_ADMIN', 'ADMIN', 'MEDICAL_DIRECTOR'].includes(userRole)) {
+      return res.status(403).json({ success: false, message: 'Only Super Admin or Admin can update hospital scorecard indicators.' });
+    }
+
+    const incoming = req.body?.indicators;
+    if (!Array.isArray(incoming) || incoming.length === 0) {
+      return res.status(400).json({ success: false, message: 'At least one scorecard indicator is required.' });
+    }
+
+    const sanitized: ScorecardIndicatorConfig[] = incoming.map((item: any, idx: number) => ({
+      id: String(item.id || `ind-${Date.now()}-${idx}`),
+      code: String(item.code || `KPI-${String(idx + 1).padStart(3, '0')}`).trim().toUpperCase(),
+      indicator: String(item.indicator || 'Unnamed Indicator').trim(),
+      target: Number.isFinite(Number(item.target)) ? Number(item.target) : 0,
+      unit: String(item.unit || '').trim(),
+      metricKey: item.metricKey || 'manual',
+      direction: item.direction === 'lower_is_better' ? 'lower_is_better' : 'higher_is_better',
+      manualActual: item.manualActual !== undefined && item.manualActual !== '' ? Number(item.manualActual) : 0,
+      category: String(item.category || 'General').trim(),
+      isActive: item.isActive !== false,
+    }));
+
+    await prisma.hospitalConfig.upsert({
+      where: { moduleKey: 'NHMIS_SCORECARD_INDICATORS' },
+      update: { description: JSON.stringify(sanitized), isActive: true },
+      create: { moduleKey: 'NHMIS_SCORECARD_INDICATORS', description: JSON.stringify(sanitized), isActive: true },
+    });
+
+    const liveMetrics = await computeLiveScorecardMetrics();
+    const indicators = evaluateScorecardIndicators(sanitized, liveMetrics);
+
+    res.json({
+      success: true,
+      message: `Saved ${sanitized.length} scorecard indicators to PostgreSQL.`,
+      indicators,
+      liveMetrics,
+    });
+  } catch (err: any) {
+    console.error('Failed to save NHMIS scorecard indicators:', err);
+    res.status(500).json({ success: false, message: 'Failed to save scorecard indicators', error: err.message });
+  }
+});
+
+// POST /api/system/scorecard-indicators/reset
+router.post('/scorecard-indicators/reset', authMiddleware, async (req: Request, res: Response) => {
+  try {
+    const userRole = String((req as any).user?.role || '').toUpperCase();
+    if (!['SUPER_ADMIN', 'ADMIN', 'MEDICAL_DIRECTOR'].includes(userRole)) {
+      return res.status(403).json({ success: false, message: 'Only Super Admin or Admin can reset scorecard indicators.' });
+    }
+
+    await prisma.hospitalConfig.deleteMany({
+      where: { moduleKey: 'NHMIS_SCORECARD_INDICATORS' },
+    });
+
+    const liveMetrics = await computeLiveScorecardMetrics();
+    const indicators = evaluateScorecardIndicators(DEFAULT_NHMIS_INDICATORS, liveMetrics);
+
+    res.json({
+      success: true,
+      message: 'Restored default FMOH NHMIS Form 001 scorecard indicators.',
+      indicators,
+      liveMetrics,
+    });
+  } catch (err: any) {
+    console.error('Failed to reset NHMIS scorecard indicators:', err);
+    res.status(500).json({ success: false, message: 'Failed to reset scorecard indicators', error: err.message });
   }
 });
 

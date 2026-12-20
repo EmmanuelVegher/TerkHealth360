@@ -946,8 +946,16 @@ const Login = () => {
                     </Typography>
                     <TextField
                       value={usernameOrEmail}
-                      onChange={e => setUsernameOrEmail(e.target.value)}
-                      placeholder="Username, email, Staff ID, or phone number"
+                      onChange={e => {
+                        const val = e.target.value;
+                        // Cap numeric-only phone number input at 11 digits (e.g., 08031234567)
+                        if (/^\d+$/.test(val)) {
+                          setUsernameOrEmail(val.slice(0, 11));
+                        } else {
+                          setUsernameOrEmail(val);
+                        }
+                      }}
+                      placeholder="Username, email, Staff ID, or 11-digit phone"
                       fullWidth
                       required
                       autoFocus
