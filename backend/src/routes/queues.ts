@@ -292,7 +292,11 @@ router.get('/department/:dept', authMiddleware, async (req, res, next) => {
           debugLogs.push(`Filtering out ticket ${item.tokenNumber}: INPATIENT`);
           return false;
         }
-        if (vStatus === 'IN_CONSULTATION' || vStatus === 'CLOSED' || vStatus === 'DISCHARGED') {
+        if (vStatus === 'CLOSED' || vStatus === 'DISCHARGED') {
+          debugLogs.push(`Filtering out ticket ${item.tokenNumber}: status=${vStatus}`);
+          return false;
+        }
+        if (vStatus === 'IN_CONSULTATION' && item.status !== 'CALLED') {
           debugLogs.push(`Filtering out ticket ${item.tokenNumber}: status=${vStatus}`);
           return false;
         }
@@ -347,6 +351,8 @@ router.post('/action', authMiddleware, async (req: any, res, next) => {
 
     if (data.status === 'CALLED') {
       updateData.calledAt = new Date();
+      updateData.assignedDoctorId = doctorId;
+      updateData.assignedDoctorName = doctorName;
     } else if (data.status === 'IN_SERVICE') {
       updateData.serviceStartedAt = new Date();
       updateData.assignedDoctorId = doctorId;
@@ -371,7 +377,30 @@ router.post('/action', authMiddleware, async (req: any, res, next) => {
     }
 
     if (targetVisitId) {
-      if (data.status === 'CALLED' || data.status === 'IN_SERVICE') {
+      if (data.status === 'CALLED') {
+        // Keep queue ticket in CALLED (do NOT transition visit to IN_CONSULTATION yet, which would hide it from /queues)
+        // Assign the calling doctor on the Encounter so the patient also appears under "My Assigned Patients" on /opd
+        const existingEnc = await prisma.encounter.findFirst({ where: { visitId: targetVisitId } });
+        if (!existingEnc) {
+          await prisma.encounter.create({
+            data: {
+              visitId: targetVisitId,
+              patientId: queue.patientId,
+              staffId: doctorId,
+              type: 'Consultation',
+              status: 'ARRIVED',
+              start: new Date(),
+              serviceType: 'OUTPATIENT',
+              reasonText: queue.priorityReason || 'OPD Consultation',
+            }
+          }).catch(() => {});
+        } else {
+          await prisma.encounter.update({
+            where: { id: existingEnc.id },
+            data: { staffId: doctorId }
+          }).catch(() => {});
+        }
+      } else if (data.status === 'IN_SERVICE') {
         const { transitionVisitWorkflowToStatus } = await import('./workflow.js');
         await transitionVisitWorkflowToStatus(targetVisitId, 'IN_CONSULTATION', doctorName, `Queue status changed to ${data.status}`);
 
@@ -390,13 +419,9 @@ router.post('/action', authMiddleware, async (req: any, res, next) => {
             }
           }).catch(() => {});
         } else {
-          const encUpdate: any = { status: 'IN_PROGRESS' };
-          if (data.status === 'IN_SERVICE') {
-            encUpdate.staffId = doctorId;
-          }
           await prisma.encounter.update({
             where: { id: existingEnc.id },
-            data: encUpdate
+            data: { status: 'IN_PROGRESS', staffId: doctorId }
           }).catch(() => {});
         }
       } else if (data.status === 'COMPLETED') {

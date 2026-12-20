@@ -1032,4 +1032,177 @@ router.get('/:id/summary', authMiddleware, async (req, res, next) => {
   }
 });
 
+// Smart Same-Day "Return to Doctor" (no new consultation fee — keeps same open visit)
+router.post('/:id/return-to-doctor', authMiddleware, async (req: any, res, next) => {
+  try {
+    const visitId = req.params.id;
+    const reason = (req.body?.reason && String(req.body.reason).trim()) || 'Same-Day Clinical / Lab Result Review';
+
+    const visit = await prisma.visit.findUnique({
+      where: { id: visitId },
+      include: { patient: true },
+    });
+    if (!visit) {
+      return res.status(404).json({ message: 'Visit not found' });
+    }
+    if (visit.visitType === 'INPATIENT' || visit.status === 'ADMITTED') {
+      return res.status(400).json({ message: 'Inpatient admissions cannot be returned to the OPD consultation queue.' });
+    }
+    if (visit.status === 'CLOSED' || visit.status === 'DISCHARGED') {
+      return res.status(400).json({ message: 'This visit is already closed. Please check the patient in for a new visit.' });
+    }
+
+    // Move visit back to WAITING_CONSULTATION without creating any new invoice or billing gate
+    await prisma.visit.update({
+      where: { id: visitId },
+      data: { status: 'WAITING_CONSULTATION' },
+    });
+
+    const wfState = await prisma.visitWorkflowState.findUnique({ where: { visitId } });
+    if (wfState) {
+      const template = await prisma.workflowTemplate.findUnique({
+        where: { id: wfState.templateId },
+        include: { steps: { orderBy: { stepOrder: 'asc' } } },
+      });
+      const consultStep = template?.steps.find((s: any) => s.statusCode === 'WAITING_CONSULTATION');
+      await prisma.visitWorkflowState.update({
+        where: { visitId },
+        data: {
+          currentStatus: 'WAITING_CONSULTATION',
+          currentStepOrder: consultStep?.stepOrder ?? wfState.currentStepOrder,
+        },
+      }).catch(() => {});
+    }
+
+    // Reactivate existing CONSULTATION queue ticket or create a fresh one
+    const existingTicket = await prisma.patientQueue.findFirst({
+      where: { visitId, department: 'CONSULTATION' },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (existingTicket) {
+      await prisma.patientQueue.update({
+        where: { id: existingTicket.id },
+        data: {
+          status: 'WAITING',
+          priority: Math.max(existingTicket.priority || 0, 1),
+          priorityReason: reason,
+        },
+      });
+    } else {
+      const count = await prisma.patientQueue.count({ where: { department: 'CONSULTATION' } });
+      await prisma.patientQueue.create({
+        data: {
+          patientId: visit.patientId,
+          visitId,
+          tokenNumber: `CON-${String(count + 1).padStart(3, '0')}`,
+          department: 'CONSULTATION',
+          status: 'WAITING',
+          priority: 1,
+          priorityReason: reason,
+        },
+      });
+    }
+
+    // Keep linked Encounter active so OPD desk sees the patient immediately
+    await prisma.encounter.updateMany({
+      where: { visitId },
+      data: { status: 'ARRIVED', reasonText: reason },
+    }).catch(() => {});
+
+    notifyVisitsChange();
+
+    await logAudit({
+      userId: req.user?.id || req.user?.userId || 'system',
+      action: 'visit.return_to_doctor',
+      resourceType: 'Visit',
+      resourceId: visitId,
+      changes: { visitNumber: visit.visitNumber, reason, feeCharged: 0 },
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: `${visit.patient.firstName} ${visit.patient.lastName} returned to OPD Consultation Queue (same-day review, no new consultation fee).`,
+      status: 'WAITING_CONSULTATION',
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Automatic End-of-Day Outpatient Visit Close:
+ * Closes outpatient visits sitting in MEDICATION_DISPENSED or RESULTS_AVAILABLE
+ * for >= 12 hours (or from a previous calendar day) ONLY when zero pending
+ * lab orders, radiology orders, or pharmacy prescriptions remain.
+ */
+export async function runEndOfDayVisitSweep(): Promise<{ closedCount: number }> {
+  try {
+    const cutoff = new Date(Date.now() - 12 * 60 * 60 * 1000);
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const candidates = await prisma.visit.findMany({
+      where: {
+        visitType: { notIn: ['INPATIENT', 'MATERNITY', 'LABOUR_DELIVERY'] },
+        status: { in: ['MEDICATION_DISPENSED', 'RESULTS_AVAILABLE'] },
+        OR: [
+          { updatedAt: { lt: cutoff } },
+          { createdAt: { lt: startOfToday } },
+        ],
+      },
+      select: { id: true, patientId: true, visitNumber: true, createdAt: true },
+      take: 100,
+    });
+
+    let closedCount = 0;
+    for (const v of candidates) {
+      const [pendingLabs, pendingRads, pendingMeds] = await Promise.all([
+        prisma.labOrder.count({
+          where: {
+            patientId: v.patientId,
+            orderedAt: { gte: v.createdAt },
+            status: { notIn: ['COMPLETED', 'VERIFIED', 'CANCELLED', 'REJECTED'] },
+          },
+        }).catch(() => 0),
+        prisma.radiologyOrder.count({
+          where: {
+            patientId: v.patientId,
+            createdAt: { gte: v.createdAt },
+            status: { notIn: ['COMPLETED', 'REPORTED', 'CANCELLED'] },
+          },
+        }).catch(() => 0),
+        prisma.medicationRequest.count({
+          where: {
+            patientId: v.patientId,
+            authoredOn: { gte: v.createdAt },
+            status: { in: ['ACTIVE', 'DRAFT'] },
+          },
+        }).catch(() => 0),
+      ]);
+
+      if (pendingLabs === 0 && pendingRads === 0 && pendingMeds === 0) {
+        await autoAdvanceVisitToStatus(v.id, 'CLOSED', 'System (End-of-Day Auto-Close)').catch(async () => {
+          await prisma.visit.update({ where: { id: v.id }, data: { status: 'CLOSED' } });
+        });
+        await prisma.patientQueue.updateMany({
+          where: { visitId: v.id, status: { in: ['WAITING', 'CALLED'] } },
+          data: { status: 'COMPLETED', completedAt: new Date() },
+        }).catch(() => {});
+        closedCount++;
+      }
+    }
+
+    if (closedCount > 0) {
+      console.log(`[Visits] End-of-day sweep auto-closed ${closedCount} completed outpatient visit(s).`);
+    }
+    return { closedCount };
+  } catch (err) {
+    console.error('[Visits] End-of-day sweep error:', err);
+    return { closedCount: 0 };
+  }
+}
+
 export default router;

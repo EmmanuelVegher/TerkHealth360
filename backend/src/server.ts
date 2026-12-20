@@ -448,6 +448,12 @@ async function bootstrap() {
 
     analyzerListener.start();
     warmUpOfflineSTT();
+
+    // Schedule smart End-of-Day Outpatient Visit Auto-Close (runs 15s after startup & hourly)
+    import('./routes/visits.js').then(({ runEndOfDayVisitSweep }) => {
+      setTimeout(() => { runEndOfDayVisitSweep().catch(() => {}); }, 15000);
+      setInterval(() => { runEndOfDayVisitSweep().catch(() => {}); }, 60 * 60 * 1000);
+    }).catch(() => {});
   } catch (err) {
     console.error('[Bootstrap] Non-fatal initialization warning:', err);
   }

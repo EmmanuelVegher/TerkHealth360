@@ -465,6 +465,20 @@ const Visits = () => {
     }
   };
 
+  const handleReturnToDoctor = async (visit: VisitItem) => {
+    try {
+      const res = await api.post(`/visits/${visit.id}/return-to-doctor`, {
+        reason: visit.status === 'RESULTS_AVAILABLE'
+          ? 'Same-Day Lab / Investigation Result Review'
+          : 'Same-Day Follow-Up Clinical Review',
+      });
+      enqueueSnackbar(res.data?.message || 'Patient returned to Doctor OPD Consultation Queue (no new fee).', { variant: 'success' });
+      fetchVisits();
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to return patient to doctor', { variant: 'error' });
+    }
+  };
+
   const getPatientAgeYears = (patient: any): number => {
     if (!patient) return 0;
     if (typeof patient.age === 'number' && !isNaN(patient.age) && patient.age >= 0) return patient.age;
@@ -792,6 +806,13 @@ const Visits = () => {
                         </Tooltip>
                         {!isClosed(v) && (
                           <>
+                            {['RESULTS_AVAILABLE', 'MEDICATION_DISPENSED', 'AWAITING_INVESTIGATION', 'WAITING_PHARMACY'].includes(v.status) && v.visitType !== 'INPATIENT' && (
+                              <Tooltip title="Return to Doctor (Same-Day Review — No New Consultation Fee)" arrow>
+                                <IconButton size="small" onClick={() => handleReturnToDoctor(v)} sx={{ color: '#0d9488', bgcolor: 'rgba(13,148,136,0.1)', '&:hover': { bgcolor: 'rgba(13,148,136,0.2)' } }}>
+                                  <Refresh sx={{ fontSize: 16 }} />
+                                </IconButton>
+                              </Tooltip>
+                            )}
                             {!['CLOSED', 'DISCHARGED', 'Completed'].includes(v.status) && (
                               <Tooltip title="Advance Journey" arrow>
                                 <IconButton size="small" onClick={() => handleAdvanceClick(v)} sx={{ color: '#4f46e5', bgcolor: 'rgba(79,70,229,0.08)', '&:hover': { bgcolor: 'rgba(79,70,229,0.15)' } }}>
