@@ -12,6 +12,7 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import dotenv from 'dotenv';
 import authRoutes from './routes/auth.js';
+import { liveEventsMutationMiddleware, registerLiveEventsClient } from './utils/liveEvents.js';
 import fhirRoutes from './routes/fhir.js';
 import usersRoutes from './routes/users.js';
 import rolesRoutes from './routes/roles.js';
@@ -228,6 +229,10 @@ app.get('/api/staff', authMiddleware, async (req: any, res: any, next: any) => {
 });
 
 // Routes
+// Broadcast real-time SSE data-change notifications for all successful API mutations
+app.use('/api', liveEventsMutationMiddleware);
+app.get('/api/system/live-events', registerLiveEventsClient);
+
 app.use('/api/auth', authRoutes);
 // Monnify webhook — PUBLIC (no auth, Monnify must reach this directly)
 app.post('/api/monnify/webhook', monnifyRoutes);

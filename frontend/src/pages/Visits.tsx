@@ -13,6 +13,7 @@ import {
   AccessibilityNew,
 } from '@mui/icons-material';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useSnackbar } from 'notistack';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
@@ -126,7 +127,11 @@ const Visits = () => {
   const { enqueueSnackbar } = useSnackbar();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const userRole = user?.role || '';
+  const userRole = (user?.role || '').toUpperCase();
+  const isRecordOrReception =
+    ['RECEPTIONIST', 'RECORD_OFFICER'].includes(userRole) ||
+    (user?.designation || '').toLowerCase().includes('record') ||
+    (user?.designation || '').toLowerCase().includes('reception');
 
   const getWorkstationPath = (visitType: string) => {
     switch (visitType) {
@@ -242,8 +247,8 @@ const Visits = () => {
   const fetchVisits = useCallback(async (isBackground = false) => {
     if (!isBackground) setLoading(true);
     try {
-      const showReceptionTab = ['RECEPTIONIST', 'NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
-      const showClinicalTab = ['DOCTOR', 'LAB_TECHNICIAN', 'PHARMACIST', 'NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
+      const showReceptionTab = isRecordOrReception || ['NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
+      const showClinicalTab = isRecordOrReception || ['DOCTOR', 'LAB_TECHNICIAN', 'PHARMACIST', 'NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
 
       const dynamicTabs = [];
       if (showReceptionTab) dynamicTabs.push({ label: 'Reception & Triage Queue', statuses: ['REGISTERED', 'AWAITING_PAYMENT', 'PAYMENT_CONFIRMED', 'WAITING_TRIAGE', 'IN_TRIAGE', 'WAITING_CONSULTATION', 'WAITING_PHYSIO', 'Waiting'] });
@@ -273,6 +278,7 @@ const Visits = () => {
 
   useEffect(() => { setPage(1); }, [tabValue]);
   useEffect(() => { fetchVisits(false); }, [tabValue, page, fetchVisits]);
+  useLiveDataRefresh(() => { fetchVisits(true); }, ['visits', 'triage', 'queues', 'billing', 'workflow', 'emr', 'pharmacy', 'lims']);
 
   useEffect(() => {
     api.get('/visits/wards').then(r => setWards(r.data)).catch(console.error);
@@ -580,8 +586,8 @@ const Visits = () => {
     return false;
   };
 
-  const showReceptionTab = ['RECEPTIONIST', 'NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
-  const showClinicalTab = ['DOCTOR', 'LAB_TECHNICIAN', 'PHARMACIST', 'NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
+  const showReceptionTab = isRecordOrReception || ['NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
+  const showClinicalTab = isRecordOrReception || ['DOCTOR', 'LAB_TECHNICIAN', 'PHARMACIST', 'NURSE', 'ADMIN', 'SUPER_ADMIN'].includes(userRole);
 
   const dynamicTabs = [];
   if (showReceptionTab) dynamicTabs.push({ label: 'Reception & Triage Queue' });

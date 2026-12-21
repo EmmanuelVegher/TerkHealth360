@@ -1166,6 +1166,7 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
         pensionPin: m?.pensionPin || list[index]?.pensionPin || 'PEN1009849201 (Stanbic IBTC)',
         taxId: m?.taxId || list[index]?.taxId || 'TIN-BEN-2026-9941',
         designation: m?.designation || s.designation || list[index]?.designation || list[index]?.role || 'Staff',
+        unitLeadershipRole: m?.unitLeadershipRole || list[index]?.unitLeadershipRole || 'NONE',
         profilePicture: s.user?.profilePicture || undefined,
         queries: m?.queries || []
       };
@@ -1186,6 +1187,7 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
           pensionPin: m?.pensionPin || list[index].pensionPin || mappedEmp.pensionPin,
           taxId: m?.taxId || list[index].taxId || mappedEmp.taxId,
           designation: m?.designation || list[index].designation || mappedEmp.designation,
+          unitLeadershipRole: m?.unitLeadershipRole || list[index].unitLeadershipRole || 'NONE',
           profilePicture: s.user?.profilePicture || list[index].profilePicture || undefined,
           queries: m?.queries || list[index].queries || []
         };
@@ -1220,11 +1222,105 @@ const mapJobRoleToSystemRole = (jobRole: string): string => {
   return 'STAFF';
 };
 
+type UnitLeadershipRole = 'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD';
+
+function normalizeUnitLeadershipRole(val?: any): UnitLeadershipRole {
+  const upper = String(val || 'NONE').toUpperCase().trim();
+  if (upper === 'UNIT_LEAD' || upper === 'LEAD' || upper === 'HOD') return 'UNIT_LEAD';
+  if (upper === 'DEPUTY_LEAD' || upper === 'DEPUTY') return 'DEPUTY_LEAD';
+  return 'NONE';
+}
+
+async function checkAndResolveUnitLeadership(params: {
+  department: string;
+  requestedRole: UnitLeadershipRole;
+  excludeEmpIds: string[];
+  confirmSwap: boolean;
+}) {
+  const { department, requestedRole, excludeEmpIds, confirmSwap } = params;
+  if (requestedRole === 'NONE' || !department?.trim()) {
+    return { conflict: null, swappedFrom: null };
+  }
+
+  const deptNorm = department.trim().toLowerCase();
+  const excluded = new Set(excludeEmpIds.filter(Boolean).map(id => id.toLowerCase()));
+  const meta = loadEmployeeMetadata();
+  const dbStaff = await prisma.staff.findMany({ where: { isActive: true } });
+
+  const inactiveStatuses = new Set(['INACTIVE', 'RESIGNED', 'TERMINATED', 'DECEASED', 'TRANSFERRED', 'SUSPENDED']);
+  let conflictHolder: { id: string; name: string; designation: string; department: string } | null = null;
+
+  for (const s of dbStaff) {
+    if (excluded.has(s.employeeId.toLowerCase())) continue;
+    const m = meta[s.employeeId];
+    const empStatus = String(m?.status || 'ACTIVE').toUpperCase();
+    if (inactiveStatuses.has(empStatus)) continue;
+    const empDept = String(s.department || '').trim().toLowerCase();
+    if (empDept !== deptNorm) continue;
+    if (normalizeUnitLeadershipRole(m?.unitLeadershipRole) === requestedRole) {
+      conflictHolder = {
+        id: s.employeeId,
+        name: `${s.firstName} ${s.lastName}`.trim(),
+        designation: m?.designation || s.designation || 'Staff',
+        department: s.department || department,
+      };
+      break;
+    }
+  }
+
+  if (!conflictHolder) {
+    return { conflict: null, swappedFrom: null };
+  }
+
+  const roleLabel = requestedRole === 'UNIT_LEAD' ? 'Unit / Department Lead' : 'Deputy Unit Lead';
+  if (!confirmSwap) {
+    return {
+      conflict: {
+        ...conflictHolder,
+        conflictRole: requestedRole,
+        roleLabel,
+        message: `${conflictHolder.name} (${conflictHolder.id}) is currently assigned as ${roleLabel} for ${conflictHolder.department}. Confirm to swap unit leadership to this staff member.`,
+      },
+      swappedFrom: null,
+    };
+  }
+
+  // Perform swap: demote previous holder to NONE
+  if (meta[conflictHolder.id]) {
+    meta[conflictHolder.id].unitLeadershipRole = 'NONE';
+  } else {
+    meta[conflictHolder.id] = { id: conflictHolder.id, unitLeadershipRole: 'NONE' };
+  }
+  saveEmployeeMetadata(meta);
+  const inMemIdx = employees.findIndex(e => e.id === conflictHolder!.id);
+  if (inMemIdx !== -1) {
+    employees[inMemIdx].unitLeadershipRole = 'NONE';
+  }
+
+  return { conflict: null, swappedFrom: conflictHolder };
+}
+
 router.post('/employees', async (req: Request, res: Response) => {
   try {
     let empId = req.body.id;
     if (!empId) {
       empId = `EMP-${String(employees.length + 1).padStart(3, '0')}`;
+    }
+
+    const requestedLeadership = normalizeUnitLeadershipRole(req.body.unitLeadershipRole);
+    const leadershipCheck = await checkAndResolveUnitLeadership({
+      department: req.body.department || '',
+      requestedRole: requestedLeadership,
+      excludeEmpIds: [empId],
+      confirmSwap: Boolean(req.body.confirmSwapLeadership),
+    });
+    if (leadershipCheck.conflict) {
+      return res.status(409).json({
+        success: false,
+        code: 'LEADERSHIP_CONFLICT',
+        currentHolder: leadershipCheck.conflict,
+        message: leadershipCheck.conflict.message,
+      });
     }
 
     const existingEmp = await prisma.staff.findUnique({ where: { employeeId: empId } });
@@ -1324,6 +1420,7 @@ router.post('/employees', async (req: Request, res: Response) => {
       pensionPin: req.body.pensionPin,
       taxId: req.body.taxId,
       designation: req.body.designation || req.body.role,
+      unitLeadershipRole: requestedLeadership,
     };
     saveEmployeeMetadata(meta);
 
@@ -1333,7 +1430,8 @@ router.post('/employees', async (req: Request, res: Response) => {
       status: 'ACTIVE',
       pensionPin: req.body.pensionPin || 'PEN1009849201 (Stanbic IBTC)',
       taxId: req.body.taxId || 'TIN-BEN-2026-9941',
-      designation: req.body.designation || req.body.role || 'Staff'
+      designation: req.body.designation || req.body.role || 'Staff',
+      unitLeadershipRole: requestedLeadership,
     };
     employees.unshift(emp);
     await logAudit({ userId: (req as any).user?.id, action: 'CREATE_EMPLOYEE_RECORD', resourceType: 'Employee', resourceId: emp.id, changes: emp });
@@ -1356,6 +1454,27 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
     const index = employees.findIndex(e => e.id === id);
     if (!staffObj && index === -1) {
       return res.status(404).json({ success: false, message: 'Employee not found' });
+    }
+
+    const existingMetaForLeadership = loadEmployeeMetadata()[id];
+    const requestedLeadership = req.body.unitLeadershipRole !== undefined
+      ? normalizeUnitLeadershipRole(req.body.unitLeadershipRole)
+      : normalizeUnitLeadershipRole(existingMetaForLeadership?.unitLeadershipRole);
+    const targetDepartment = req.body.department || staffObj?.department || '';
+
+    const leadershipCheck = await checkAndResolveUnitLeadership({
+      department: targetDepartment,
+      requestedRole: requestedLeadership,
+      excludeEmpIds: [id, newId],
+      confirmSwap: Boolean(req.body.confirmSwapLeadership),
+    });
+    if (leadershipCheck.conflict) {
+      return res.status(409).json({
+        success: false,
+        code: 'LEADERSHIP_CONFLICT',
+        currentHolder: leadershipCheck.conflict,
+        message: leadershipCheck.conflict.message,
+      });
     }
 
     if (newId !== id) {
@@ -1485,6 +1604,7 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
       pensionPin: req.body.pensionPin,
       taxId: req.body.taxId,
       designation: req.body.designation || req.body.role,
+      unitLeadershipRole: requestedLeadership,
     };
     if (newId !== id) {
       delete meta[id];
@@ -1499,6 +1619,7 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
       phone: req.body.phone || '080-0000-0000',
       role: req.body.role || staffObj?.designation || 'Staff',
       designation: req.body.designation || req.body.role || staffObj?.designation || 'Staff',
+      unitLeadershipRole: requestedLeadership,
       department: req.body.department || staffObj?.department || '',
       status: staffObj?.isActive ? 'ACTIVE' : 'INACTIVE',
       salaryGrade: req.body.salaryGrade || 'L8-Step 1',
@@ -1878,6 +1999,194 @@ router.get('/attendance', (req: Request, res: Response) => {
   res.json({ success: true, data: filtered, total: filtered.length });
 });
 
+function parseHHMMToMinutes(timeStr?: string): number | null {
+  if (!timeStr) return null;
+  const m = String(timeStr).match(/(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  if (isNaN(h) || isNaN(min)) return null;
+  return h * 60 + min;
+}
+
+function isShiftWindowActiveNow(shiftDate: string, startStr?: string, endStr?: string, graceBeforeMinutes = 15): boolean {
+  const startMin = parseHHMMToMinutes(startStr);
+  const endMin = parseHHMMToMinutes(endStr);
+  if (startMin === null || endMin === null) return true;
+
+  const now = new Date();
+  const todayStr = now.toISOString().slice(0, 10);
+  const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const yesterdayStr = yesterday.toISOString().slice(0, 10);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  const isOvernight = endMin <= startMin; // e.g., 17:00 -> 07:00 next day
+  if (!isOvernight) {
+    if (shiftDate !== todayStr) return false;
+    return nowMin >= (startMin - graceBeforeMinutes) && nowMin <= endMin;
+  }
+
+  // Overnight shift: active on shiftDate from (start - grace) to 23:59, OR on next day from 00:00 to end
+  if (shiftDate === todayStr) {
+    return nowMin >= (startMin - graceBeforeMinutes);
+  }
+  if (shiftDate === yesterdayStr) {
+    return nowMin <= endMin;
+  }
+  return false;
+}
+
+function evaluateStaffShiftWindow(params: {
+  empId?: string;
+  userId?: string;
+  staffName?: string;
+  department?: string;
+  role?: string;
+}) {
+  const now = new Date();
+  const todayStr = now.toISOString().slice(0, 10);
+  const yesterdayStr = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const idSet = new Set(
+    [params.empId, params.userId].filter(Boolean).map(v => String(v).toLowerCase())
+  );
+  const nameLower = (params.staffName || '').trim().toLowerCase();
+
+  const isMine = (s: any) => {
+    if (!s) return false;
+    const sEmp = String(s.empId || '').toLowerCase();
+    const sName = String(s.name || '').trim().toLowerCase();
+    if (sEmp && idSet.has(sEmp)) return true;
+    if (nameLower && sName && (sName === nameLower || sName.includes(nameLower) || nameLower.includes(sName))) return true;
+    return false;
+  };
+
+  const myRecentShifts = rosterShifts.filter(s =>
+    isMine(s) &&
+    (s.date === todayStr || s.date === yesterdayStr) &&
+    String(s.shiftType || '').toUpperCase() !== 'OFF_DUTY'
+  );
+
+  // Build list of staff currently on shift right now (either clocked in OR rostered in an active shift window)
+  const deptNorm = (params.department || '').trim().toLowerCase();
+  const colleaguesMap = new Map<string, { name: string; role: string; department: string; shift: string; clockIn?: string; sameDept: boolean }>();
+
+  for (const log of attendanceLogs) {
+    if (
+      log.status !== 'ABSENT' &&
+      log.clockIn && log.clockIn !== '—' &&
+      (!log.clockOut || log.clockOut === '—' || log.clockOut === '')
+    ) {
+      const logEmp = String(log.empId || '').toLowerCase();
+      const logName = String(log.name || '').trim();
+      if (!logName || idSet.has(logEmp) || (nameLower && logName.toLowerCase() === nameLower)) continue;
+      const logDept = String(log.department || '').trim();
+      colleaguesMap.set(logName.toLowerCase(), {
+        name: logName,
+        role: log.role || 'Staff',
+        department: logDept || 'Hospital Operations',
+        shift: log.shift || 'Active Shift',
+        clockIn: log.clockIn,
+        sameDept: Boolean(deptNorm && logDept.toLowerCase() === deptNorm),
+      });
+    }
+  }
+
+  for (const rs of rosterShifts) {
+    if (String(rs.shiftType || '').toUpperCase() === 'OFF_DUTY') continue;
+    if (rs.reassignedTo || rs.relievedBy || rs.status === 'REASSIGNED') continue;
+    if (!isShiftWindowActiveNow(rs.date, rs.start, rs.end, 15)) continue;
+    if (isMine(rs)) continue;
+    const rsName = String(rs.name || '').trim();
+    if (!rsName) continue;
+    if (!colleaguesMap.has(rsName.toLowerCase())) {
+      const empRec = employees.find(e => e.id === rs.empId);
+      const rsDept = String(empRec?.department || rs.location || '').trim();
+      colleaguesMap.set(rsName.toLowerCase(), {
+        name: rsName,
+        role: rs.role || empRec?.role || 'Staff',
+        department: rsDept || 'Hospital Operations',
+        shift: `${rs.shiftType || 'Shift'} (${rs.start || '—'} – ${rs.end || '—'})`,
+        sameDept: Boolean(deptNorm && rsDept.toLowerCase() === deptNorm),
+      });
+    }
+  }
+
+  const allColleagues = Array.from(colleaguesMap.values());
+  const sameDeptColleagues = allColleagues.filter(c => c.sameDept);
+  const currentShiftColleagues = (sameDeptColleagues.length > 0 ? sameDeptColleagues : allColleagues).map(
+    ({ sameDept: _s, ...rest }) => rest
+  );
+
+  // Check if any assigned shift is active right now
+  const activeAssigned = myRecentShifts.find(
+    s => !s.reassignedTo && !s.relievedBy && s.status !== 'REASSIGNED' && isShiftWindowActiveNow(s.date, s.start, s.end, 15)
+  );
+  if (activeAssigned) {
+    return {
+      allowedToClockIn: true,
+      reason: 'ON_SHIFT_WINDOW' as const,
+      assignedShift: {
+        id: activeAssigned.id,
+        date: activeAssigned.date,
+        shiftType: activeAssigned.shiftType,
+        start: activeAssigned.start,
+        end: activeAssigned.end,
+        label: `${activeAssigned.shiftType || 'Assigned Shift'} (${activeAssigned.start} – ${activeAssigned.end})`,
+      },
+      reassignedTo: null,
+      currentShiftColleagues,
+    };
+  }
+
+  // Check if today's shift was reassigned to someone else
+  const reassignedShift = myRecentShifts.find(
+    s => s.date === todayStr && (s.reassignedTo || s.relievedBy || s.status === 'REASSIGNED')
+  );
+  if (reassignedShift) {
+    return {
+      allowedToClockIn: false,
+      reason: 'SHIFT_REASSIGNED' as const,
+      assignedShift: {
+        id: reassignedShift.id,
+        date: reassignedShift.date,
+        shiftType: reassignedShift.shiftType,
+        start: reassignedShift.start,
+        end: reassignedShift.end,
+        label: `${reassignedShift.shiftType || 'Assigned Shift'} (${reassignedShift.start} – ${reassignedShift.end})`,
+      },
+      reassignedTo: reassignedShift.reassignedTo || reassignedShift.relievedBy || 'Another Staff Member',
+      currentShiftColleagues,
+    };
+  }
+
+  // Check if there is an assigned shift for today that hasn't started yet (or already ended)
+  const todayAssigned = myRecentShifts.find(s => s.date === todayStr);
+  if (todayAssigned) {
+    return {
+      allowedToClockIn: false,
+      reason: 'OUTSIDE_SHIFT_WINDOW' as const,
+      assignedShift: {
+        id: todayAssigned.id,
+        date: todayAssigned.date,
+        shiftType: todayAssigned.shiftType,
+        start: todayAssigned.start,
+        end: todayAssigned.end,
+        label: `${todayAssigned.shiftType || 'Assigned Shift'} (${todayAssigned.start} – ${todayAssigned.end})`,
+      },
+      reassignedTo: null,
+      currentShiftColleagues,
+    };
+  }
+
+  return {
+    allowedToClockIn: false,
+    reason: 'NO_ASSIGNED_SHIFT' as const,
+    assignedShift: null,
+    reassignedTo: null,
+    currentShiftColleagues,
+  };
+}
+
 // GET /hr/attendance/status or /hr/attendance/status/:empId — Get current clock-in state
 const handleAttendanceStatus = (req: Request, res: Response) => {
   const reqUser = (req as any).user || {};
@@ -2016,6 +2325,14 @@ const handleAttendanceStatus = (req: Request, res: Response) => {
     null
   ) : null;
 
+  const shiftAccess = evaluateStaffShiftWindow({
+    empId: emp?.id || currentStaffId || targetId,
+    userId: currentId,
+    staffName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : currentFullName,
+    department: emp?.department || (reqUser as any)?.department || '',
+    role: emp?.role || reqUser?.role || '',
+  });
+
   res.json({
     success: true,
     data: {
@@ -2026,6 +2343,7 @@ const handleAttendanceStatus = (req: Request, res: Response) => {
       todayLog: todayLog || null,
       activeShift: activeShift || null,
       scheduledShift: scheduledShift || null,
+      shiftAccess,
       clockInIso: safeClockInIso,
       clockInTime: safeClockInTime,
       clockInDate: activeLog?.date || todayLog?.date || todayStr,
@@ -2075,6 +2393,39 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
           leave: activeApprovedLeave
         }
       });
+    }
+
+    // ── ASSIGNED SHIFT WINDOW CHECK: Enforce rostered shift hours (including overnight shifts) ──
+    const reqUserRole = String((req as any).user?.role || '').toUpperCase();
+    const metaForUser = loadEmployeeMetadata()[emp?.id || String(empId || '')];
+    const isExemptLead =
+      ['SUPER_ADMIN', 'ADMIN', 'BISHOP', 'MEDICAL_DIRECTOR'].includes(reqUserRole) ||
+      metaForUser?.unitLeadershipRole === 'UNIT_LEAD' ||
+      metaForUser?.unitLeadershipRole === 'DEPUTY_LEAD';
+
+    if (!isExemptLead) {
+      const shiftCheck = evaluateStaffShiftWindow({
+        empId: emp?.id || String(empId || ''),
+        userId: String((req as any).user?.id || ''),
+        staffName: resolvedName,
+        department: resolvedDept,
+        role: resolvedRole,
+      });
+      if (!shiftCheck.allowedToClockIn) {
+        const colleaguesText = shiftCheck.currentShiftColleagues.length > 0
+          ? ` Currently on shift: ${shiftCheck.currentShiftColleagues.map(c => c.name).join(', ')}.`
+          : '';
+        return res.status(403).json({
+          success: false,
+          code: shiftCheck.reason,
+          shiftAccess: shiftCheck,
+          message: shiftCheck.reason === 'SHIFT_REASSIGNED'
+            ? `Your shift (${shiftCheck.assignedShift?.label}) has been reassigned to ${shiftCheck.reassignedTo}.${colleaguesText}`
+            : shiftCheck.reason === 'NO_ASSIGNED_SHIFT'
+            ? `No duty shift has been assigned to you yet. Please contact your Unit Lead or Hospital Administrator to assign your shift before clocking in.${colleaguesText}`
+            : `You are not yet on your assigned shift (${shiftCheck.assignedShift?.label}) and cannot clock in until your shift starts.${colleaguesText}`,
+        });
+      }
     }
 
     // Check if already clocked in (even if started on previous days for 24h/48h shifts)
@@ -2423,9 +2774,31 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
     const opBal = Number(openingBalance) || 0;
     const isCashierRole = assignedRole.toLowerCase().includes('cashier') || assignedRole.toLowerCase().includes('revenue') || (resolvedShiftCode || '').startsWith('CASHIER_');
 
-    // Generate for each day in range
+    // Generate or replace for each day in range
     for (let cur = new Date(startD); cur <= endD; cur.setDate(cur.getDate() + 1)) {
       const curDateStr = cur.toISOString().slice(0, 10);
+
+      // Replace any existing SCHEDULED shift for this staff member on this exact date (no duplicate shifts)
+      for (let i = cashierShifts.length - 1; i >= 0; i--) {
+        const existing = cashierShifts[i];
+        const sameStaff =
+          existing.cashierId === assignedStaffId ||
+          existing.userId === assignedStaffId ||
+          String(existing.cashierName || '').toLowerCase().startsWith(assignedStaffName.toLowerCase());
+        if (sameStaff && existing.scheduledDate === curDateStr && existing.status === 'SCHEDULED') {
+          cashierShifts.splice(i, 1);
+        }
+      }
+      for (let i = rosterShifts.length - 1; i >= 0; i--) {
+        const existing = rosterShifts[i];
+        const sameStaff =
+          existing.empId === assignedStaffId ||
+          String(existing.name || '').toLowerCase() === assignedStaffName.toLowerCase();
+        if (sameStaff && existing.date === curDateStr) {
+          rosterShifts.splice(i, 1);
+        }
+      }
+
       const shiftId = `shift_roster_${assignedStaffId}_${curDateStr}_${Date.now().toString().slice(-4)}`;
 
       const newShift = {
@@ -2464,16 +2837,16 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
       cashierShifts.unshift(newShift);
       createdShifts.push(newShift);
 
-      // Also add to legacy rosterShifts
+      // Also update legacy rosterShifts with the exact resolved start/end times
       rosterShifts.unshift({
         id: `SHF-${Date.now()}-${createdShifts.length}`,
         empId: assignedStaffId,
         name: assignedStaffName,
         role: assignedRole,
         date: curDateStr,
-        shiftType: shiftType || 'MORNING_8H',
-        start: tmpl.startTime || '08:00',
-        end: tmpl.endTime || '16:00',
+        shiftType: resolvedShiftCode,
+        start: resolvedStartTime,
+        end: resolvedEndTime,
         location: newShift.location,
         cashDrawer: newShift.cashDrawer,
         openingBalance: opBal,

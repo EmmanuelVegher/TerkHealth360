@@ -27,6 +27,7 @@ import {
 } from '@mui/icons-material';
 import { NairaIcon, NairaCircleIcon } from '../components/NairaIcon';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useSnackbar } from 'notistack';
 import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
 import { useAuth } from '../contexts/AuthContext';
@@ -591,8 +592,8 @@ const Billing = () => {
   };
 
   // ─── Fetch Functions ──────────────────────────────────────────────────────
-  const fetchAll = useCallback(async () => {
-    setLoading(true);
+  const fetchAll = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [invRes, pmtRes, cmRes, payRes, clmRes, refRes, shiftRes, patRes, anlRes, ageRes, ppRes, cshRes, tmplRes] = await Promise.all([
         api.get('/billing/invoices').catch(() => ({ data: { data: [] } })),
@@ -721,6 +722,10 @@ const Billing = () => {
     fetchMonnifyStatus();
     fetchVirtualAccounts();
   }, [fetchAll, fetchWalletPatients, fetchMonnifyStatus, fetchVirtualAccounts]);
+
+  useLiveDataRefresh(() => {
+    fetchAll(true);
+  }, ['billing', 'visits', 'patients', 'pharmacy', 'lims', 'radiology', 'insurance', 'hr']);
 
 
 
@@ -874,7 +879,7 @@ const Billing = () => {
         newCashierName: targetCashier?.name || reassignCashierId,
         handoverNotes: reassignNotes
       });
-      enqueueSnackbar(`Shift successfully delegated to ${targetCashier?.name || 'covering cashier'}`, { variant: 'success' });
+      enqueueSnackbar(`Shift handed over to ${targetCashier?.name || 'covering cashier'}. Reminder: Please remember to Clock Out before signing out!`, { variant: 'success' });
       setReassignShiftModal(null);
       setReassignCashierId('');
       setReassignNotes('');
@@ -5748,8 +5753,11 @@ const Billing = () => {
               <PersonAdd sx={{ color: PRIMARY }} /> Reassign Shift Cover (Delegation)
             </DialogTitle>
             <DialogContent dividers sx={{ p: 2.5 }}>
-              <Alert severity="info" sx={{ mb: 2 }}>
+              <Alert severity="info" sx={{ mb: 1.5 }}>
                 Delegate active till <strong>{reassignShiftModal.cashDrawer}</strong> ({reassignShiftModal.location}) currently operated by <strong>{reassignShiftModal.cashierName}</strong> to a covering colleague.
+              </Alert>
+              <Alert severity="warning" sx={{ mb: 2, py: 0.5, fontSize: '0.78rem' }}>
+                <strong>Clock-Out Suggestion:</strong> After handing over your till, remember to <strong>Clock Out</strong> before signing out of the portal.
               </Alert>
               <Stack spacing={2}>
                 <TextField

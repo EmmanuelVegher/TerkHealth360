@@ -28,6 +28,7 @@ import {
   Alert,
   Avatar,
   Stack,
+  Autocomplete,
   Card,
   Tabs,
   Tab,
@@ -68,6 +69,7 @@ import { useLocation } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 
 const PRIMARY = '#1e3a8a';
 const SECONDARY = '#0284c7';
@@ -445,6 +447,68 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
   }, [configuredShifts, assignRosterForm.role]);
 
   // When role changes in Assign Dialog, auto-select first matching staff & appropriate default location & template
+  const ROLE_DUTY_STATIONS: Record<string, string[]> = {
+    Doctor: [
+      'Consultation Room 1 (OPD)',
+      'Consultation Room 2 (OPD)',
+      'Consultation Room 3 (OPD)',
+      'Specialist Consulting Suite A',
+      'Specialist Consulting Suite B',
+      'Accident & Emergency (A&E) Bay',
+      'Operating Theatre Suite',
+      'Inpatient Ward Rounds',
+      'Antenatal & Maternity Clinic',
+    ],
+    Nurse: [
+      'Outpatient Triage & Vitals Desk',
+      'General Medical & Surgical Ward',
+      'Maternity & Labour Ward',
+      'Paediatric Ward',
+      'Emergency & Resuscitation Bay',
+      'Intensive Care Unit (ICU)',
+      'Private / VIP Ward',
+      'Operating Theatre & PACU Recovery',
+    ],
+    Cashier: [
+      'Main Outpatient Cash Desk #01',
+      'Emergency & IPD Cash Desk #02',
+      'Pharmacy Point-of-Sale Till',
+      'Laboratory & Radiology Cash Desk',
+      'NHIS / HMO Co-Payment Counter',
+      'Central Treasury & Billing Office',
+    ],
+    Pharmacist: [
+      'Main Outpatient Pharmacy Dispensary',
+      'Inpatient & Ward Pharmacy Unit',
+      'Emergency / 24-Hour Pharmacy Counter',
+      'Central Drug Store & Bulk Inventory',
+      'ART / Specialty Clinic Pharmacy',
+    ],
+    Laboratory: [
+      'Main Clinical Laboratory Bench',
+      'Haematology & Blood Bank Unit',
+      'Chemical Pathology & Biochemistry',
+      'Microbiology & Parasitology Bench',
+      'Sample Collection & Phlebotomy Desk',
+      'Radiology & Imaging Suite',
+    ],
+    FrontDesk: [
+      'Hospital Main Reception & Medical Records Desk',
+      'OPD Patient Registration Counter',
+      'Emergency Records & Intake Desk',
+      'NHIS / HMO Enrollment & Records Desk',
+      'Medical Records Archive & Folder Room',
+      'Antenatal & Maternity Records Desk',
+    ],
+    Admin: [
+      'Hospital Administration Complex',
+      'Human Resources & Workforce Office',
+      'Internal Audit & Compliance Office',
+      'Finance & Accounts Directorate',
+      'Episcopal / Executive Secretariat',
+    ],
+  };
+
   const handleAssignRoleChange = (newRole: string) => {
     const candidateList = isAdmin ? employees : mySubordinates;
     const matching = candidateList.filter(e => isEmployeeInRole(e, newRole));
@@ -455,28 +519,11 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       configuredShifts.find((s: any) => s.role === 'ALL') ||
       configuredShifts[0];
 
-    let defShift = firstRoleShift?.code || 'MORNING_8H';
-    let defLoc = 'Clinical OPD';
-    let defDrawer = 'Drawer A (Mary Okon)';
-    let defFloat = 0;
-
-    if (newRole === 'Doctor') {
-      defLoc = 'OPD Consulting Room #01';
-    } else if (newRole === 'Nurse') {
-      defLoc = 'Male Surgical & Medical Ward';
-    } else if (newRole === 'Cashier') {
-      defLoc = 'Main Outpatient Cash Desk #01';
-      defDrawer = 'Drawer A (Mary Okon)';
-      defFloat = 20000;
-    } else if (newRole === 'Pharmacist') {
-      defLoc = 'Main Outpatient Pharmacy';
-    } else if (newRole === 'Laboratory') {
-      defLoc = 'Main Clinical Laboratory Bench';
-    } else if (newRole === 'FrontDesk') {
-      defLoc = 'Hospital Main Reception & Triage';
-    } else if (newRole === 'Admin') {
-      defLoc = 'Administration Complex';
-    }
+    const defShift = firstRoleShift?.code || 'MORNING_8H';
+    const stations = ROLE_DUTY_STATIONS[newRole] || ['General Hospital Desk'];
+    const defLoc = stations[0];
+    const defDrawer = 'Drawer-01';
+    const defFloat = newRole === 'Cashier' ? 20000 : 0;
 
     setAssignRosterForm(f => ({
       ...f,
@@ -520,6 +567,10 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
   useEffect(() => {
     fetchRosterData();
   }, [fetchRosterData]);
+
+  useLiveDataRefresh(() => {
+    fetchRosterData();
+  }, ['hr', 'billing', 'ward-roster']);
 
   // Logged-in user's active, scheduled today, and closed today shifts
   const checkIsUserShift = useCallback((s: any) => {
@@ -1765,10 +1816,10 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
               const dateStr = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
               const isToday = isCurrentMonth && dayNum === todayDayNum;
 
-              // Find shifts matching this date across all staff in role
+              // Find shifts matching this exact YYYY-MM-DD date across all staff in role
               const dayShifts = calendarShifts.filter((s: any) => {
-                const sDate = s.scheduledDate || s.openedAt?.slice(0, 10);
-                return sDate === dateStr || Number(sDate?.split('-')[2]) === dayNum;
+                const sDate = (s.scheduledDate || s.openedAt || '').slice(0, 10);
+                return sDate === dateStr;
               });
 
               return (
@@ -2046,11 +2097,19 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                             ['Doctor', 'Nurse', 'Cashier', 'Pharmacist', 'Laboratory', 'FrontDesk', 'Admin'].forEach(r => {
                               if (isEmployeeInRole(emp, r)) matchedRole = r;
                             });
+                            const firstRoleShift = configuredShifts.find((s: any) => s.role === matchedRole) ||
+                              configuredShifts.find((s: any) => s.role === 'ALL') ||
+                              configuredShifts[0];
+                            const roleStations = ROLE_DUTY_STATIONS[matchedRole] || ['General Hospital Desk'];
                             setAssignRosterForm(f => ({
                               ...f,
                               role: matchedRole,
                               staffId: emp.id,
                               staffName: fullName,
+                              shift: firstRoleShift?.code || f.shift,
+                              location: roleStations[0],
+                              cashDrawer: 'Drawer-01',
+                              openingBalance: matchedRole === 'Cashier' ? 20000 : 0,
                             }));
                             setScheduleDialogOpen(true);
                           }}
@@ -2276,14 +2335,22 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
               </Box>
             </Box>
 
-            {/* Step 5: Duty Location / Ward / Station */}
-            <TextField
-              label="Step 5: Duty Station / Ward / Location *"
-              size="small"
-              fullWidth
+            {/* Step 5: Duty Location / Ward / Station (Role-matched dropdown + custom entry) */}
+            <Autocomplete
+              freeSolo
+              options={ROLE_DUTY_STATIONS[assignRosterForm.role] || ['General Hospital Desk']}
               value={assignRosterForm.location}
-              onChange={e => setAssignRosterForm(f => ({ ...f, location: e.target.value }))}
-              placeholder="e.g. Male Surgical Ward, OPD Room 01, Main Cash Desk"
+              onChange={(_, val) => setAssignRosterForm(f => ({ ...f, location: val || '' }))}
+              onInputChange={(_, val) => setAssignRosterForm(f => ({ ...f, location: val }))}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  label="Step 5: Duty Station / Ward / Location *"
+                  size="small"
+                  fullWidth
+                  placeholder="Select a role station or type a custom location..."
+                />
+              )}
             />
 
             {/* Step 6: Role Specific Fields (Float/Till for Cashiers, Lead for clinical) */}
@@ -2298,11 +2365,11 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                       onChange={e => setAssignRosterForm(f => ({ ...f, cashDrawer: e.target.value }))}
                     >
                       {[
-                        'Drawer A (Mary Okon)',
-                        'Drawer B (Blessing Ugwu)',
-                        'Drawer C (Emergency)',
-                        'Drawer D (Pharmacy Till)',
                         'Drawer-01',
+                        'Drawer-02',
+                        'Drawer-03',
+                        'Emergency Cash Drawer',
+                        'Pharmacy Cash Drawer',
                         'Drawer-02',
                       ].map(d => (
                         <MenuItem key={d} value={d}>{d}</MenuItem>

@@ -5,6 +5,7 @@
  */
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { API_BASE_URL } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import {
   Box, Grid, Typography, Card, CardContent, Avatar, Chip,
   Divider, LinearProgress, Stack, CircularProgress, Button, IconButton,
@@ -1871,27 +1872,45 @@ export const AdminDashboard = ({ data }: { data: any }) => {
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, []);
 
-  useEffect(() => {
+  const loadAdminMetrics = useCallback(async (silent = false) => {
     const h = authHeaders();
-    const load = async () => {
-      setLoading(true);
-      try {
-        const [usersRes, masterRes, clinRes, scorecardRes] = await Promise.all([
-          fetch(`${API_BASE_URL}/users?limit=5`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
-          fetch(`${API_BASE_URL}/reports/master-overview`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
-          fetch(`${API_BASE_URL}/reports/clinical-registers`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
-          fetch(`${API_BASE_URL}/system/scorecard-indicators`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
-        ]);
-        if (usersRes) setStaffData(usersRes);
-        if (masterRes?.success && masterRes?.data) setMasterOverview(masterRes.data);
-        if (clinRes) setClinicalData(clinRes);
-        if (scorecardRes?.success && Array.isArray(scorecardRes.indicators)) {
-          setScorecardIndicators(scorecardRes.indicators);
-        }
-      } catch { /* silent */ } finally { setLoading(false); }
-    };
-    load();
+    if (!silent) setLoading(true);
+    try {
+      const [attendanceRes, masterRes, clinRes, scorecardRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/hr/attendance`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch(`${API_BASE_URL}/reports/master-overview`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch(`${API_BASE_URL}/reports/clinical-registers`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch(`${API_BASE_URL}/system/scorecard-indicators`, { headers: h }).then(r => r.ok ? r.json() : null).catch(() => null),
+      ]);
+      if (attendanceRes) {
+        const rawAtt: any[] = Array.isArray(attendanceRes) ? attendanceRes : (attendanceRes.data || []);
+        const clockedInOnDuty = rawAtt.filter((a: any) =>
+          a &&
+          a.status !== 'ABSENT' &&
+          a.clockIn &&
+          a.clockIn !== '—' &&
+          (!a.clockOut || a.clockOut === '—' || a.clockOut === '')
+        );
+        setStaffData(clockedInOnDuty);
+      }
+      if (masterRes?.success && masterRes?.data) setMasterOverview(masterRes.data);
+      if (clinRes) setClinicalData(clinRes);
+      if (scorecardRes?.success && Array.isArray(scorecardRes.indicators)) {
+        setScorecardIndicators(scorecardRes.indicators);
+      }
+    } catch { /* silent */ } finally {
+      if (!silent) setLoading(false);
+    }
   }, [authHeaders]);
+
+  useEffect(() => {
+    loadAdminMetrics(false);
+  }, [loadAdminMetrics]);
+
+  // Live SSE auto-refresh for all Admin Dashboard KPIs, Charts, Scorecard & Staff On-Duty Directory
+  useLiveDataRefresh(() => {
+    loadAdminMetrics(true);
+  });
 
   const kpis = masterOverview?.kpis;
   const totalPatients = kpis?.totalPatients ?? data?.stats?.totalPatients ?? 0;
@@ -2426,17 +2445,18 @@ export const AdminDashboard = ({ data }: { data: any }) => {
               ) : staffList.length === 0 ? (
                 <Box sx={{ textAlign: 'center', py: 8 }}>
                   <People sx={{ fontSize: 44, color: alpha(C.blue, 0.15), mb: 1 }} />
-                  <Typography variant="body2" color="text.secondary">No staff members found.</Typography>
+                  <Typography variant="body2" fontWeight={700} color="text.secondary">No staff currently clocked in on duty.</Typography>
+                  <Typography variant="caption" color="text.secondary">Personnel will appear here automatically once they clock in for their shift.</Typography>
                 </Box>
               ) : (
                 <List sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                  {staffList.slice(0, 5).map((s: any) => {
-                    const name = `${s.firstName ?? ''} ${s.lastName ?? ''}`.trim() || 'Staff Member';
-                    const role = s.designation ?? s.role ?? 'Staff';
+                  {staffList.slice(0, 6).map((s: any) => {
+                    const name = s.name || `${s.firstName ?? ''} ${s.lastName ?? ''}`.trim() || 'Staff Member';
+                    const role = s.role ?? s.designation ?? 'Staff';
                     const colors = [C.blue, C.teal, C.violet, C.green, C.rose, C.cyan];
                     const c = colors[(name.charCodeAt(0) ?? 0) % colors.length];
                     return (
-                      <ListItem key={s.id} sx={{
+                      <ListItem key={s.id || s.empId} sx={{
                         p: 1.5,
                         borderRadius: 3,
                         border: `1px solid ${C.border}`,
@@ -2454,16 +2474,16 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                             border: `1px solid ${alpha(c, 0.15)}`,
                             borderRadius: '12px'
                           }}>
-                            {name.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase()}
+                            {name.split(' ').filter(Boolean).map((n: string) => n[0]).join('').slice(0, 2).toUpperCase()}
                           </Avatar>
                         </ListItemAvatar>
                         <ListItemText
                           primary={<Typography variant="body2" sx={{ fontWeight: 750, color: C.text }}>{name}</Typography>}
-                          secondary={<Typography variant="caption" sx={{ color: C.muted }}>{role} · {s.department ?? s.dept ?? 'General'}</Typography>}
+                          secondary={<Typography variant="caption" sx={{ color: C.muted }}>{role} · {s.department ?? s.dept ?? 'General'}{s.clockIn ? ` · Clocked in ${s.clockIn}` : ''}</Typography>}
                         />
                         <Stack direction="row" spacing={0.5} alignItems="center">
                           <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: '#22c55e', animation: 'pulse 1.5s infinite' }} />
-                          <Typography variant="caption" sx={{ fontWeight: 700, color: '#15803d' }}>Active</Typography>
+                          <Typography variant="caption" sx={{ fontWeight: 700, color: '#15803d' }}>On Duty</Typography>
                         </Stack>
                       </ListItem>
                     );

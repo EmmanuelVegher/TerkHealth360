@@ -904,6 +904,7 @@ async function computeLiveScorecardMetrics() {
     })),
     safe(() => prisma.observation.count({
       where: {
+        patient: { isActive: true },
         OR: [
           { code: { contains: 'IMMUN', mode: 'insensitive' } },
           { display: { contains: 'penta', mode: 'insensitive' } },
@@ -966,20 +967,26 @@ function evaluateScorecardIndicators(
     };
 
     let compliancePct = 0;
+    let complianceFormatted = '0%';
     let status = 'No Data Yet';
 
     if (cfg.direction === 'lower_is_better') {
       if (targetNum === 0) {
         compliancePct = rawActual === 0 ? 100 : 0;
+        complianceFormatted = `${compliancePct}%`;
         status = rawActual === 0 ? 'Zero Benchmark' : 'Alert';
       } else {
-        compliancePct = rawActual <= targetNum ? 100 : Math.max(0, Math.round((targetNum / rawActual) * 100));
+        const rawPct = rawActual <= targetNum ? 100 : Math.max(0, (targetNum / rawActual) * 100);
+        compliancePct = Math.round(rawPct);
+        complianceFormatted = rawPct > 0 && rawPct < 1 ? `${rawPct.toFixed(2)}%` : `${compliancePct}%`;
         status = rawActual <= targetNum ? 'On Target' : 'Exceeds Threshold';
       }
     } else {
-      compliancePct = targetNum > 0 ? Math.min(100, Math.round((rawActual / targetNum) * 100)) : (rawActual > 0 ? 100 : 0);
+      const rawPct = targetNum > 0 ? Math.min(100, (rawActual / targetNum) * 100) : (rawActual > 0 ? 100 : 0);
+      compliancePct = Math.round(rawPct);
+      complianceFormatted = rawPct > 0 && rawPct < 1 ? `${rawPct.toFixed(2)}%` : `${compliancePct}%`;
       if (rawActual > 0) {
-        status = compliancePct >= 100 ? 'Target Met' : 'Active';
+        status = rawPct >= 100 ? 'Target Met' : 'Active';
       } else {
         status = 'No Data Yet';
       }
@@ -991,7 +998,7 @@ function evaluateScorecardIndicators(
       actualFormatted: formatVal(rawActual),
       targetFormatted: unit === '%' ? `${targetNum}%` : targetNum.toLocaleString() + (unit && unit !== 'Deaths' ? ` ${unit}` : ''),
       compliancePct,
-      complianceFormatted: `${compliancePct}%`,
+      complianceFormatted,
       status,
     };
   });

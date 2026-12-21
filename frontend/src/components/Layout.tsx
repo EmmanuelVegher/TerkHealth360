@@ -1,22 +1,58 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Box, Paper, Typography, Button } from '@mui/material';
-import { WifiOff, OfflinePin } from '@mui/icons-material';
+import { useQueryClient } from 'react-query';
+import { startLiveDataBridge } from '../utils/liveDataEvents';
+import {
+  Box, Paper, Typography, Button, Stack, Dialog, DialogTitle,
+  DialogContent, DialogActions, CircularProgress, Alert,
+} from '@mui/material';
+import {
+  WifiOff, OfflinePin, GppBad, ArrowBack, Dashboard as DashboardIcon,
+  Fingerprint, ExitToApp, AccessTime,
+} from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
 import Sidebar from './Sidebar';
 import Header from './Header';
 import { SIDEBAR_W } from './Sidebar';
-import { runBackgroundSync, clearOfflineSyncQueue } from '../services/api';
+import ActiveDutySessionCard from './ActiveDutySessionCard';
+import { api, runBackgroundSync, clearOfflineSyncQueue } from '../services/api';
 import { OpenMedFloatingChatWidget } from './OpenMedFloatingChatWidget';
 import { GlobalUrgentMessageAlert } from './GlobalUrgentMessageAlert';
 import { useAuth } from '../contexts/AuthContext';
-import { isUserPharmacyStaff, isUserMorticianStaff, isUserRadiologyStaff, isUserPhysioStaff } from '../utils/roleUtils';
+import { useAttendanceStatus, ATTENDANCE_EVENT } from '../hooks/useAttendanceStatus';
+import {
+  isUserPharmacyStaff, isUserMorticianStaff, isUserRadiologyStaff,
+  isUserPhysioStaff, isClockInExemptRole,
+} from '../utils/roleUtils';
 
 const Layout = () => {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const { enqueueSnackbar } = useSnackbar();
+  const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
+  const attendance = useAttendanceStatus();
+
+  // Global real-time SSE + cross-tab live data bridge: automatically refreshes all React Query caches & dispatches hms:data-updated
+  useEffect(() => {
+    let invalidateTimer: ReturnType<typeof setTimeout> | null = null;
+    const stop = startLiveDataBridge(() => {
+      if (invalidateTimer) clearTimeout(invalidateTimer);
+      invalidateTimer = setTimeout(() => {
+        queryClient.invalidateQueries();
+      }, 350);
+    });
+    return () => {
+      if (invalidateTimer) clearTimeout(invalidateTimer);
+      stop();
+    };
+  }, [queryClient]);
+
+  const [logoutClockOutOpen, setLogoutClockOutOpen] = useState(false);
+  const [clockingOutOnLogout, setClockingOutOnLogout] = useState(false);
 
   const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.roles?.includes('SUPER_ADMIN');
+  const isClockInExempt = isClockInExemptRole(user);
   const isAdmin = isSuperAdmin || user?.role === 'ADMIN' || user?.roles?.includes('ADMIN') || (user?.designation || '').toLowerCase().includes('admin');
   const isPharmacyStaff = !isAdmin && isUserPharmacyStaff(user);
   const isMorticianStaff = !isAdmin && isUserMorticianStaff(user);
@@ -75,6 +111,49 @@ const Layout = () => {
   }, [isPharmacyStaff, isMorticianStaff, isRadiologyStaff, isPhysioStaff, location.pathname, navigate]);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [allowedSidebarPaths, setAllowedSidebarPaths] = useState<string[] | null>(null);
+
+  const handleAllowedPathsChange = useCallback((paths: string[]) => {
+    setAllowedSidebarPaths(paths);
+  }, []);
+
+  const isRoutePermitted = useMemo(() => {
+    if (isSuperAdmin || !user || allowedSidebarPaths === null) return true;
+    const currentPath = location.pathname.toLowerCase().replace(/\/$/, '') || '/';
+
+    // Universal authenticated utility routes available to every role
+    const universalAllowed = [
+      '/',
+      '/my-profile',
+      '/profile',
+      '/change-password',
+      '/manual',
+      '/messages',
+    ];
+    if (universalAllowed.some(u => currentPath === u || (u !== '/' && currentPath.startsWith(`${u}/`)))) {
+      return true;
+    }
+
+    // Detail sub-routes tied to Patients / EMR if the user has Patients or EMR in their sidebar
+    if (
+      (currentPath === '/register-patient' || currentPath.startsWith('/register-patient/')) &&
+      allowedSidebarPaths.some(p => p === '/patients' || p.startsWith('/patients/'))
+    ) {
+      return true;
+    }
+    if (
+      currentPath.startsWith('/patient-emr/') &&
+      allowedSidebarPaths.some(p => p === '/emr-workspace' || p === '/patients')
+    ) {
+      return true;
+    }
+
+    // Match against the exact paths visible in this role's sidebar
+    return allowedSidebarPaths.some((allowedPath) => {
+      if (allowedPath === '/') return currentPath === '/';
+      return currentPath === allowedPath || currentPath.startsWith(`${allowedPath}/`);
+    });
+  }, [isSuperAdmin, user, allowedSidebarPaths, location.pathname]);
   const [offlineCount, setOfflineCount] = useState(() => {
     try {
       const queue = JSON.parse(localStorage.getItem('offline_sync_queue') || '[]');
@@ -83,6 +162,68 @@ const Layout = () => {
       return 0;
     }
   });
+
+  const isClockInUtilityPath = useMemo(() => {
+    const p = location.pathname.toLowerCase().replace(/\/$/, '') || '/';
+    const allowedBeforeClockIn = [
+      '/staff/attendance-roster/biometric',
+      '/staff/attendance-roster/leave',
+      '/attendance',
+      '/leave',
+      '/my-profile',
+      '/profile',
+      '/change-password',
+      '/manual',
+    ];
+    return allowedBeforeClockIn.some(u => p === u || p.startsWith(`${u}/`));
+  }, [location.pathname]);
+
+  const requiresClockInGate = Boolean(
+    user &&
+    !isClockInExempt &&
+    !attendance.loading &&
+    !attendance.isClockedIn &&
+    !isClockInUtilityPath
+  );
+
+  // Intercept Sign Out clicks from Header & Sidebar so clocked-in staff are prompted to clock out first
+  useEffect(() => {
+    const handleLogoutRequest = () => {
+      if (attendance.isClockedIn) {
+        setLogoutClockOutOpen(true);
+      } else {
+        logout();
+      }
+    };
+    window.addEventListener('hospital_request_logout', handleLogoutRequest);
+    return () => window.removeEventListener('hospital_request_logout', handleLogoutRequest);
+  }, [attendance.isClockedIn, logout]);
+
+  const handleClockOutAndSignOut = async () => {
+    setClockingOutOnLogout(true);
+    try {
+      const empId = user?.id || user?.staffId || (user as any)?.empId || user?.username || 'staff';
+      const staffName = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.username || 'Staff Officer';
+      await api.post('/hr/attendance/clock-out', {
+        empId,
+        staffName,
+        role: user?.role || user?.designation || 'Hospital Staff',
+        notes: 'Clocked out upon Sign Out',
+        autoCloseShift: true,
+      });
+      const userKey = user?.id || user?.staffId || (user as any)?.empId || user?.username || 'user';
+      localStorage.removeItem(`hospital_clockin_${userKey}`);
+      localStorage.removeItem('hospital_active_clockin_fallback');
+      window.dispatchEvent(new CustomEvent(ATTENDANCE_EVENT, { detail: { isClockedIn: false } }));
+      enqueueSnackbar('Clocked out successfully. Signing out...', { variant: 'success' });
+      setLogoutClockOutOpen(false);
+      logout();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Clock-out failed. Please try again.', { variant: 'error' });
+    } finally {
+      setClockingOutOnLogout(false);
+    }
+  };
 
   const handleDrawerToggle = () => {
     setMobileOpen(prev => !prev);
@@ -106,7 +247,12 @@ const Layout = () => {
 
   return (
     <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default', pb: offlineCount > 0 ? 8 : 0 }}>
-      <Sidebar mobileOpen={mobileOpen} onMobileClose={() => setMobileOpen(false)} collapsed={sidebarCollapsed} />
+      <Sidebar
+        mobileOpen={mobileOpen}
+        onMobileClose={() => setMobileOpen(false)}
+        collapsed={sidebarCollapsed}
+        onAllowedPathsChange={handleAllowedPathsChange}
+      />
       <Box
         sx={{
           flex: 1,
@@ -132,9 +278,271 @@ const Layout = () => {
             overflowX: 'hidden',
           }}
         >
-          <Outlet />
+          {!isRoutePermitted ? (
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '70vh', p: 2 }}>
+              <Paper
+                elevation={0}
+                sx={{
+                  maxWidth: 520,
+                  width: '100%',
+                  p: 4,
+                  textAlign: 'center',
+                  borderRadius: 4,
+                  border: '1.5px solid #fecaca',
+                  bgcolor: '#fff5f5',
+                }}
+              >
+                <Box
+                  sx={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: '50%',
+                    bgcolor: '#fee2e2',
+                    color: '#dc2626',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    mx: 'auto',
+                    mb: 2,
+                  }}
+                >
+                  <GppBad sx={{ fontSize: 36 }} />
+                </Box>
+                <Typography variant="h5" fontWeight={800} color="#991b1b" gutterBottom>
+                  Access Restricted
+                </Typography>
+                <Typography variant="body1" color="text.primary" sx={{ mb: 1, fontWeight: 600 }}>
+                  Your role ({user?.designation || user?.role || 'Current Staff'}) is not permitted to view this page.
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 3, fontFamily: 'monospace' }}>
+                  Blocked URL: {location.pathname}
+                </Typography>
+                <Stack direction="row" spacing={1.5} justifyContent="center">
+                  <Button
+                    variant="outlined"
+                    startIcon={<ArrowBack />}
+                    onClick={() => navigate(-1)}
+                    sx={{ fontWeight: 700, borderRadius: 2 }}
+                  >
+                    Go Back
+                  </Button>
+                  <Button
+                    variant="contained"
+                    startIcon={<DashboardIcon />}
+                    onClick={() => navigate('/', { replace: true })}
+                    sx={{ fontWeight: 700, borderRadius: 2, bgcolor: '#1e3a8a', '&:hover': { bgcolor: '#1d4ed8' } }}
+                  >
+                    Return to Dashboard
+                  </Button>
+                </Stack>
+              </Paper>
+            </Box>
+          ) : requiresClockInGate ? (
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '75vh', p: 2 }}>
+              <Paper
+                elevation={0}
+                sx={{
+                  maxWidth: 620,
+                  width: '100%',
+                  p: { xs: 3, sm: 4 },
+                  borderRadius: 4,
+                  border: attendance.shiftAccess && !attendance.shiftAccess.allowedToClockIn
+                    ? '1.5px solid #fed7aa'
+                    : '1.5px solid #bfdbfe',
+                  bgcolor: '#ffffff',
+                  boxShadow: '0 16px 40px rgba(30, 58, 138, 0.08)',
+                }}
+              >
+                {attendance.shiftAccess && !attendance.shiftAccess.allowedToClockIn ? (
+                  <Box>
+                    <Box sx={{ textAlign: 'center', mb: 3 }}>
+                      <Box
+                        sx={{
+                          width: 64,
+                          height: 64,
+                          borderRadius: '50%',
+                          bgcolor: '#ffedd5',
+                          color: '#c2410c',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          mx: 'auto',
+                          mb: 2,
+                        }}
+                      >
+                        <AccessTime sx={{ fontSize: 36 }} />
+                      </Box>
+                      <Typography variant="h5" fontWeight={850} color="#9a3412" gutterBottom>
+                        {attendance.shiftAccess.reason === 'SHIFT_REASSIGNED'
+                          ? 'Your Shift Has Been Reassigned'
+                          : attendance.shiftAccess.reason === 'NO_ASSIGNED_SHIFT'
+                          ? 'No Active Shift Assigned'
+                          : 'You Are Not Yet On Your Shift'}
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 500, mx: 'auto', lineHeight: 1.6 }}>
+                        {attendance.shiftAccess.reason === 'SHIFT_REASSIGNED' ? (
+                          <>
+                            Your scheduled shift (<strong>{attendance.shiftAccess.assignedShift?.label}</strong>) has been reassigned to{' '}
+                            <strong>{attendance.shiftAccess.reassignedTo}</strong>. You cannot access the application during a reassigned shift.
+                          </>
+                        ) : attendance.shiftAccess.reason === 'NO_ASSIGNED_SHIFT' ? (
+                          <>
+                            No duty shift has been assigned to you for today yet. Please contact your <strong>Unit / Department Lead</strong> or <strong>Hospital Administrator</strong> to assign your shift in <strong>Duty Roster Schedules</strong> before you can clock in and access your workspace.
+                          </>
+                        ) : (
+                          <>
+                            Your assigned shift is <strong>{attendance.shiftAccess.assignedShift?.label}</strong>. You are not yet on your shift and cannot access the application until your shift begins.
+                          </>
+                        )}
+                      </Typography>
+                    </Box>
+
+                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5, bgcolor: '#f8fafc', borderColor: '#e2e8f0', mb: 2 }}>
+                      <Typography variant="subtitle2" fontWeight={800} color="#1e3a8a" gutterBottom>
+                        Staff Currently On Shift
+                      </Typography>
+                      {attendance.shiftAccess.currentShiftColleagues && attendance.shiftAccess.currentShiftColleagues.length > 0 ? (
+                        <Stack spacing={1} sx={{ mt: 1 }}>
+                          {attendance.shiftAccess.currentShiftColleagues.map((col, idx) => (
+                            <Box
+                              key={`${col.name}-${idx}`}
+                              sx={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                p: 1,
+                                borderRadius: 1.5,
+                                bgcolor: '#ffffff',
+                                border: '1px solid #e2e8f0',
+                                flexWrap: 'wrap',
+                                gap: 1,
+                              }}
+                            >
+                              <Box>
+                                <Typography variant="body2" fontWeight={750} color="#0f172a">
+                                  {col.name}
+                                </Typography>
+                                <Typography variant="caption" color="text.secondary">
+                                  {col.role} · {col.department}
+                                </Typography>
+                              </Box>
+                              <Typography variant="caption" fontWeight={700} color="#15803d">
+                                {col.clockIn ? `On Duty (In ${col.clockIn})` : col.shift}
+                              </Typography>
+                            </Box>
+                          ))}
+                        </Stack>
+                      ) : (
+                        <Typography variant="body2" color="text.secondary">
+                          No staff member is currently clocked in for this shift.
+                        </Typography>
+                      )}
+                    </Paper>
+
+                    <Stack direction="row" spacing={1.5} justifyContent="center">
+                      <Button variant="outlined" onClick={() => attendance.refreshStatus()} sx={{ fontWeight: 700, borderRadius: 2 }}>
+                        Refresh Shift Status
+                      </Button>
+                      <Button variant="contained" color="error" onClick={() => logout()} sx={{ fontWeight: 700, borderRadius: 2 }}>
+                        Sign Out
+                      </Button>
+                    </Stack>
+                  </Box>
+                ) : (
+                  <Box>
+                    <Box sx={{ textAlign: 'center', mb: 3 }}>
+                      <Box
+                        sx={{
+                          width: 64,
+                          height: 64,
+                          borderRadius: '50%',
+                          bgcolor: '#dbeafe',
+                          color: '#1d4ed8',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          mx: 'auto',
+                          mb: 2,
+                        }}
+                      >
+                        <Fingerprint sx={{ fontSize: 36 }} />
+                      </Box>
+                      <Typography variant="h5" fontWeight={850} color="#1e3a8a" gutterBottom>
+                        Clock In Required to Begin Duty
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 480, mx: 'auto', lineHeight: 1.6 }}>
+                        Welcome, <strong>{`${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.username}</strong> ({user?.designation || user?.role}). Please complete your Biometric Clock-In below to unlock your workspace pages and mark yourself <strong>On Duty</strong>.
+                      </Typography>
+                    </Box>
+                    <ActiveDutySessionCard />
+                  </Box>
+                )}
+              </Paper>
+            </Box>
+          ) : (
+            <Outlet />
+          )}
         </Box>
       </Box>
+
+      {/* Clock-Out Reminder Modal before Signing Out */}
+      <Dialog
+        open={logoutClockOutOpen}
+        onClose={() => !clockingOutOnLogout && setLogoutClockOutOpen(false)}
+        maxWidth="xs"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1.2, color: '#9a3412' }}>
+          <AccessTime color="warning" /> Clock Out Before Signing Out
+        </DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="warning" sx={{ mb: 2, borderRadius: 2 }}>
+            You are still <strong>Clocked In On Duty</strong>
+            {attendance.clockInTime ? ` (since ${attendance.clockInTime})` : ''}.
+          </Alert>
+          <Typography variant="body2" color="text.secondary">
+            If you have completed your shift or handed over to the incoming officer, please <strong>Clock Out & Sign Out</strong> now so your attendance and duty hours are recorded accurately.
+          </Typography>
+        </DialogContent>
+        <DialogActions sx={{ p: 2, flexDirection: 'column', gap: 1, alignItems: 'stretch' }}>
+          <Button
+            variant="contained"
+            color="error"
+            fullWidth
+            startIcon={clockingOutOnLogout ? <CircularProgress size={16} color="inherit" /> : <ExitToApp />}
+            disabled={clockingOutOnLogout}
+            onClick={handleClockOutAndSignOut}
+            sx={{ fontWeight: 800, py: 1.1, borderRadius: 2 }}
+          >
+            {clockingOutOnLogout ? 'Clocking Out...' : 'Clock Out & Sign Out'}
+          </Button>
+          <Stack direction="row" spacing={1}>
+            <Button
+              variant="outlined"
+              fullWidth
+              disabled={clockingOutOnLogout}
+              onClick={() => setLogoutClockOutOpen(false)}
+              sx={{ fontWeight: 700, borderRadius: 2 }}
+            >
+              Stay Logged In
+            </Button>
+            <Button
+              variant="text"
+              color="inherit"
+              fullWidth
+              disabled={clockingOutOnLogout}
+              onClick={() => {
+                setLogoutClockOutOpen(false);
+                logout();
+              }}
+              sx={{ fontWeight: 600, fontSize: '0.78rem', color: 'text.secondary' }}
+            >
+              Sign Out Without Clocking Out
+            </Button>
+          </Stack>
+        </DialogActions>
+      </Dialog>
 
       {/* Floating Offline Sync Queue Alert Banner */}
       {offlineCount > 0 && (

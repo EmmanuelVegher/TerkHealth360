@@ -19,6 +19,7 @@ import {
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
 import ActiveDutySessionCard from '../components/ActiveDutySessionCard';
@@ -1584,9 +1585,9 @@ const NursingDashboard = () => {
     }
   };
 
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const [dashRes, wardPatRes, allPatRes, staffRes, wardRes, triageRes, shiftRes] = await Promise.all([
         api.get(`/nursing/dashboard?view=${assignmentViewMode}`).catch(() => ({ data: { assignments: [], tasks: [], pendingMedications: [] } })),
         api.get('/nursing/ward-patients').catch(() => ({ data: { success: false, data: [] } })),
@@ -1662,6 +1663,10 @@ const NursingDashboard = () => {
   useEffect(() => {
     fetchDashboardData();
   }, [assignmentViewMode]);
+
+  useLiveDataRefresh(() => {
+    fetchDashboardData(true);
+  }, ['nursing', 'triage', 'visits', 'ipd', 'emar', 'billing', 'workflow', 'queues']);
 
   const handleAssignSubmit = async () => {
     const selectedStaff = staffList.find(s => s.id === assignForm.staffId);
@@ -1750,7 +1755,7 @@ const NursingDashboard = () => {
   const handleHandoverSubmit = async () => {
     try {
       await api.post('/nursing/handover', handoverForm);
-      enqueueSnackbar('Shift handover notes submitted successfully', { variant: 'success' });
+      enqueueSnackbar('Shift handover submitted! Reminder: Please remember to Clock Out before signing out of your shift.', { variant: 'success' });
       setHandoverOpen(false);
       fetchDashboardData();
     } catch (err: any) {

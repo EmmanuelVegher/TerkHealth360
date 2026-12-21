@@ -11,6 +11,7 @@ import {
   PersonAdd, Campaign, PriorityHigh
 } from '@mui/icons-material';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
@@ -79,8 +80,8 @@ const QueueManagement = () => {
   // Averages wait times
   const [waitStats, setWaitStats] = useState<any>(null);
 
-  const fetchQueue = async () => {
-    setLoading(true);
+  const fetchQueue = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [resQueue, resStats] = await Promise.all([
         api.get(`/queues/department/${selectedDept}`),
@@ -140,11 +141,15 @@ const QueueManagement = () => {
     const sse = new EventSource('/api/visits/events');
     sse.onmessage = (event) => {
       if (event.data === 'update') {
-        fetchQueue();
+        fetchQueue(true);
       }
     };
     return () => sse.close();
   }, [selectedDept]);
+
+  useLiveDataRefresh(() => {
+    fetchQueue(true);
+  }, ['queues', 'visits', 'triage', 'billing', 'workflow', 'emr']);
 
   const handleCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();

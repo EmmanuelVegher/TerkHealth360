@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { assetUrl } from '../utils/assetUrl';
 import { api } from '../services/api';
 import {
@@ -73,10 +73,13 @@ export interface SidebarProps {
   mobileOpen?: boolean;
   onMobileClose?: () => void;
   collapsed?: boolean;
+  onAllowedPathsChange?: (paths: string[]) => void;
 }
 
-export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }: SidebarProps) {
+export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, onAllowedPathsChange }: SidebarProps) {
   const theme = useTheme();
+  const lastReportedPathsKeyRef = useRef<string>('');
+  const latestPathsRef = useRef<string[]>([]);
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const { pathname } = useLocation();
   const { user, checkPermission, logout } = useAuth();
@@ -336,9 +339,9 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
           path: '/clinics',
           moduleKey: 'CLINICS',
           allowedDesignations: [
-            'Doctor', 'Nurse', 'Admin', 'Super Admin', 'Clinician', 'Medical Officer',
-            'Consultant', 'Physician', 'Surgeon', 'Record Officer', 'Secretary',
-            'Staff', 'Health Information Management', 'HIM', 'Public Health Officer', 'Auditor'
+            'Doctor', 'Nurse', 'Hospital Administrator', 'Admin', 'Super Admin', 'Clinician', 'Medical Officer',
+            'Consultant', 'Physician', 'Surgeon', /* 'Record Officer', */ 'Secretary',
+            'Staff', /* 'Health Information Management', 'HIM', */ 'Public Health Officer', 'Auditor'
           ],
           children: [
             { text: 'HIV / ART Clinic (PEPFAR/NMRS)', icon: <Coronavirus />, path: '/clinics/hiv-art' },
@@ -609,7 +612,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
           icon: <Receipt />,
           path: '/billing',
           permission: 'finance:read',
-          allowedDesignations: [...CASHIER_DESIGNATIONS, 'Accountant', 'Record Officer', 'Admin', 'Super Admin'],
+          allowedDesignations: [...CASHIER_DESIGNATIONS, 'Accountant', 'Hospital Administrator', 'Admin', 'Super Admin'],
           children: [
             {
               text: 'Billing & Charge Capture',
@@ -1080,7 +1083,9 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
       
       {/* Nav groups */}
       <Box sx={{ flex: 1, px: 1.5, py: 0.5 }}>
-        {navGroups.map(group => {
+        {(() => {
+          const collectedPaths = new Set<string>();
+          const renderedGroups = navGroups.map(group => {
           // Filter items based on permission and allowedDesignations
   // Role → allowed designations mapping (catches users whose designation string
   // differs from what's listed, e.g. "Senior Consultant" maps to Doctor)
@@ -1533,6 +1538,17 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
 
           if (visibleItems.length === 0) return null;
 
+          // Collect all visible sidebar paths so Layout can enforce URL route gating
+          visibleItems.forEach((vi: NavItem) => {
+            if (vi.path) collectedPaths.add(vi.path.split('?')[0].toLowerCase().replace(/\/$/, '') || '/');
+            vi.children?.forEach((sub: SubNavItem) => {
+              if (sub.path) collectedPaths.add(sub.path.split('?')[0].toLowerCase().replace(/\/$/, '') || '/');
+              sub.children?.forEach((leaf: SubSubNavItem) => {
+                if (leaf.path) collectedPaths.add(leaf.path.split('?')[0].toLowerCase().replace(/\/$/, '') || '/');
+              });
+            });
+          });
+
           return (
             <Box key={group.label} sx={{ mb: 0.2 }}>
               <ListItemButton onClick={() => toggle(group.label)} sx={{ borderRadius: 1.5, py: 0.3, px: 1.2, '&:hover': { background: 'transparent' } }}>
@@ -1792,7 +1808,16 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
               </Collapse>
             </Box>
           );
-        })}
+        });
+          const sortedPaths = Array.from(collectedPaths).sort();
+          latestPathsRef.current = sortedPaths;
+          const nextKey = sortedPaths.join('|');
+          if (onAllowedPathsChange && nextKey !== lastReportedPathsKeyRef.current) {
+            lastReportedPathsKeyRef.current = nextKey;
+            queueMicrotask(() => onAllowedPathsChange(sortedPaths));
+          }
+          return renderedGroups;
+        })()}
       </Box>
 
       {/* Bottom user */}
@@ -1818,7 +1843,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false }
             fullWidth
             size="small"
             variant="outlined"
-            onClick={() => logout()}
+            onClick={() => window.dispatchEvent(new CustomEvent('hospital_request_logout'))}
             startIcon={<Logout sx={{ fontSize: 15 }} />}
             sx={{
               mt: 1.25,

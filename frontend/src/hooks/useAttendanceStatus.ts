@@ -1,6 +1,27 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { api } from '../services/api';
+
+export interface ShiftAccessInfo {
+  allowedToClockIn: boolean;
+  reason: 'ON_SHIFT_WINDOW' | 'OUTSIDE_SHIFT_WINDOW' | 'SHIFT_REASSIGNED' | 'NO_ASSIGNED_SHIFT' | 'NO_RESTRICTED_SHIFT';
+  assignedShift?: {
+    id?: string;
+    date?: string;
+    shiftType?: string;
+    start?: string;
+    end?: string;
+    label?: string;
+  } | null;
+  reassignedTo?: string | null;
+  currentShiftColleagues?: Array<{
+    name: string;
+    role: string;
+    department: string;
+    shift: string;
+    clockIn?: string;
+  }>;
+}
 
 export interface AttendanceStatusData {
   isClockedIn: boolean;
@@ -18,6 +39,7 @@ export interface AttendanceStatusData {
   todayLog: any | null;
   activeShift: any | null;
   scheduledShift: any | null;
+  shiftAccess?: ShiftAccessInfo | null;
   isOnApprovedLeave?: boolean;
   approvedLeave?: any | null;
   loading: boolean;
@@ -28,7 +50,8 @@ export const ATTENDANCE_EVENT = 'hospital_attendance_changed';
 
 export function useAttendanceStatus(): AttendanceStatusData {
   const { user } = useAuth();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const hasLoadedOnceRef = useRef(false);
   const [currentTime, setCurrentTime] = useState<Date>(new Date());
   
   // Ticking 1s clock
@@ -79,6 +102,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
     todayLog: any | null;
     activeShift: any | null;
     scheduledShift: any | null;
+    shiftAccess: ShiftAccessInfo | null;
     isOnApprovedLeave: boolean;
     approvedLeave: any | null;
     clockInIso: string | null;
@@ -89,6 +113,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
     todayLog: null,
     activeShift: null,
     scheduledShift: null,
+    shiftAccess: null,
     isOnApprovedLeave: false,
     approvedLeave: null,
     clockInIso: null,
@@ -134,7 +159,9 @@ export function useAttendanceStatus(): AttendanceStatusData {
 
   const fetchStatus = useCallback(async () => {
     if (!user) return;
-    setLoading(true);
+    if (!hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
     try {
       const todayStr = new Date().toISOString().slice(0, 10);
       const targetEmpId = user.staffId || (user as any)?.empId || user.id || user.username || 'me';
@@ -235,6 +262,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
         todayLog: todayLog || null,
         activeShift: activeShift || null,
         scheduledShift: scheduledShift || null,
+        shiftAccess: fromEndpoint?.shiftAccess || null,
         isOnApprovedLeave: isLeaveActiveToday,
         approvedLeave: activeApprovedLeave,
         clockInIso: resolvedClockInIso,
@@ -270,6 +298,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
         }));
       }
     } finally {
+      hasLoadedOnceRef.current = true;
       setLoading(false);
     }
   }, [user, isUserMatch, readLocalClock, storageKey]);
@@ -519,6 +548,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
     todayLog: serverState.todayLog,
     activeShift: serverState.activeShift,
     scheduledShift: serverState.scheduledShift,
+    shiftAccess: serverState.shiftAccess,
     isOnApprovedLeave: serverState.isOnApprovedLeave,
     approvedLeave: serverState.approvedLeave,
     loading,

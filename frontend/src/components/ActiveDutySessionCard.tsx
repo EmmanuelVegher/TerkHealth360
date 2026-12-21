@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   Card,
   Box,
@@ -27,12 +27,82 @@ import {
   Refresh,
   Lock,
   BeachAccess,
+  Mic,
+  MicOff,
+  AutoAwesome,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { api } from '../services/api';
 import { useAttendanceStatus, ATTENDANCE_EVENT } from '../hooks/useAttendanceStatus';
+import { startOfflineVoiceSession, OfflineVoiceSession } from '../utils/offlineVoiceDictation';
+
+function rewriteHandoverProfessionally(rawText: string, mode: 'IN' | 'OUT'): string {
+  if (!rawText || !rawText.trim()) return '';
+
+  const wordNumMap: Record<string, string> = {
+    one: '1', two: '2', three: '3', four: '4', five: '5',
+    six: '6', seven: '7', eight: '8', nine: '9', ten: '10',
+    eleven: '11', twelve: '12', fifteen: '15', twenty: '20',
+  };
+
+  let text = rawText
+    // Strip leading conversational filler phrases
+    .replace(/^(okay\s+|alright\s+|well\s+|now\s+|so\s+)+/gi, '')
+    .replace(/\b(as i (came|got|arrived) here( now)?|when i (came|got|arrived)( here)?|i (just )?want to (say|report|note)( that)?)\b,?\s*/gi, '')
+    .replace(/\b(um+|uh+|erm+|you know,?|basically|actually|like,)\b/gi, '')
+    // Fix common speech-to-text mishearings of hospital "ward"
+    .replace(/\b(surgical|medical|maternity|paediatric|pediatric|general|private|emergency|labour|labor|male|female|antenatal|postnatal|recovery)\s+(worlds?|words?|whats?|work|wall)\b/gi, '$1 ward')
+    .replace(/\b(is|are)\s+an?\s+(emergency|surgical|medical|maternity|paediatric|pediatric|general|private)\s+ward\b/gi, '$1 in the $2 ward')
+    .replace(/\bthat\s+in\s+(the\s+)?(surgical|medical|maternity|paediatric|pediatric|general|private|emergency|labour|labor)\s+ward\b/gi, 'in the $2 ward')
+    // Clinical spelling & standard abbreviations
+    .replace(/\brecieved\b/gi, 'received')
+    .replace(/\bpt\b/gi, 'patient')
+    .replace(/\bpts\b/gi, 'patients')
+    .replace(/\bmeds\b/gi, 'medications')
+    .replace(/\bbp\b/gi, 'blood pressure')
+    .replace(/\bhr\b/gi, 'heart rate')
+    .replace(/\btemp\b/gi, 'temperature')
+    .replace(/\bopd\b/gi, 'OPD')
+    .replace(/\bipd\b/gi, 'IPD')
+    .replace(/\bicu\b/gi, 'ICU')
+    .replace(/\biv\b/gi, 'IV')
+    .replace(/\bhmo\b/gi, 'HMO')
+    .replace(/\bnhis\b/gi, 'NHIS')
+    // Title-case ward names cleanly
+    .replace(/\b(surgical|medical|maternity|paediatric|pediatric|general|private|emergency|labour|labor|male|female|antenatal|postnatal)\s+ward\b/gi, (_, w) => `${w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()} Ward`)
+    // Convert spoken small numbers before patients/beds/cases to crisp clinical numerals
+    .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\b(?=\s+(patients?|beds?|cases?|admissions?|is\s+in|are\s+in))/gi, (m) => wordNumMap[m.toLowerCase()] || m)
+    // Smooth awkward spoken connectors
+    .replace(/\bthere (are|is)\s+(\d+)\s+patients?\s+in\s+the\s+/gi, '$2 patients currently admitted in the ')
+    .replace(/\b(\d+)\s+is\s+in\s+the\s+/gi, '; $1 patient in the ')
+    .replace(/\band\s+(\d+)\s+(?:patient\s+)?(?:is\s+)?in\s+the\s+/gi, '; $1 patient in the ')
+    .replace(/\bwas brought\b(?!\s+in)/gi, 'was brought in for clinical management')
+    .replace(/\s*;\s*;/g, ';')
+    .replace(/^\s*;\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!text) return '';
+
+  // Split into clean clinical sentences
+  const sentences = text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const cap = s.charAt(0).toUpperCase() + s.slice(1);
+      return /[.!?]$/.test(cap) ? cap : `${cap}.`;
+    });
+
+  const leadIn = mode === 'IN' ? 'Upon resumption of duty:' : 'Shift handover summary:';
+  const body = sentences.join(' ');
+  if (/^(upon resumption of duty:|shift handover summary:)/i.test(body)) {
+    return body;
+  }
+  return `${leadIn} ${body}`;
+}
 
 const PRIMARY = '#1e3a8a';
 const SUCCESS = '#16a34a';
@@ -63,6 +133,93 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
     type: 'IN' | 'OUT';
   }>({ open: false, type: 'IN' });
   const [clockNote, setClockNote] = useState('');
+  const [isDictating, setIsDictating] = useState(false);
+  const [isRewriting, setIsRewriting] = useState(false);
+  const voiceSessionRef = useRef<OfflineVoiceSession | null>(null);
+  const latestSpokenRef = useRef<string>('');
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSilenceTimer = () => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  };
+
+  const handleRewriteHandover = async (textOverride?: string) => {
+    const raw = (textOverride ?? clockNote).trim();
+    if (!raw) return;
+    setIsRewriting(true);
+    try {
+      const res = await api.post('/openmed/voice-summarize', {
+        rawTranscript: raw,
+        patientName: `${loggedInRole} Shift Handover (${loggedInDept})`,
+      }).catch(() => null);
+      const aiSummary = res?.data?.data?.clinicalSummary || res?.data?.data?.refinedText || res?.data?.data?.summary;
+      if (aiSummary && typeof aiSummary === 'string' && aiSummary.trim().length > 5) {
+        setClockNote(aiSummary.trim());
+      } else {
+        setClockNote(rewriteHandoverProfessionally(raw, confirmModal.type));
+      }
+      enqueueSnackbar('Handover note automatically rewritten clinically & professionally.', { variant: 'success' });
+    } catch {
+      setClockNote(rewriteHandoverProfessionally(raw, confirmModal.type));
+    } finally {
+      setIsRewriting(false);
+    }
+  };
+
+  const finishDictationAndAutoRewrite = () => {
+    clearSilenceTimer();
+    try {
+      voiceSessionRef.current?.stop();
+    } catch {}
+    voiceSessionRef.current = null;
+    setIsDictating(false);
+    const spoken = latestSpokenRef.current.trim();
+    if (spoken) {
+      handleRewriteHandover(spoken);
+    }
+  };
+
+  const handleToggleHandoverMic = async () => {
+    if (isDictating) {
+      finishDictationAndAutoRewrite();
+      return;
+    }
+
+    try {
+      latestSpokenRef.current = '';
+      clearSilenceTimer();
+      setIsDictating(true);
+      const session = await startOfflineVoiceSession({
+        onInterimText: (text) => {
+          if (text?.trim()) {
+            latestSpokenRef.current = text.trim();
+            // Rewrite continuously in real time as the staff member speaks (never auto-stop the mic)
+            setClockNote(rewriteHandoverProfessionally(text, confirmModal.type));
+          }
+        },
+        onFinalText: (text) => {
+          const finalRaw = (text || latestSpokenRef.current || '').trim();
+          if (finalRaw) {
+            latestSpokenRef.current = finalRaw;
+            setClockNote(rewriteHandoverProfessionally(finalRaw, confirmModal.type));
+          }
+        },
+        onError: (errMsg) => {
+          enqueueSnackbar(typeof errMsg === 'string' ? errMsg : 'Voice dictation unavailable on this browser.', { variant: 'warning' });
+          setIsDictating(false);
+          voiceSessionRef.current = null;
+        },
+      });
+      voiceSessionRef.current = session;
+      enqueueSnackbar('Listening continuously... Speak freely; click the red mic button when done.', { variant: 'info' });
+    } catch (err: any) {
+      setIsDictating(false);
+      enqueueSnackbar(err?.message || 'Could not start microphone dictation.', { variant: 'error' });
+    }
+  };
 
   const safeStr = (val: any, fallback = ''): string => {
     if (val === null || val === undefined) return fallback;
@@ -450,9 +607,9 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
           </Alert>
         )}
 
-        <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: { xs: 'flex-start', md: 'center' }, justifyContent: 'space-between', gap: 2 }}>
-          {/* Left Column: Presence State + Shift Info */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 260 }}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 1.8 }}>
+          {/* Top Row: Presence State + Shift Info */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
             <Box
               sx={{
                 width: 44,
@@ -560,15 +717,15 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
               </Typography>
             </Box>
           ) : (
-            <Box sx={{ flex: 1, px: { xs: 0, md: 2 } }}>
-              <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.8rem', fontWeight: 600 }}>
+            <Box sx={{ width: '100%' }}>
+              <Typography variant="body2" sx={{ color: 'text.secondary', fontSize: '0.84rem', fontWeight: 500, lineHeight: 1.55, whiteSpace: 'normal', wordBreak: 'break-word' }}>
                 You are currently off-duty. Punch in to activate your shift hours, record biometric presence, and link your clinical activities.
               </Typography>
             </Box>
           )}
 
-          {/* Right Column: Actions */}
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0, width: { xs: '100%', md: 'auto' }, justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+          {/* Bottom Row: Actions */}
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0, width: '100%', justifyContent: 'flex-start', flexWrap: 'wrap' }}>
             {attendance.isClockedIn ? (
               <Button
                 variant="contained"
@@ -689,17 +846,60 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
                 : `Closing active duty session for ${loggedInName}?`}
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-              Staff ID: <strong>{loggedInEmpId}</strong> · Role: <strong>{loggedInRole}</strong> · Dept: <strong>{loggedInDept}</strong>
+              Staff ID: <strong>{user?.username || loggedInEmpId}</strong> · Role: <strong>{loggedInRole}</strong> · Dept: <strong>{loggedInDept}</strong>
             </Typography>
           </Box>
 
+          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+            <Typography variant="caption" fontWeight={700} color="text.secondary">
+              {isDictating ? '🎙️ Listening... Speak your handover note' : 'Dictate or type your handover note'}
+            </Typography>
+            <Stack direction="row" spacing={0.8} alignItems="center">
+              <Tooltip title={isDictating ? 'Stop Voice Dictation' : 'Dictate Handover Note (Auto Clinical Rewrite)'}>
+                <IconButton
+                  size="small"
+                  color={isDictating ? 'error' : 'primary'}
+                  onClick={handleToggleHandoverMic}
+                  sx={{
+                    bgcolor: isDictating ? '#fee2e2' : '#eff6ff',
+                    border: isDictating ? '1px solid #ef4444' : '1px solid #bfdbfe',
+                    '&:hover': { bgcolor: isDictating ? '#fecaca' : '#dbeafe' },
+                  }}
+                >
+                  {isDictating ? <MicOff fontSize="small" /> : <Mic fontSize="small" />}
+                </IconButton>
+              </Tooltip>
+              <Tooltip title="Clinically & Professionally Rewrite Note">
+                <span>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={isRewriting ? <CircularProgress size={13} /> : <AutoAwesome sx={{ fontSize: 15 }} />}
+                    disabled={isRewriting || !clockNote.trim()}
+                    onClick={() => handleRewriteHandover()}
+                    sx={{
+                      textTransform: 'none',
+                      fontWeight: 700,
+                      fontSize: '0.72rem',
+                      py: 0.3,
+                      px: 1,
+                      borderRadius: 1.5,
+                    }}
+                  >
+                    {isRewriting ? 'Rewriting...' : 'Rewrite'}
+                  </Button>
+                </span>
+              </Tooltip>
+            </Stack>
+          </Stack>
+
           <TextField
             label="Handover Notes / Duty Memo (Optional)"
-            placeholder={confirmModal.type === 'IN' ? 'e.g., Resumed OPD desk, till float counted' : 'e.g., Handed over Ward 3 beds to incoming staff'}
+            placeholder={confirmModal.type === 'IN' ? 'e.g., Resumed OPD desk, received 4 patients from previous shift' : 'e.g., Handed over Ward 3 beds and pending vitals to incoming staff'}
             value={clockNote}
             onChange={(e) => setClockNote(e.target.value)}
             multiline
-            rows={2}
+            rows={3}
             fullWidth
             size="small"
           />

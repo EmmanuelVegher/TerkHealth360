@@ -293,7 +293,7 @@ const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: 
             variant="outlined"
             color="error"
             size="small"
-            onClick={() => logout()}
+            onClick={() => window.dispatchEvent(new CustomEvent('hospital_request_logout'))}
             startIcon={<Logout sx={{ fontSize: 16 }} />}
             sx={{
               ml: 0.75,
@@ -355,7 +355,7 @@ const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: 
             </MenuItem>
           )}
           <Divider />
-          <MenuItem onClick={() => { setAnchorEl(null); logout(); }} sx={{ gap: 1.5, py: 1.2, color: 'error.main' }}>
+          <MenuItem onClick={() => { setAnchorEl(null); window.dispatchEvent(new CustomEvent('hospital_request_logout')); }} sx={{ gap: 1.5, py: 1.2, color: 'error.main' }}>
             <Logout fontSize="small" />
             <Typography variant="body2" fontWeight={600}>Sign Out</Typography>
           </MenuItem>

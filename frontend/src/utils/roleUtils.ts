@@ -698,3 +698,40 @@ export const isUserInsuranceStaff = (user: any): boolean => {
   return false;
 };
 
+
+/**
+ * Leadership & Heads of Department (HODs) who create/manage shifts for their teams
+ * are exempt from the mandatory pre-access Biometric Clock-In gate.
+ */
+export const isClockInExemptRole = (user: any): boolean => {
+  if (!user) return true;
+  const userRole = String(user.role || '').toUpperCase();
+  const allRoles = [
+    userRole,
+    ...(Array.isArray(user.roles) ? user.roles : []).map((r: any) => String(r).toUpperCase()),
+  ];
+
+  // 1. Dynamic Unit / Department Lead or Deputy Lead assigned via Staff Management toggle (irrespective of portfolio)
+  const leadership = String(user.unitLeadershipRole || '').toUpperCase();
+  if (leadership === 'UNIT_LEAD' || leadership === 'DEPUTY_LEAD') {
+    return true;
+  }
+
+  // 2. Executive & Admin roles
+  if (allRoles.some(r => ['SUPER_ADMIN', 'ADMIN', 'BISHOP', 'MEDICAL_DIRECTOR', 'HOD'].includes(r))) {
+    return true;
+  }
+
+  // 3. Fallback designation match for top executive titles
+  const desig = String(user.designation || user.portfolio || '').toLowerCase();
+  const execKeywords = [
+    'head of',
+    'hod',
+    'hospital administrator',
+    'medical director',
+    'chief medical director',
+    'bishop',
+    'patron',
+  ];
+  return execKeywords.some(kw => desig.includes(kw));
+};

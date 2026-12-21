@@ -6,7 +6,8 @@ import {
   MenuItem, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Paper, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Alert,
   LinearProgress, Divider, IconButton, Stack, Avatar, Tooltip,
-  InputAdornment, CardHeader, Menu, Autocomplete
+  InputAdornment, CardHeader, Menu, Autocomplete,
+  Radio, RadioGroup, FormControlLabel, FormControl, FormLabel
 } from '@mui/material';
 import { PORTFOLIO_MAP, normalizeStaffRole } from './Staff';
 import {
@@ -25,6 +26,7 @@ import {
   Business, ThumbUp
 } from '@mui/icons-material';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useSnackbar } from 'notistack';
 import { alpha } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
@@ -726,10 +728,33 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
   const [onboardRole, setOnboardRole] = useState('Doctor');
   const [onboardDept, setOnboardDept] = useState('OPD');
   const [onboardDesignation, setOnboardDesignation] = useState('Senior Medical Officer');
+  const [onboardLeadership, setOnboardLeadership] = useState<'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD'>('NONE');
 
   const [editRole, setEditRole] = useState('Doctor');
   const [editDept, setEditDept] = useState('OPD');
   const [editDesignation, setEditDesignation] = useState('Senior Medical Officer');
+  const [editLeadership, setEditLeadership] = useState<'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD'>('NONE');
+  const [leadershipSwapPrompt, setLeadershipSwapPrompt] = useState<{
+    mode: 'create' | 'edit';
+    payload: any;
+    targetId?: string;
+    currentHolder: { id: string; name: string; designation?: string; department: string; roleLabel: string };
+  } | null>(null);
+  const [swappingLeadership, setSwappingLeadership] = useState(false);
+
+  const findDepartmentLeader = useCallback((department: string, leadershipRole: string, excludeId?: string) => {
+    if (!department || !leadershipRole || leadershipRole === 'NONE') return null;
+    const deptNorm = department.trim().toLowerCase();
+    const inactive = new Set(['INACTIVE', 'RESIGNED', 'TERMINATED', 'DECEASED', 'TRANSFERRED', 'SUSPENDED']);
+    return employees.find((emp: any) => {
+      if (excludeId && emp.id === excludeId) return false;
+      if (inactive.has(String(emp.status || 'ACTIVE').toUpperCase())) return false;
+      return (
+        String(emp.department || '').trim().toLowerCase() === deptNorm &&
+        String(emp.unitLeadershipRole || 'NONE').toUpperCase() === leadershipRole
+      );
+    }) || null;
+  }, [employees]);
 
   // Digital Signature from Timesheet / Profile
   const [savedUserSignature, setSavedUserSignature] = useState<string | null>(() => localStorage.getItem('user_digital_signature') || null);
@@ -747,8 +772,8 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
   const [empSearch, setEmpSearch] = useState('');
 
   // ─── Fetch All Data ────────────────────────────────────────────────────────
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [emRes, vaRes, atRes, roRes, leRes, apRes, cpRes, cpdRecRes, paRes, riRes, anRes, bankRes, credRes, tsRes, pbRes] = await Promise.all([
         api.get('/hr/employees'),
@@ -789,38 +814,50 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
   }, [enqueueSnackbar]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+  useLiveDataRefresh(() => { fetchData(true); }, ['hr', 'users', 'billing', 'system']);
 
   // ─── Form Handlers ────────────────────────────────────────────────────────
   const handleAddEmployee = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
+    const payload = {
+      id: fd.get('id'),
+      firstName: fd.get('firstName'),
+      lastName: fd.get('lastName'),
+      email: fd.get('email'),
+      phone: fd.get('phone'),
+      role: fd.get('role') || onboardRole,
+      designation: fd.get('designation') || onboardDesignation || onboardRole,
+      department: fd.get('department') || onboardDept,
+      unitLeadershipRole: onboardLeadership,
+      salaryGrade: fd.get('salaryGrade'),
+      baseSalary: Number(fd.get('baseSalary')),
+      bankName: fd.get('bankName'),
+      accountNo: fd.get('accountNo'),
+      licenseNo: fd.get('licenseNo'),
+      licenseExpiry: fd.get('licenseExpiry'),
+      fundingSource: fd.get('fundingSource'),
+      donorProgramme: fd.get('donorProgramme'),
+      pensionPin: fd.get('pensionPin'),
+      taxId: fd.get('taxId'),
+      profilePicture: onboardProfilePic,
+    };
     try {
-      await api.post('/hr/employees', {
-        id: fd.get('id'),
-        firstName: fd.get('firstName'),
-        lastName: fd.get('lastName'),
-        email: fd.get('email'),
-        phone: fd.get('phone'),
-        role: fd.get('role') || onboardRole,
-        designation: fd.get('designation') || onboardDesignation || onboardRole,
-        department: fd.get('department') || onboardDept,
-        salaryGrade: fd.get('salaryGrade'),
-        baseSalary: Number(fd.get('baseSalary')),
-        bankName: fd.get('bankName'),
-        accountNo: fd.get('accountNo'),
-        licenseNo: fd.get('licenseNo'),
-        licenseExpiry: fd.get('licenseExpiry'),
-        fundingSource: fd.get('fundingSource'),
-        donorProgramme: fd.get('donorProgramme'),
-        pensionPin: fd.get('pensionPin'),
-        taxId: fd.get('taxId'),
-        profilePicture: onboardProfilePic,
-      });
+      await api.post('/hr/employees', payload);
       enqueueSnackbar('Employee registered & onboarded successfully', { variant: 'success' });
       setEmpDialogOpen(false);
       setOnboardProfilePic(null);
+      setOnboardLeadership('NONE');
       fetchData();
     } catch (err: any) {
+      if (err.response?.status === 409 && err.response?.data?.code === 'LEADERSHIP_CONFLICT') {
+        setLeadershipSwapPrompt({
+          mode: 'create',
+          payload,
+          currentHolder: err.response.data.currentHolder,
+        });
+        return;
+      }
       const msg = err.response?.data?.message || 'Failed to register employee';
       enqueueSnackbar(msg, { variant: 'error' });
     }
@@ -830,28 +867,30 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     e.preventDefault();
     if (!actionEmp) return;
     const fd = new FormData(e.currentTarget);
+    const payload = {
+      id: fd.get('id'),
+      firstName: fd.get('firstName'),
+      lastName: fd.get('lastName'),
+      email: fd.get('email'),
+      phone: fd.get('phone'),
+      role: fd.get('role') || editRole,
+      designation: fd.get('designation') || editDesignation || editRole,
+      department: fd.get('department') || editDept,
+      unitLeadershipRole: editLeadership,
+      salaryGrade: fd.get('salaryGrade'),
+      baseSalary: Number(fd.get('baseSalary')),
+      bankName: fd.get('bankName'),
+      accountNo: fd.get('accountNo'),
+      licenseNo: fd.get('licenseNo'),
+      licenseExpiry: fd.get('licenseExpiry'),
+      fundingSource: fd.get('fundingSource'),
+      donorProgramme: fd.get('donorProgramme'),
+      pensionPin: fd.get('pensionPin'),
+      taxId: fd.get('taxId'),
+      profilePicture: editProfilePic,
+    };
     try {
-      await api.put(`/hr/employees/${actionEmp.id}`, {
-        id: fd.get('id'),
-        firstName: fd.get('firstName'),
-        lastName: fd.get('lastName'),
-        email: fd.get('email'),
-        phone: fd.get('phone'),
-        role: fd.get('role') || editRole,
-        designation: fd.get('designation') || editDesignation || editRole,
-        department: fd.get('department') || editDept,
-        salaryGrade: fd.get('salaryGrade'),
-        baseSalary: Number(fd.get('baseSalary')),
-        bankName: fd.get('bankName'),
-        accountNo: fd.get('accountNo'),
-        licenseNo: fd.get('licenseNo'),
-        licenseExpiry: fd.get('licenseExpiry'),
-        fundingSource: fd.get('fundingSource'),
-        donorProgramme: fd.get('donorProgramme'),
-        pensionPin: fd.get('pensionPin'),
-        taxId: fd.get('taxId'),
-        profilePicture: editProfilePic,
-      });
+      await api.put(`/hr/employees/${actionEmp.id}`, payload);
       enqueueSnackbar('Employee record updated successfully', { variant: 'success' });
       setEditDialogOpen(false);
       setEditProfilePic(null);
@@ -861,8 +900,53 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
       setActionEmp(null);
       fetchData();
     } catch (err: any) {
+      if (err.response?.status === 409 && err.response?.data?.code === 'LEADERSHIP_CONFLICT') {
+        setLeadershipSwapPrompt({
+          mode: 'edit',
+          payload,
+          targetId: actionEmp.id,
+          currentHolder: err.response.data.currentHolder,
+        });
+        return;
+      }
       const msg = err.response?.data?.message || 'Failed to update employee record';
       enqueueSnackbar(msg, { variant: 'error' });
+    }
+  };
+
+  const handleConfirmLeadershipSwap = async () => {
+    if (!leadershipSwapPrompt) return;
+    setSwappingLeadership(true);
+    try {
+      const swapPayload = { ...leadershipSwapPrompt.payload, confirmSwapLeadership: true };
+      if (leadershipSwapPrompt.mode === 'create') {
+        await api.post('/hr/employees', swapPayload);
+        enqueueSnackbar(
+          `Leadership swapped from ${leadershipSwapPrompt.currentHolder.name} and new staff onboarded successfully!`,
+          { variant: 'success' }
+        );
+        setEmpDialogOpen(false);
+        setOnboardProfilePic(null);
+        setOnboardLeadership('NONE');
+      } else if (leadershipSwapPrompt.targetId) {
+        await api.put(`/hr/employees/${leadershipSwapPrompt.targetId}`, swapPayload);
+        enqueueSnackbar(
+          `Leadership swapped from ${leadershipSwapPrompt.currentHolder.name} successfully!`,
+          { variant: 'success' }
+        );
+        setEditDialogOpen(false);
+        setEditProfilePic(null);
+        if (leadershipSwapPrompt.targetId === user?.username || leadershipSwapPrompt.targetId === user?.id) {
+          refreshUser();
+        }
+        setActionEmp(null);
+      }
+      setLeadershipSwapPrompt(null);
+      fetchData();
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to swap unit leadership', { variant: 'error' });
+    } finally {
+      setSwappingLeadership(false);
     }
   };
 
@@ -1415,6 +1499,12 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                         {emp.firstName[0] ?? ''}{emp.lastName[0] ?? ''}
                       </Avatar>
                       <span>{emp.firstName} {emp.lastName}</span>
+                      {emp.unitLeadershipRole === 'UNIT_LEAD' && (
+                        <Chip label="Unit Lead" size="small" color="primary" sx={{ height: 19, fontSize: '0.65rem', fontWeight: 800 }} />
+                      )}
+                      {emp.unitLeadershipRole === 'DEPUTY_LEAD' && (
+                        <Chip label="Deputy Lead" size="small" color="secondary" sx={{ height: 19, fontSize: '0.65rem', fontWeight: 800 }} />
+                      )}
                     </Box>
                   </TableCell>
                   <TableCell>{emp.role}</TableCell>
@@ -3616,6 +3706,34 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                   )}
                 />
               </Grid>
+              <Grid item xs={12}>
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}>
+                  <FormControl component="fieldset" fullWidth>
+                    <FormLabel component="legend" sx={{ fontSize: '0.78rem', fontWeight: 800, color: '#1e3a8a', mb: 0.5 }}>
+                      Unit / Department Leadership Assignment (Independent of Portfolio · Max 1 Lead & 1 Deputy per Department)
+                    </FormLabel>
+                    <RadioGroup
+                      row
+                      value={onboardLeadership}
+                      onChange={(e) => setOnboardLeadership(e.target.value as 'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD')}
+                    >
+                      <FormControlLabel value="NONE" control={<Radio size="small" />} label={<Typography variant="body2" fontWeight={600}>Standard Staff</Typography>} />
+                      <FormControlLabel value="UNIT_LEAD" control={<Radio size="small" color="primary" />} label={<Typography variant="body2" fontWeight={700} color="primary.main">Unit / Department Lead (HOD)</Typography>} />
+                      <FormControlLabel value="DEPUTY_LEAD" control={<Radio size="small" color="secondary" />} label={<Typography variant="body2" fontWeight={700} color="secondary.main">Deputy Unit Lead</Typography>} />
+                    </RadioGroup>
+                  </FormControl>
+                  {(() => {
+                    const existingLeader = findDepartmentLeader(onboardDept, onboardLeadership);
+                    if (!existingLeader) return null;
+                    const roleLbl = onboardLeadership === 'UNIT_LEAD' ? 'Unit / Department Lead' : 'Deputy Unit Lead';
+                    return (
+                      <Alert severity="warning" sx={{ mt: 1, py: 0.5, fontSize: '0.78rem' }}>
+                        <strong>{existingLeader.firstName} {existingLeader.lastName} ({existingLeader.id})</strong> is currently assigned as <strong>{roleLbl}</strong> for <strong>{onboardDept}</strong>. Clicking Save will ask you to swap leadership to this staff member.
+                      </Alert>
+                    );
+                  })()}
+                </Paper>
+              </Grid>
               <Grid item xs={6}>
                 <TextField select label="Salary Grade Level" name="salaryGrade" size="small" fullWidth defaultValue="L8-Step 1">
                   {['L1-Step 1', 'L1-Step 2', 'L2-Step 1', 'L2-Step 2', 'L3-Step 1', 'L3-Step 2', 'L4-Step 1', 'L4-Step 2', 'L5-Step 1', 'L5-Step 2', 'L6-Step 1', 'L6-Step 2', 'L7-Step 1', 'L7-Step 2', 'L8-Step 1', 'L8-Step 2', 'L9-Step 1', 'L9-Step 2', 'L10-Step 1', 'L10-Step 2', 'L11-Step 1', 'L11-Step 2', 'L12-Step 1', 'L12-Step 2', 'L12-Step 3', 'L12-Step 4'].map(lvl => (
@@ -5032,6 +5150,7 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
             setEditRole(resolvedRole);
             setEditDesignation(actionEmp.designation || actionEmp.role || (PORTFOLIO_MAP[resolvedRole]?.[0] ?? ''));
             setEditDept(actionEmp.department || roleToDeptMap[resolvedRole] || 'OPD');
+            setEditLeadership((actionEmp.unitLeadershipRole as 'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD') || 'NONE');
             setEditProfilePic(actionEmp.profilePicture || null);
           }
           setEditDialogOpen(true);
@@ -5173,6 +5292,34 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                       />
                     )}
                   />
+                </Grid>
+                <Grid item xs={12}>
+                  <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}>
+                    <FormControl component="fieldset" fullWidth>
+                      <FormLabel component="legend" sx={{ fontSize: '0.78rem', fontWeight: 800, color: '#1e3a8a', mb: 0.5 }}>
+                        Unit / Department Leadership Assignment (Independent of Portfolio · Max 1 Lead & 1 Deputy per Department)
+                      </FormLabel>
+                      <RadioGroup
+                        row
+                        value={editLeadership}
+                        onChange={(e) => setEditLeadership(e.target.value as 'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD')}
+                      >
+                        <FormControlLabel value="NONE" control={<Radio size="small" />} label={<Typography variant="body2" fontWeight={600}>Standard Staff</Typography>} />
+                        <FormControlLabel value="UNIT_LEAD" control={<Radio size="small" color="primary" />} label={<Typography variant="body2" fontWeight={700} color="primary.main">Unit / Department Lead (HOD)</Typography>} />
+                        <FormControlLabel value="DEPUTY_LEAD" control={<Radio size="small" color="secondary" />} label={<Typography variant="body2" fontWeight={700} color="secondary.main">Deputy Unit Lead</Typography>} />
+                      </RadioGroup>
+                    </FormControl>
+                    {(() => {
+                      const existingLeader = findDepartmentLeader(editDept, editLeadership, actionEmp?.id);
+                      if (!existingLeader) return null;
+                      const roleLbl = editLeadership === 'UNIT_LEAD' ? 'Unit / Department Lead' : 'Deputy Unit Lead';
+                      return (
+                        <Alert severity="warning" sx={{ mt: 1, py: 0.5, fontSize: '0.78rem' }}>
+                          <strong>{existingLeader.firstName} {existingLeader.lastName} ({existingLeader.id})</strong> is currently assigned as <strong>{roleLbl}</strong> for <strong>{editDept}</strong>. Saving will prompt you to swap unit leadership to this staff member.
+                        </Alert>
+                      );
+                    })()}
+                  </Paper>
                 </Grid>
                 <Grid item xs={6}>
                   <TextField
@@ -6677,6 +6824,48 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
             sx={{ px: 3, py: 1, fontWeight: 800, textTransform: 'none' }}
           >
             Print / Save Payslip (PDF)
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Confirm Unit / Department Leadership Swap Dialog */}
+      <Dialog
+        open={Boolean(leadershipSwapPrompt)}
+        onClose={() => !swappingLeadership && setLeadershipSwapPrompt(null)}
+        maxWidth="xs"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1, color: '#9a3412' }}>
+          <Warning color="warning" /> Swap Department Leadership?
+        </DialogTitle>
+        <DialogContent dividers>
+          {leadershipSwapPrompt && (
+            <Box>
+              <Alert severity="warning" sx={{ mb: 2, borderRadius: 2 }}>
+                <strong>{leadershipSwapPrompt.currentHolder.name}</strong> ({leadershipSwapPrompt.currentHolder.id}) is currently assigned as{' '}
+                <strong>{leadershipSwapPrompt.currentHolder.roleLabel}</strong> for <strong>{leadershipSwapPrompt.currentHolder.department}</strong>.
+              </Alert>
+              <Typography variant="body2" color="text.secondary">
+                Each department can have only <strong>1 Unit Lead</strong> and <strong>1 Deputy Lead</strong>. Confirming will automatically transfer this leadership role from{' '}
+                <strong>{leadershipSwapPrompt.currentHolder.name}</strong> to{' '}
+                <strong>{`${leadershipSwapPrompt.payload.firstName || ''} ${leadershipSwapPrompt.payload.lastName || ''}`.trim() || 'this staff member'}</strong>.
+              </Typography>
+            </Box>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+          <Button onClick={() => setLeadershipSwapPrompt(null)} disabled={swappingLeadership}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="warning"
+            disabled={swappingLeadership}
+            onClick={handleConfirmLeadershipSwap}
+            sx={{ fontWeight: 800, borderRadius: 2 }}
+          >
+            {swappingLeadership ? 'Swapping...' : 'Swap Leadership & Save'}
           </Button>
         </DialogActions>
       </Dialog>

@@ -492,6 +492,11 @@ router.post('/login', async (req, res, next) => {
         firstName: (user as any).firstName || user.staff?.firstName || user.patient?.firstName || '',
         lastName: (user as any).lastName || user.staff?.lastName || user.patient?.lastName || '',
         designation: (user as any).designation || user.staff?.designation || '',
+        unitLeadershipRole: (() => {
+          const meta = loadEmployeeMetadata();
+          const key = user.staff?.employeeId || user.username;
+          return meta[key]?.unitLeadershipRole || 'NONE';
+        })(),
         profilePicture: user.profilePicture,
       },
     });
@@ -1096,6 +1101,11 @@ router.get('/me', authMiddleware, async (req: any, res, next) => {
       firstName: user.patient?.firstName || user.staff?.firstName || '',
       lastName: user.patient?.lastName || user.staff?.lastName || '',
       designation: user.staff?.designation || '',
+      unitLeadershipRole: (() => {
+        const meta = loadEmployeeMetadata();
+        const key = user.staff?.employeeId || user.username;
+        return meta[key]?.unitLeadershipRole || 'NONE';
+      })(),
       profilePicture: user.profilePicture,
     });
   } catch (error) {
