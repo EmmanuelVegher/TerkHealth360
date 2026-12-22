@@ -14,9 +14,35 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth.js';
+import { getAIConfig } from '../utils/openmedAgenticRAG.js';
 
 const router = Router();
 router.use(authMiddleware);
+
+async function getEffectiveGeminiConfig(): Promise<{ apiKey: string; preferredModels: string[]; visionLocalModel: string }> {
+  const aiCfg = await getAIConfig().catch(() => null);
+  const rawKey = (aiCfg?.geminiApiKey || process.env.GEMINI_API_KEY || '').replace(/^["']|["']$/g, '').trim();
+  const preferredModels = Array.from(
+    new Set(
+      [
+        aiCfg?.geminiModel,
+        aiCfg?.geminiModelSecondary,
+        aiCfg?.geminiModelTertiary,
+        process.env.GEMINI_MODEL,
+        'gemini-2.5-flash',
+        'gemini-2.0-flash',
+        'gemini-1.5-flash',
+      ]
+        .map((m) => String(m || '').trim())
+        .filter(Boolean)
+    )
+  );
+  return {
+    apiKey: rawKey,
+    preferredModels,
+    visionLocalModel: String(aiCfg?.visionLocalModel || process.env.OLLAMA_VISION_MODEL || '').trim(),
+  };
+}
 
 function getGeminiApiKey(): string {
   const key = process.env.GEMINI_API_KEY || '';
@@ -29,9 +55,176 @@ function getHFToken(): string {
 }
 
 const MEDGEMMA_MODEL  = 'google/medgemma-1.5-4b-it';
-const GEMINI_MODEL    = 'gemini-3.6-flash';
-const GEMINI_BASE_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GEMINI_MODEL    = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+const GEMINI_FALLBACK_MODELS = Array.from(new Set([
+  GEMINI_MODEL,
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash',
+].filter(Boolean)));
 const HF_URL          = `https://api-inference.huggingface.co/models/${MEDGEMMA_MODEL}`;
+
+// Dynamic Gemini live model discovery cache (15 min TTL) — future-proof against model renames/retirements
+let cachedGeminiModels: { models: string[]; fetchedAt: number; keyPrefix: string } | null = null;
+const GEMINI_DISCOVERY_TTL_MS = 15 * 60 * 1000;
+
+function scoreGeminiVisionModel(id: string): number {
+  const lower = id.toLowerCase();
+  // Exclude non-vision / specialized / deprecated / audio-only / embedding models
+  if (
+    !lower.startsWith('gemini-') ||
+    lower.includes('embedding') ||
+    lower.includes('aqa') ||
+    lower.includes('tts') ||
+    lower.includes('audio') ||
+    lower.includes('imagen') ||
+    lower.includes('veo') ||
+    lower.includes('robotics') ||
+    lower.includes('computer-use') ||
+    lower.includes('bisect') ||
+    lower.includes('customtools')
+  ) {
+    return -1;
+  }
+
+  // Extract major.minor version (e.g. gemini-2.5-flash -> 2.5, gemini-3.0-flash -> 3.0)
+  const verMatch = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
+  const major = verMatch ? parseInt(verMatch[1], 10) : 1;
+  const minor = verMatch && verMatch[2] ? parseInt(verMatch[2], 10) : 0;
+  let score = major * 1000 + minor * 100;
+
+  // Prefer multimodal flash (fast & accurate for medical vision), then pro, then flash-lite
+  const isLite = lower.includes('lite');
+  const isFlash = lower.includes('flash') && !isLite;
+  const isPro = lower.includes('pro');
+  if (isFlash) score += 60;
+  else if (isPro) score += 45;
+  else if (isLite) score += 30;
+  else score += 20;
+
+  // Prefer stable releases over experimental/preview/thinking variants
+  const isExp = lower.includes('exp') || lower.includes('preview') || lower.includes('thinking');
+  if (!isExp) score += 15;
+  if (lower.endsWith('-latest')) score += 5;
+
+  return score;
+}
+
+async function discoverActiveGeminiModels(geminiKey: string): Promise<string[]> {
+  const keyPrefix = geminiKey.slice(0, 12);
+  if (
+    cachedGeminiModels &&
+    cachedGeminiModels.keyPrefix === keyPrefix &&
+    Date.now() - cachedGeminiModels.fetchedAt < GEMINI_DISCOVERY_TTL_MS &&
+    cachedGeminiModels.models.length > 0
+  ) {
+    return cachedGeminiModels.models;
+  }
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKey)}&pageSize=100`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (res.ok) {
+      const data: any = await res.json();
+      const rawModels: any[] = Array.isArray(data?.models) ? data.models : [];
+      const ranked = rawModels
+        .filter((m: any) =>
+          Array.isArray(m?.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent')
+        )
+        .map((m: any) => String(m?.name || '').replace(/^models\//, '').trim())
+        .map((id) => ({ id, score: scoreGeminiVisionModel(id) }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((item) => item.id);
+
+      if (ranked.length > 0) {
+        const uniqueRanked = Array.from(new Set(ranked)).slice(0, 8);
+        cachedGeminiModels = { models: uniqueRanked, fetchedAt: Date.now(), keyPrefix };
+        console.log(`[MedGemma] Dynamically discovered active Gemini models: ${uniqueRanked.join(', ')}`);
+        return uniqueRanked;
+      }
+    }
+  } catch (err: any) {
+    console.warn('[MedGemma] Live Gemini model discovery failed, using fallback list:', err?.message || err);
+  }
+
+  return GEMINI_FALLBACK_MODELS;
+}
+
+const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+const PREFERRED_OLLAMA_VISION_MODELS = [
+  process.env.OLLAMA_VISION_MODEL || '',
+  'medgemma',
+  'llama3.2-vision',
+  'gemma3',
+  'qwen2.5vl',
+  'llava',
+  'minicpm-v',
+  'moondream',
+].filter(Boolean);
+
+async function detectLocalOllamaVisionModel(preferredFromSettings?: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${OLLAMA_BASE_URL}/api/tags`, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    const installed: string[] = (data?.models || []).map((m: any) => String(m?.name || '')).filter(Boolean);
+    if (installed.length === 0) return null;
+    const prefList = Array.from(new Set([preferredFromSettings || '', ...PREFERRED_OLLAMA_VISION_MODELS].filter(Boolean)));
+    for (const pref of prefList) {
+      const hit = installed.find(name => name.toLowerCase().includes(pref.toLowerCase()));
+      if (hit) return hit;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveImageBase64(imageBase64?: string, imageUrl?: string): Promise<{ base64: string; mimeType: string } | null> {
+  if (imageBase64 && imageBase64.length > 50) {
+    let cleanBase64 = imageBase64;
+    let mimeType = 'image/jpeg';
+    if (cleanBase64.includes(';base64,')) {
+      const split = cleanBase64.split(';base64,');
+      mimeType = split[0].replace(/^data:/, '') || 'image/jpeg';
+      cleanBase64 = split[1];
+    } else if (cleanBase64.startsWith('iVBORw0KGgo')) {
+      mimeType = 'image/png';
+    }
+    return { base64: cleanBase64, mimeType };
+  }
+  if (imageUrl) {
+    if (imageUrl.startsWith('data:') && imageUrl.includes(';base64,')) {
+      const split = imageUrl.split(';base64,');
+      const mimeType = split[0].replace(/^data:/, '') || 'image/jpeg';
+      const cleanBase64 = split[1];
+      if (cleanBase64 && cleanBase64.length > 50) return { base64: cleanBase64, mimeType };
+    } else {
+      try {
+        const apiPort = process.env.PORT || 3000;
+        const fullUrl = imageUrl.startsWith('http')
+          ? imageUrl
+          : imageUrl.startsWith('/uploads') || imageUrl.startsWith('/api')
+          ? `http://localhost:${apiPort}${imageUrl}`
+          : `http://localhost:5173${imageUrl.startsWith('/') ? '' : '/'}${imageUrl}`;
+        const imgRes = await fetch(fullUrl, { signal: AbortSignal.timeout(10000) });
+        if (imgRes.ok) {
+          const imgBuf   = await imgRes.arrayBuffer();
+          const b64      = Buffer.from(imgBuf).toString('base64');
+          const mimeType = imgRes.headers.get('content-type') || 'image/jpeg';
+          return { base64: b64, mimeType };
+        }
+      } catch {
+        // ignore fetch error
+      }
+    }
+  }
+  return null;
+}
 
 // ── Detect active mode ────────────────────────────────────────────────────────
 function getActiveMode(): 'GEMINI' | 'HF' | 'SIMULATION' {
@@ -43,15 +236,25 @@ function getActiveMode(): 'GEMINI' | 'HF' | 'SIMULATION' {
 }
 
 // ── 1. GET /api/medgemma/status ───────────────────────────────────────────────
-router.get('/status', (_req: Request, res: Response) => {
-  const mode = getActiveMode();
-  const geminiKey = getGeminiApiKey();
+router.get('/status', async (_req: Request, res: Response) => {
+  const effectiveCfg = await getEffectiveGeminiConfig();
+  const localOllamaModel = await detectLocalOllamaVisionModel(effectiveCfg.visionLocalModel);
+  const geminiKey = effectiveCfg.apiKey;
   const hfToken = getHFToken();
+  const mode = localOllamaModel
+    ? 'LOCAL_OLLAMA'
+    : (geminiKey && geminiKey.length > 10)
+    ? 'GEMINI'
+    : (hfToken && hfToken.length > 10)
+    ? 'HF'
+    : 'OFFLINE';
   res.json({
     success: true,
-    model:   mode === 'GEMINI' ? GEMINI_MODEL : MEDGEMMA_MODEL,
-    version: '2.0',
+    model:   localOllamaModel || (mode === 'GEMINI' ? (effectiveCfg.preferredModels[0] || GEMINI_MODEL) : MEDGEMMA_MODEL),
+    version: '2.2',
     mode,
+    hasLocalOllama: Boolean(localOllamaModel),
+    localOllamaModel,
     hasGeminiKey: Boolean(geminiKey),
     hasHFToken:   Boolean(hfToken),
     capabilities: [
@@ -66,11 +269,13 @@ router.get('/status', (_req: Request, res: Response) => {
       'Longitudinal Imaging Comparison',
       'FHIR-based health record understanding',
     ],
-    message: mode === 'GEMINI'
-      ? `🟢 Gemini 2.0 Flash active — real AI medical reasoning enabled (free tier)`
+    message: localOllamaModel
+      ? `🟢 Local Offline Vision AI (${localOllamaModel}) active — 100% offline, zero internet required`
+      : mode === 'GEMINI'
+      ? `🟢 Gemini Vision active — cloud AI medical reasoning enabled`
       : mode === 'HF'
       ? `🟡 HuggingFace token set — attempting MedGemma 1.5 4B`
-      : `🟡 No API key configured — running in clinical simulation mode. Add GEMINI_API_KEY to .env for live AI.`,
+      : `🟡 No local Ollama vision model or API key configured — install Ollama vision (e.g. llama3.2-vision or medgemma) for 100% offline AI.`,
   });
 });
 
@@ -95,55 +300,90 @@ router.post('/analyze', async (req: any, res: Response) => {
     const mod       = modality.toUpperCase();
     const proc      = procedure;
     const startTime = Date.now();
-    const mode      = getActiveMode();
+    const effectiveCfg = await getEffectiveGeminiConfig();
+    const geminiKey = effectiveCfg.apiKey;
+    const hfToken = getHFToken();
+    const mode: 'GEMINI' | 'HF' | 'SIMULATION' = (geminiKey && geminiKey.length > 10)
+      ? 'GEMINI'
+      : (hfToken && hfToken.length > 10)
+      ? 'HF'
+      : 'SIMULATION';
+    const userPrompt = prompt || buildClinicalPrompt(mod, proc, patientContext);
+    const resolvedImg = await resolveImageBase64(imageBase64, imageUrl);
 
-    // ── GEMINI 2.0 FLASH ─────────────────────────────────────────────────────
+    // ── PRIORITY 1: LOCAL OFFLINE OLLAMA VISION (100% OFFLINE / NO INTERNET) ──
+    const localOllamaModel = await detectLocalOllamaVisionModel(effectiveCfg.visionLocalModel);
+    if (localOllamaModel) {
+      try {
+        const userMessage: any = {
+          role: 'user',
+          content: userPrompt,
+        };
+        if (resolvedImg?.base64) {
+          userMessage.images = [resolvedImg.base64];
+        }
+        const ollamaRes = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: localOllamaModel,
+            stream: false,
+            options: { temperature: 0.1, num_predict: 1000 },
+            messages: [
+              { role: 'system', content: buildMedicalSystemPrompt() },
+              userMessage,
+            ],
+          }),
+          signal: AbortSignal.timeout(180000),
+        });
+
+        if (ollamaRes.ok) {
+          const ollamaData: any = await ollamaRes.json();
+          const rawText = ollamaData?.message?.content || ollamaData?.response || '';
+          if (rawText && rawText.trim().length > 10) {
+            const parsed = parseRadiologyReport(rawText, mod);
+            const processingTime = parseFloat(((Date.now() - startTime) / 1000).toFixed(2));
+            return res.json({
+              success: true,
+              mode: 'LIVE_LOCAL_OLLAMA',
+              model: localOllamaModel,
+              hasImageInput: Boolean(resolvedImg?.base64),
+              modality: parsed.modality || getModeLabel(mod),
+              findings: parsed.findings || rawText,
+              impression: parsed.impression,
+              recommendations: parsed.recommendations,
+              confidence: parsed.confidence,
+              flags: parsed.flags,
+              processingTime,
+              rawResponse: rawText,
+            });
+          }
+        } else {
+          const errTxt = await ollamaRes.text().catch(() => '');
+          console.warn(`[MedGemma] Local Ollama (${localOllamaModel}) returned ${ollamaRes.status}: ${errTxt.slice(0, 200)}`);
+        }
+      } catch (ollamaErr: any) {
+        console.warn(`[MedGemma] Local Ollama (${localOllamaModel}) error:`, ollamaErr?.message || ollamaErr);
+      }
+    }
+
+    // ── PRIORITY 2: GOOGLE AI STUDIO GEMINI VISION (WITH LIVE MODEL DISCOVERY) ──
     if (mode === 'GEMINI') {
       try {
-        const geminiKey = getGeminiApiKey();
-        const userPrompt = prompt || buildClinicalPrompt(mod, proc, patientContext);
-
-        // Build Gemini parts — include image if available
+        // Build multimodal parts — camelCase inlineData + role:'user' works on both AI Studio & Vertex AI
         const parts: any[] = [];
-
-        // 1. First priority: direct imageBase64 from frontend
-        if (imageBase64 && imageBase64.length > 50) {
-          let cleanBase64 = imageBase64;
-          let mimeType = 'image/jpeg';
-          if (cleanBase64.includes(';base64,')) {
-            const split = cleanBase64.split(';base64,');
-            mimeType = split[0].replace(/^data:/, '') || 'image/jpeg';
-            cleanBase64 = split[1];
-          } else if (cleanBase64.startsWith('iVBORw0KGgo')) {
-            mimeType = 'image/png';
-          }
-          parts.push({ inline_data: { mime_type: mimeType, data: cleanBase64 } });
-        } else if (imageUrl) {
-          // 2. Second priority: imageUrl (resolve relative paths if needed)
-          try {
-            const fullUrl = imageUrl.startsWith('http')
-              ? imageUrl
-              : `http://localhost:5173${imageUrl.startsWith('/') ? '' : '/'}${imageUrl}`;
-            const imgRes = await fetch(fullUrl, { signal: AbortSignal.timeout(10000) });
-            if (imgRes.ok) {
-              const imgBuf   = await imgRes.arrayBuffer();
-              const b64      = Buffer.from(imgBuf).toString('base64');
-              const mimeType = imgRes.headers.get('content-type') || 'image/jpeg';
-              parts.push({ inline_data: { mime_type: mimeType, data: b64 } });
-            }
-          } catch {
-            // Image fetch failed — text-only reasoning
-          }
+        if (resolvedImg?.base64) {
+          parts.push({ inlineData: { mimeType: resolvedImg.mimeType, data: resolvedImg.base64 } });
         }
 
         // Add the user prompt (system instruction is separate)
         parts.push({ text: userPrompt });
 
         const geminiBody = {
-          system_instruction: {
+          systemInstruction: {
             parts: [{ text: buildMedicalSystemPrompt() }]
           },
-          contents: [{ parts }],
+          contents: [{ role: 'user', parts }],
           generationConfig: {
             temperature:     0.1,
             maxOutputTokens: 1200,
@@ -157,19 +397,57 @@ router.post('/analyze', async (req: any, res: Response) => {
           ],
         };
 
-        const geminiRes = await fetch(`${GEMINI_BASE_URL}?key=${geminiKey}`, {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body:    JSON.stringify(geminiBody),
-          signal:  AbortSignal.timeout(60000),
-        });
+        // Always try Google AI Studio first with dynamic live /v1beta/models discovery
+        const discoveredModels = await discoverActiveGeminiModels(geminiKey);
+        const candidateModels = Array.from(new Set([...discoveredModels, ...effectiveCfg.preferredModels]));
+        let geminiData: any = null;
+        let usedModel = candidateModels[0] || GEMINI_MODEL;
+        let lastErr = '';
 
-        if (!geminiRes.ok) {
+        for (const candidateModel of candidateModels) {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+          const geminiRes = await fetch(url, {
+            method:  'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body:    JSON.stringify(geminiBody),
+            signal:  AbortSignal.timeout(60000),
+          });
+          if (geminiRes.ok) {
+            geminiData = await geminiRes.json();
+            usedModel = candidateModel;
+            break;
+          }
           const errText = await geminiRes.text();
-          throw new Error(`Gemini API ${geminiRes.status}: ${errText.slice(0, 300)}`);
+          lastErr = `AI Studio (${candidateModel}) ${geminiRes.status}: ${errText.slice(0, 300)}`;
+          console.warn(`[MedGemma] ${lastErr}`);
         }
 
-        const geminiData = await geminiRes.json();
+        // Secondary fallback: if AI Studio rejected an AQ.* key, also try Vertex AI Express
+        if (!geminiData && geminiKey.startsWith('AQ.')) {
+          const vertexModels = Array.from(new Set(['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', ...effectiveCfg.preferredModels]));
+          for (const candidateModel of vertexModels) {
+            const url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${candidateModel}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+            const geminiRes = await fetch(url, {
+              method:  'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body:    JSON.stringify(geminiBody),
+              signal:  AbortSignal.timeout(60000),
+            });
+            if (geminiRes.ok) {
+              geminiData = await geminiRes.json();
+              usedModel = candidateModel;
+              break;
+            }
+            const errText = await geminiRes.text();
+            lastErr = `Vertex AI Express (${candidateModel}) ${geminiRes.status}: ${errText.slice(0, 300)}`;
+            console.warn(`[MedGemma] ${lastErr}`);
+          }
+        }
+
+        if (!geminiData) {
+          throw new Error(lastErr || 'All Gemini models failed');
+        }
+
         const rawText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
 
         if (!rawText) throw new Error('Gemini returned empty response');
@@ -181,7 +459,7 @@ router.post('/analyze', async (req: any, res: Response) => {
         return res.json({
           success:        true,
           mode:           'LIVE_GEMINI_2.0_FLASH',
-          model:          GEMINI_MODEL,
+          model:          usedModel,
           hasImageInput:  hasImage,
           modality:       parsed.modality || getModeLabel(mod),
           findings:       parsed.findings || rawText,
@@ -396,60 +674,21 @@ function getModeLabel(mod: string): string {
   return mod || 'Diagnostic Imaging';
 }
 
-function buildSimulatedResult(mod: string, proc: string, _ctx: string, processingTime: number, mode: string) {
-  const p = proc.toLowerCase();
-  const m = mod.toUpperCase();
-  const isXray = m.includes('X-RAY') || m === 'CR' || m === 'DR' || p.includes('chest') || p.includes('x-ray');
-  const isUS   = m.includes('US')    || m.includes('ULTRASOUND')  || p.includes('ultrasound') || p.includes('doppler');
-  const isCT   = m.includes('CT')    || p.includes('computed');
-  const isMRI  = m.includes('MRI')   || m === 'MR'                || p.includes('mri');
-
-  const sim = isXray ? {
-    modality: 'Digital Radiography (X-Ray)',
-    findings: `Chest radiograph (PA projection). Lung fields are clear bilaterally with no evidence of consolidation, lobar collapse, or pleural effusion. Cardiothoracic ratio is within normal limits at 0.46. Mediastinal contours are normal. Trachea is central. Hila are of normal size and position. Costophrenic angles are acute bilaterally. No pneumothorax identified. Bony thorax is intact with no rib fractures or lytic lesions.`,
-    impression: 'Chest radiograph — No acute cardiopulmonary pathology. Stable study.',
-    recommendations: 'Correlate with clinical history and physical examination. Radiologist sign-off required before clinical release.',
-    confidence: 88, flags: [] as string[],
-  } : isUS ? {
-    modality: 'Diagnostic Ultrasound',
-    findings: `Abdominal ultrasound. Liver: normal in size (craniocaudal span 14.8 cm), homogeneous echogenicity. No focal hepatic lesion. Portal vein patent. Gallbladder: normal wall thickness (2 mm), no cholelithiasis. CBD measures 4 mm. Spleen: not enlarged (8.9 cm). Both kidneys normal in size and corticomedullary differentiation. No hydronephrosis or calculi. No free intraperitoneal fluid.`,
-    impression: 'Ultrasound — No acute sonographic abnormality identified.',
-    recommendations: 'Clinical correlation recommended. Follow-up ultrasound if symptoms persist.',
-    confidence: 91, flags: [] as string[],
-  } : isCT ? {
-    modality: 'Computed Tomography (CT)',
-    findings: `CT study reviewed. No haemorrhage, oedema, or mass effect. Parenchymal density normal for age. Vascular structures demonstrate normal calibre and patency. No lymphadenopathy. Osseous structures within normal limits.`,
-    impression: 'CT — No acute pathology identified on primary analysis.',
-    recommendations: 'Formal radiologist report mandatory before clinical release.',
-    confidence: 84, flags: ['⚠️ Radiologist verification required'] as string[],
-  } : isMRI ? {
-    modality: 'Magnetic Resonance Imaging (MRI)',
-    findings: `MRI multisequence acquisition reviewed. No restricted diffusion on DWI/ADC. No abnormal T2/FLAIR signal. No enhancing lesion on post-contrast series. Grey-white matter differentiation preserved. Corpus callosum intact. Posterior fossa structures normal.`,
-    impression: 'MRI — No acute intracranial pathology. Stable neuroimaging.',
-    recommendations: 'Clinical correlation required. Consider gadolinium-enhanced MRI if clinically indicated.',
-    confidence: 90, flags: [] as string[],
-  } : {
-    modality: getModeLabel(mod),
-    findings: `Diagnostic imaging study (${proc || 'unspecified'}) reviewed. No gross pathological features identified on primary AI pattern recognition analysis.`,
-    impression: 'AI-assisted review complete. No significant abnormality detected. Radiologist interpretation required.',
-    recommendations: 'Radiologist sign-off mandatory prior to clinical communication.',
-    confidence: 82, flags: ['⚠️ Radiologist verification required'] as string[],
-  };
-
-  const notice = mode === 'SIMULATION_NO_KEY'
-    ? 'Add GEMINI_API_KEY to backend .env for free real AI analysis.'
-    : mode === 'SIMULATION_GEMINI_ERROR'
-    ? 'Gemini API call failed — using clinical simulation fallback. Check GEMINI_API_KEY validity.'
-    : 'AI API temporarily unavailable — using clinical simulation fallback.';
-
+function buildSimulatedResult(mod: string, _proc: string, _ctx: string, processingTime: number, _reason: string) {
   return {
     success: true,
-    mode,
-    model: 'Clinical-Simulation-Engine',
-    simulated: true,
-    ...sim,
+    mode: 'OFFLINE_UNAVAILABLE',
+    model: 'None (Manual Reporting Mode)',
+    simulated: false,
+    unavailable: true,
+    modality: getModeLabel(mod),
+    findings: '',
+    impression: '',
+    recommendations: '',
+    confidence: 0,
+    flags: [] as string[],
     processingTime: parseFloat(processingTime.toFixed(2)),
-    notice,
+    notice: 'Offline Vision AI Unavailable — Please Enter or Dictate Findings Manually.',
   };
 }
 

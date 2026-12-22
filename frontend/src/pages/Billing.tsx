@@ -4761,7 +4761,7 @@ const Billing = () => {
           <Stack direction="row" spacing={1.5} alignItems="center">
             {loading && <LinearProgress sx={{ width: 80, borderRadius: 2 }} />}
             <Tooltip title="Refresh Page Data">
-              <IconButton onClick={fetchAll} sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)', '&:hover': { bgcolor: 'rgba(255,255,255,0.25)' } }}>
+              <IconButton onClick={() => fetchAll()} sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)', '&:hover': { bgcolor: 'rgba(255,255,255,0.25)' } }}>
                 <Refresh />
               </IconButton>
             </Tooltip>

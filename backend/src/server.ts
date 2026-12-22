@@ -44,7 +44,7 @@ import emergencyRoutes from './routes/emergency.js';
 import billingRoutes from './routes/billing.js';
 import inventoryRoutes from './routes/inventory.js';
 import financeRoutes from './routes/finance.js';
-import hrRoutes from './routes/hr.js';
+import hrRoutes, { hydrateHRStateFromDb } from './routes/hr.js';
 import assetsRoutes from './routes/assets.js';
 import crmRoutes from './routes/crm.js';
 import dmsRoutes from './routes/dms.js';
@@ -414,6 +414,7 @@ async function bootstrap() {
   // Background initialization
   try {
     await ensureSchemaSync().catch((e) => console.warn('[SchemaSync] Non-fatal check error:', e.message));
+    await hydrateHRStateFromDb().catch((e) => console.warn('[HRStateStore] Non-fatal hydration error:', e.message));
 
     setPhase('banks', 'running');
     await prepopulateBanks().catch(() => {});

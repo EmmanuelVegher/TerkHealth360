@@ -1989,7 +1989,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
             </Typography>
           </Box>
           <Stack direction="row" spacing={1}>
-            <Button variant="outlined" startIcon={<Refresh />} onClick={fetchData} sx={{ borderColor: PRIMARY, color: PRIMARY, fontWeight: 700 }}>Refresh</Button>
+            <Button variant="outlined" startIcon={<Refresh />} onClick={() => fetchData()} sx={{ borderColor: PRIMARY, color: PRIMARY, fontWeight: 700 }}>Refresh</Button>
             <Button variant="contained" startIcon={<LocalAtm />} onClick={handleRunPayroll} sx={{ bgcolor: PRIMARY, fontWeight: 700 }}>Run Monthly Payroll</Button>
           </Stack>
         </Box>
@@ -3419,7 +3419,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
               <Typography variant="subtitle1" sx={{ fontWeight: 900, fontFamily: "'Plus Jakarta Sans', sans-serif", lineHeight: 1.2 }}>👥 Staff Self-Service Workspace</Typography>
               <Typography variant="caption" sx={{ opacity: 0.85, fontWeight: 500 }}>Simulated Employee Portal · Clock Logs · Leave Requests · Timesheet Submissions</Typography>
             </Box>
-            <Tooltip title="Refresh Logs"><IconButton onClick={fetchData} size="small" sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)' }}><Refresh fontSize="small" /></IconButton></Tooltip>
+            <Tooltip title="Refresh Logs"><IconButton onClick={() => fetchData()} size="small" sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)' }}><Refresh fontSize="small" /></IconButton></Tooltip>
           </Stack>
         </Box>
         <Box sx={{ p: 2, flex: 1, overflow: 'auto' }}>
@@ -3441,7 +3441,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
               <Typography variant="subtitle1" sx={{ fontWeight: 900, fontFamily: "'Plus Jakarta Sans', sans-serif", lineHeight: 1.2 }}>⛪ Episcopal Authority Desk</Typography>
               <Typography variant="caption" sx={{ opacity: 0.85, fontWeight: 500 }}>Central Treasury Disbursement Authorizations & Sign-off Clearance</Typography>
             </Box>
-            <Tooltip title="Refresh Treasury Logs"><IconButton onClick={fetchData} size="small" sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)' }}><Refresh fontSize="small" /></IconButton></Tooltip>
+            <Tooltip title="Refresh Treasury Logs"><IconButton onClick={() => fetchData()} size="small" sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)' }}><Refresh fontSize="small" /></IconButton></Tooltip>
           </Stack>
         </Box>
         <Box sx={{ p: 2, flex: 1, overflow: 'auto' }}>
@@ -3474,7 +3474,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
           <Stack direction="row" spacing={1} alignItems="center">
             {loading && <LinearProgress sx={{ width: 60, borderRadius: 2 }} />}
             <Tooltip title="Refresh HR Logs">
-              <IconButton onClick={fetchData} size="small" sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)', p: 0.6 }}>
+              <IconButton onClick={() => fetchData()} size="small" sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)', p: 0.6 }}>
                 <Refresh sx={{ fontSize: 16 }} />
               </IconButton>
             </Tooltip>

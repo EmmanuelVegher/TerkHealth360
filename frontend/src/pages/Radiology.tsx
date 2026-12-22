@@ -21,6 +21,7 @@ import { api, API_BASE_URL } from '../services/api';
 import { alpha, useTheme } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { isUserRadiologyStaff } from '../utils/roleUtils';
 import { QuickAppointmentModal } from '../components/QuickAppointmentModal';
 import { TerminologyAutocomplete } from '../components/TerminologyAutocomplete';
@@ -277,6 +278,11 @@ export default function Radiology() {
   const navigate = useNavigate();
   const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN' || (user?.designation || '').toLowerCase().includes('admin');
   const isRadiologist = isUserRadiologyStaff(user) || isAdmin;
+  const userRoleForBilling = `${user?.role || ''} ${(user?.roles || []).join(' ')} ${user?.designation || ''}`.toLowerCase();
+  const canCollectRadiologyPayment =
+    userRoleForBilling.includes('cashier') ||
+    userRoleForBilling.includes('billing') ||
+    userRoleForBilling.includes('revenue');
   const [tab, setTab] = useState(0);
   const [loading, setLoading] = useState(false);
 
@@ -591,15 +597,19 @@ export default function Radiology() {
       setAiAnalysisOrderId(targetOrder.id);
       setAiAnalysisLoading(false);
 
-      const isLive = data.mode === 'LIVE_GEMINI_2.0_FLASH' || data.mode === 'LIVE_MEDGEMMA_1.5';
-      const modeLabel = data.mode === 'LIVE_GEMINI_2.0_FLASH'
-        ? '🟢 Gemini 2.0 Flash'
+      const isLive = data.mode === 'LIVE_LOCAL_OLLAMA' || data.mode === 'LIVE_GEMINI_2.0_FLASH' || data.mode === 'LIVE_MEDGEMMA_1.5';
+      const modeLabel = data.mode === 'LIVE_LOCAL_OLLAMA'
+        ? `🟢 Local Offline AI (${data.model || 'Ollama'})`
+        : data.mode === 'LIVE_GEMINI_2.0_FLASH'
+        ? '🟢 Gemini Vision'
         : data.mode === 'LIVE_MEDGEMMA_1.5'
         ? '🟢 MedGemma 1.5 Live'
-        : '🟡 Simulation';
+        : 'Offline Vision AI Unavailable';
       enqueueSnackbar(
-        `🧠 ${modeLabel}: Analysis complete for ${patName || 'patient'} — ${result.confidence}% confidence`,
-        { variant: isLive ? 'success' : 'info' }
+        isLive
+          ? `🧠 ${modeLabel}: Analysis complete for ${patName || 'patient'} — ${result.confidence}% confidence`
+          : 'Offline Vision AI Unavailable — Please Enter or Dictate Findings Manually.',
+        { variant: isLive ? 'success' : 'warning' }
       );
 
       if (data.notice) {
@@ -697,7 +707,7 @@ export default function Radiology() {
   // Scan Acquisition Modal States
   const [acqModalOpen, setAcqModalOpen] = useState(false);
   const [selectedAcqOrder, setSelectedAcqOrder] = useState<RadiologyOrder | null>(null);
-  const [acqPreset, setAcqPreset] = useState<string>('/scans/chest_xray_dicom.png');
+  const [acqPreset, setAcqPreset] = useState<string>('');
   const [acqCustomUrl, setAcqCustomUrl] = useState<string>('');
   const [acqCustomFileName, setAcqCustomFileName] = useState<string>('');
   const [acqDeviceAe, setAcqDeviceAe] = useState<string>('MOD-DEFAULT-01');
@@ -906,7 +916,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
   const [annotations, setAnnotations] = useState<{ x: number; y: number; text: string }[]>([]);
   const [isDrawing, setIsDrawing] = useState(false);
   const [dictationActive, setDictationActive] = useState(false);
-  const [selectedSeries, setSelectedSeries] = useState<string>('/scans/ct_brain_dicom.png');
+  const [selectedSeries, setSelectedSeries] = useState<string>('');
 
   // 🌐 Online/Offline detection — AI Analysis button only available when online
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -925,7 +935,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
   const [usAiResult, setUsAiResult] = useState<null | {
     modality: string; findings: string; impression: string; recommendations: string;
     confidence: number; flags: string[]; processingTime: number;
-    mode?: string; simulated?: boolean; notice?: string; apiError?: string;
+    mode?: string; model?: string; simulated?: boolean; notice?: string; apiError?: string;
   }>(null);
   const [usAiLoading, setUsAiLoading] = useState(false);
 
@@ -933,7 +943,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
   const [xrAiResult, setXrAiResult] = useState<null | {
     modality: string; findings: string; impression: string; recommendations: string;
     confidence: number; flags: string[]; processingTime: number;
-    mode?: string; simulated?: boolean; notice?: string; apiError?: string;
+    mode?: string; model?: string; simulated?: boolean; notice?: string; apiError?: string;
   }>(null);
   const [xrAiLoading, setXrAiLoading] = useState(false);
 
@@ -1441,8 +1451,8 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
     return { Authorization: token ? `Bearer ${token}` : '' };
   };
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [catRes, ordRes, equipRes, incRes, auditRes, patRes, termRes] = await Promise.all([
         axios.get(`${API}/catalog`, { headers: getHeaders() }).catch(() => ({ data: [] })),
@@ -1487,13 +1497,18 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
     } catch (err) {
       console.error('[Radiology] Error loading radiology workspace:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [enqueueSnackbar]);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  // Live SSE auto-refresh (silent, flicker-free) so Cashier payments immediately unlock scans
+  useLiveDataRefresh(() => {
+    fetchData(true);
+  }, ['billing', 'radiology', 'visits']);
 
   // Real-time LIMS Patient Lab Audit when Vetting Desk Opens or Order Active
   useEffect(() => {
@@ -1746,7 +1761,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
       defaultDose = 0.0;
     }
 
-    setAcqPreset(defaultUrl);
+    setAcqPreset('');
     setAcqCustomUrl('');
     setAcqCustomFileName('');
     setAcqDeviceAe(defaultAe);
@@ -2239,28 +2254,41 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                                   </Button>
                                 </span>
                               </Tooltip>
-                              <Tooltip title="Confirm Patient Cashier or HMO Payment">
-                                <Button
-                                  size="small"
-                                  variant="contained"
-                                  color="warning"
-                                  startIcon={<Receipt />}
-                                  onClick={() => {
-                                    setTargetPaymentOrder(order);
-                                    setPaymentModalOpen(true);
-                                  }}
-                                  sx={{
-                                    fontWeight: 700,
-                                    textTransform: 'none',
-                                    fontSize: '0.72rem',
-                                    bgcolor: '#f59f00',
-                                    color: '#fff',
-                                    '&:hover': { bgcolor: '#d97706' }
-                                  }}
-                                >
-                                  Confirm Payment
-                                </Button>
-                              </Tooltip>
+                              {canCollectRadiologyPayment ? (
+                                <Tooltip title="Confirm Patient Cashier or HMO Payment">
+                                  <Button
+                                    size="small"
+                                    variant="contained"
+                                    color="warning"
+                                    startIcon={<Receipt />}
+                                    onClick={() => {
+                                      setTargetPaymentOrder(order);
+                                      setPaymentModalOpen(true);
+                                    }}
+                                    sx={{
+                                      fontWeight: 700,
+                                      textTransform: 'none',
+                                      fontSize: '0.72rem',
+                                      bgcolor: '#f59f00',
+                                      color: '#fff',
+                                      '&:hover': { bgcolor: '#d97706' }
+                                    }}
+                                  >
+                                    Confirm Payment
+                                  </Button>
+                                </Tooltip>
+                              ) : (
+                                <Tooltip title="Payment must be collected by a Cashier at the Billing Desk before scan acquisition unlocks">
+                                  <Chip
+                                    icon={<Receipt sx={{ fontSize: '14px !important' }} />}
+                                    label="Awaiting Cashier Payment"
+                                    color="warning"
+                                    variant="outlined"
+                                    size="small"
+                                    sx={{ fontWeight: 800, fontSize: '0.7rem' }}
+                                  />
+                                </Tooltip>
+                              )}
                             </Stack>
                           );
                         }
@@ -2403,7 +2431,10 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
     const patientMrn = activeOrder?.patient?.patientNumber || 'FFH-PT-98012';
     const studyName = activeOrder?.catalogItem?.name || 'CT Brain High Resolution Non-Contrast';
     const orderNum = activeOrder?.orderNumber || 'ORD-RAD-635320';
-    const currentScanImg = selectedSeries || activeOrder?.pacsStudies?.[0]?.pacsUrl || '/scans/ct_brain_dicom.png';
+    const latestActivePacsUrl = activeOrder?.pacsStudies?.[activeOrder.pacsStudies.length - 1]?.pacsUrl || activeOrder?.pacsStudies?.[0]?.pacsUrl || '';
+    const currentScanImg = (selectedSeries && !selectedSeries.startsWith('blob:'))
+      ? selectedSeries
+      : (latestActivePacsUrl && !latestActivePacsUrl.startsWith('blob:') ? latestActivePacsUrl : '');
 
     // Retrieve AI analysis specifically for THIS patient study and image series.
     // studyKey is the only authoritative lookup — loose orderId fallbacks caused cross-patient result leakage.
@@ -2430,13 +2461,8 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                   setSelectedOrder(found);
                   setAiAnalysisResult(null);
                   setAiAnalysisOrderId(null);
-                  const targetScanUrl = found.pacsStudies?.[0]?.pacsUrl ||
-                    ((found.catalogItem?.name || '').toLowerCase().includes('chest') || found.catalogItem?.modality === 'X-RAY'
-                      ? '/scans/chest_xray_dicom.png'
-                      : (found.catalogItem?.name || '').toLowerCase().includes('ultrasound')
-                      ? '/scans/ultrasound_abdo.png'
-                      : '/scans/ct_brain_dicom.png');
-                  setSelectedSeries(targetScanUrl);
+                  const targetScanUrl = found.pacsStudies?.[found.pacsStudies.length - 1]?.pacsUrl || found.pacsStudies?.[0]?.pacsUrl || '';
+                  setSelectedSeries(targetScanUrl && !targetScanUrl.startsWith('blob:') ? targetScanUrl : '');
                 }
               }}
               sx={{
@@ -2651,18 +2677,39 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                 <Typography variant="caption" sx={{ color: '#38bdf8', display: 'block' }}>Slice: 24 / 48 · High-Res DICOM</Typography>
               </Box>
 
-              <Box
-                component="img"
-                src={currentScanImg}
-                alt="Radiology Study DICOM View"
-                sx={{
-                  maxHeight: '100%',
-                  maxWidth: '100%',
-                  transform: `scale(${zoom / 100}) rotate(${rotation}deg)`,
-                  filter: `contrast(${contrast}%) brightness(${brightness}%) ${invert ? 'invert(1)' : ''}`,
-                  transition: 'transform 0.1s'
-                }}
-              />
+              {currentScanImg ? (
+                <Box
+                  component="img"
+                  src={currentScanImg}
+                  alt="Radiology Study DICOM View"
+                  sx={{
+                    maxHeight: '100%',
+                    maxWidth: '100%',
+                    transform: `scale(${zoom / 100}) rotate(${rotation}deg)`,
+                    filter: `contrast(${contrast}%) brightness(${brightness}%) ${invert ? 'invert(1)' : ''}`,
+                    transition: 'transform 0.1s'
+                  }}
+                />
+              ) : (
+                <Box sx={{ textAlign: 'center', px: 4, py: 6, zIndex: 5 }}>
+                  <PersonalVideo sx={{ fontSize: 56, color: '#475569', mb: 1.5 }} />
+                  <Typography variant="subtitle1" fontWeight={800} color="#e2e8f0" mb={0.5}>
+                    No DICOM Scan Uploaded for {patientName} Yet
+                  </Typography>
+                  <Typography variant="caption" color="#94a3b8" display="block" mb={2}>
+                    Upload the patient's actual DICOM / X-Ray / Ultrasound image or capture from your connected scanner before signing the report.
+                  </Typography>
+                  <Button
+                    variant="contained"
+                    size="small"
+                    startIcon={<Sensors />}
+                    onClick={handleOpenConnectModal}
+                    sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                  >
+                    Connect Scanner / Upload Patient Scan
+                  </Button>
+                </Box>
+              )}
 
               {annotations.map((ann, index) => (
                 <Box key={index} sx={{ position: 'absolute', top: ann.y, left: ann.x, pointerEvents: 'none' }}>
@@ -2767,16 +2814,17 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                       {/* Live vs Simulation mode badge */}
                       <Chip
                         label={
-                          displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' ? '🟢 Gemini 2.0 Flash'
+                          displayedAiResult.mode === 'LIVE_LOCAL_OLLAMA' ? `🟢 Local Offline AI`
+                          : displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' ? '🟢 Gemini Vision'
                           : displayedAiResult.mode === 'LIVE_MEDGEMMA_1.5' ? '🟢 MedGemma 1.5'
                           : '🟡 SIMULATION'
                         }
                         size="small"
                         sx={{
-                          bgcolor: (displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || displayedAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#052e16' : '#1c1c00',
-                          color:   (displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || displayedAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#4ade80' : '#fbbf24',
+                          bgcolor: (displayedAiResult.mode === 'LIVE_LOCAL_OLLAMA' || displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || displayedAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#052e16' : '#1c1c00',
+                          color:   (displayedAiResult.mode === 'LIVE_LOCAL_OLLAMA' || displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || displayedAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#4ade80' : '#fbbf24',
                           fontWeight: 800, fontSize: '0.6rem', height: 20, border: '1px solid',
-                          borderColor: (displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || displayedAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#166534' : '#92400e',
+                          borderColor: (displayedAiResult.mode === 'LIVE_LOCAL_OLLAMA' || displayedAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || displayedAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#166534' : '#92400e',
                         }}
                       />
                     </Stack>
@@ -2789,21 +2837,35 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                     )}
                   </Box>
 
-                  <Box sx={{ bgcolor: '#0a0f1a', p: 1.5, borderRadius: 1.5, border: '1px solid #1e293b' }}>
-                    <Typography variant="caption" sx={{ color: '#93c5fd', fontWeight: 800, display: 'block', mb: 0.5, letterSpacing: '0.06em' }}>AI FINDINGS</Typography>
-                    <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.6, display: 'block' }}>{displayedAiResult.findings}</Typography>
-                  </Box>
+                  {displayedAiResult.mode === 'OFFLINE_UNAVAILABLE' || !displayedAiResult.findings ? (
+                    <Alert
+                      severity="warning"
+                      sx={{ fontSize: '0.74rem', bgcolor: '#1c1917', border: '1px solid #92400e', color: '#fde68a', '& .MuiAlert-icon': { color: '#fbbf24' } }}
+                    >
+                      <strong>Offline Vision AI Unavailable — Please Enter or Dictate Findings Manually.</strong>
+                      <Typography variant="caption" display="block" sx={{ color: '#cbd5e1', mt: 0.5, fontSize: '0.66rem' }}>
+                        No local Ollama vision model or internet AI connection was detected. Please enter or dictate your radiological findings manually before signing off this study.
+                      </Typography>
+                    </Alert>
+                  ) : (
+                    <>
+                      <Box sx={{ bgcolor: '#0a0f1a', p: 1.5, borderRadius: 1.5, border: '1px solid #1e293b' }}>
+                        <Typography variant="caption" sx={{ color: '#93c5fd', fontWeight: 800, display: 'block', mb: 0.5, letterSpacing: '0.06em' }}>AI FINDINGS</Typography>
+                        <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.6, display: 'block' }}>{displayedAiResult.findings}</Typography>
+                      </Box>
 
-                  <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
-                    <Box sx={{ bgcolor: '#0a0f1a', p: 1.2, borderRadius: 1.5, border: '1px solid #1e293b' }}>
-                      <Typography variant="caption" sx={{ color: '#818cf8', fontWeight: 800, display: 'block', mb: 0.4, letterSpacing: '0.06em' }}>IMPRESSION</Typography>
-                      <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block' }}>{displayedAiResult.impression}</Typography>
-                    </Box>
-                    <Box sx={{ bgcolor: '#0a0f1a', p: 1.2, borderRadius: 1.5, border: '1px solid #1e293b' }}>
-                      <Typography variant="caption" sx={{ color: '#34d399', fontWeight: 800, display: 'block', mb: 0.4, letterSpacing: '0.06em' }}>RECOMMENDATIONS</Typography>
-                      <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block' }}>{displayedAiResult.recommendations}</Typography>
-                    </Box>
-                  </Box>
+                      <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
+                        <Box sx={{ bgcolor: '#0a0f1a', p: 1.2, borderRadius: 1.5, border: '1px solid #1e293b' }}>
+                          <Typography variant="caption" sx={{ color: '#818cf8', fontWeight: 800, display: 'block', mb: 0.4, letterSpacing: '0.06em' }}>IMPRESSION</Typography>
+                          <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block' }}>{displayedAiResult.impression}</Typography>
+                        </Box>
+                        <Box sx={{ bgcolor: '#0a0f1a', p: 1.2, borderRadius: 1.5, border: '1px solid #1e293b' }}>
+                          <Typography variant="caption" sx={{ color: '#34d399', fontWeight: 800, display: 'block', mb: 0.4, letterSpacing: '0.06em' }}>RECOMMENDATIONS</Typography>
+                          <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block' }}>{displayedAiResult.recommendations}</Typography>
+                        </Box>
+                      </Box>
+                    </>
+                  )}
 
                   <Alert
                     severity="info"
@@ -3086,17 +3148,12 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
       activeUsOrder.insuranceStatus === 'APPROVED'
     ));
 
-    const getUsPresetImage = () => {
-      // 1st priority: actual saved PACS scan URL for the active patient
+    const getUsPresetImage = (): string | null => {
+      // Only show the actual saved PACS scan URL for the active patient — never a fake sample image
       const savedPacsUrl = activeUsOrder?.pacsStudies?.[activeUsOrder.pacsStudies.length - 1]?.pacsUrl
         || activeUsOrder?.pacsStudies?.[0]?.pacsUrl;
-      if (savedPacsUrl) return savedPacsUrl;
-      // 2nd priority: protocol preset fallback
-      if (usProbePreset === 'OBSTETRIC') return '/scans/ultrasound_obs.png';
-      if (usProbePreset === 'PELVIC_TVS') return '/scans/ultrasound_pelvic.png';
-      if (usProbePreset === 'RENAL_KUB') return '/scans/ultrasound_renal.png';
-      if (usProbePreset === 'DOPPLER') return '/scans/ultrasound_doppler.png';
-      return '/scans/ultrasound_abdo.png';
+      if (savedPacsUrl && !String(savedPacsUrl).startsWith('blob:')) return savedPacsUrl;
+      return null;
     };
 
     const handleApplyUsPreset = (presetKey: 'ABDOMEN' | 'OBSTETRIC' | 'PELVIC_TVS' | 'RENAL_KUB' | 'THYROID_SMALL' | 'DOPPLER') => {
@@ -3244,19 +3301,28 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
             severity="warning"
             sx={{ fontWeight: 700, borderRadius: 2 }}
             action={
-              <Button
-                color="inherit"
-                size="small"
-                variant="outlined"
-                startIcon={<Receipt />}
-                onClick={() => {
-                  setTargetPaymentOrder(activeUsOrder);
-                  setPaymentModalOpen(true);
-                }}
-                sx={{ fontWeight: 800, textTransform: 'none' }}
-              >
-                Confirm Cashier Payment
-              </Button>
+              canCollectRadiologyPayment ? (
+                <Button
+                  color="inherit"
+                  size="small"
+                  variant="outlined"
+                  startIcon={<Receipt />}
+                  onClick={() => {
+                    setTargetPaymentOrder(activeUsOrder);
+                    setPaymentModalOpen(true);
+                  }}
+                  sx={{ fontWeight: 800, textTransform: 'none' }}
+                >
+                  Confirm Cashier Payment
+                </Button>
+              ) : (
+                <Chip
+                  label="Awaiting Cashier Payment"
+                  color="warning"
+                  size="small"
+                  sx={{ fontWeight: 800, fontSize: '0.72rem' }}
+                />
+              )
             }
           >
             🔒 Scan Blocked: Patient {activeUsOrder?.patient?.firstName} {activeUsOrder?.patient?.lastName} has pending payment ({activeUsOrder?.insuranceStatus || 'UNPAID'}). Once payment is confirmed, ultrasound acquisition will be enabled.
@@ -3306,17 +3372,42 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                     justifyContent: 'center'
                   }}
                 >
-                  <Box
-                    component="img"
-                    src={getUsPresetImage()}
-                    alt="Live Sonogram"
-                    sx={{
-                      maxHeight: '100%',
-                      maxWidth: '100%',
-                      objectFit: 'contain',
-                      filter: `brightness(${usGain}%) contrast(${100 + (usDepth - 14) * 5}%)`
-                    }}
-                  />
+                  {getUsPresetImage() ? (
+                    <Box
+                      component="img"
+                      src={getUsPresetImage()!}
+                      alt="Live Sonogram"
+                      sx={{
+                        maxHeight: '100%',
+                        maxWidth: '100%',
+                        objectFit: 'contain',
+                        filter: `brightness(${usGain}%) contrast(${100 + (usDepth - 14) * 5}%)`
+                      }}
+                    />
+                  ) : (
+                    <Box sx={{ textAlign: 'center', px: 4, py: 6, zIndex: 5 }}>
+                      <Sensors sx={{ fontSize: 52, color: '#475569', mb: 1.5 }} />
+                      <Typography variant="subtitle1" fontWeight={800} color="#e2e8f0" mb={0.5}>
+                        No Ultrasound Image Acquired Yet
+                      </Typography>
+                      <Typography variant="caption" color="#94a3b8" display="block" mb={2}>
+                        Upload or capture this patient's ultrasound scan to view and report on it.
+                      </Typography>
+                      {activeUsOrder && (
+                        <Button
+                          variant="contained"
+                          size="small"
+                          color="success"
+                          disabled={!isUsOrderPaid}
+                          startIcon={<Sensors />}
+                          onClick={() => handleOpenAcquisitionModal(activeUsOrder)}
+                          sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                        >
+                          {isUsOrderPaid ? 'Upload / Acquire Ultrasound Scan' : 'Awaiting Cashier Payment'}
+                        </Button>
+                      )}
+                    </Box>
+                  )}
 
                   {/* Sonography HUD Overlays */}
                   <Box sx={{ position: 'absolute', top: 12, left: 12, pointerEvents: 'none', zIndex: 5 }}>
@@ -3554,16 +3645,21 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                                       ? `You are a consultant sonographer analyzing an actual ultrasound image from this patient's scan session. The system order says "${procName}" but your analysis must be based ENTIRELY on what you can visually observe in the ultrasound image itself, NOT on the order label.\n\nCarefully examine the image and provide:\n\nFINDINGS:\n[Describe the exact anatomical structures visible, their echogenicity, size, morphology, and any abnormalities you observe]\n\nIMPRESSION:\n[Concise clinical summary of what this ultrasound image actually shows]\n\nRECOMMENDATIONS:\n[Clinical follow-up based solely on your visual findings]\n\nBe specific about the body part and structures you can actually see in the image.`
                                       : undefined,
                                   }),
-                                  signal: AbortSignal.timeout(95000),
+                                  signal: AbortSignal.timeout(180000),
                                 });
                                 if (!resp.ok) throw new Error(`API ${resp.status}`);
                                 const data = await resp.json();
-                                const result = { modality: data.modality || mod, findings: data.findings || '', impression: data.impression || '', recommendations: data.recommendations || '', confidence: data.confidence ?? 88, flags: data.flags || [], processingTime: data.processingTime ?? 2.1, mode: data.mode, simulated: data.simulated ?? false, notice: data.notice, apiError: data.apiError };
+                                const isLive = data.mode === 'LIVE_LOCAL_OLLAMA' || data.mode === 'LIVE_GEMINI_2.0_FLASH' || data.mode === 'LIVE_MEDGEMMA_1.5';
+                                const result = { modality: data.modality || mod, findings: isLive ? (data.findings || '') : '', impression: isLive ? (data.impression || '') : '', recommendations: isLive ? (data.recommendations || '') : '', confidence: isLive ? (data.confidence ?? 88) : 0, flags: data.flags || [], processingTime: data.processingTime ?? 0, mode: data.mode, model: data.model, simulated: false, notice: data.notice, apiError: data.apiError };
                                 setUsAiResult(result);
-                                if (result.findings) setUsFindingsText(result.findings);
-                                if (result.impression) setUsSonographerImpression(result.impression);
-                                const isLive = data.mode === 'LIVE_GEMINI_2.0_FLASH' || data.mode === 'LIVE_MEDGEMMA_1.5';
-                                enqueueSnackbar(`🧠 AI Analysis complete for ${patName} — ${result.confidence}% confidence`, { variant: isLive ? 'success' : 'info' });
+                                if (isLive && result.findings) setUsFindingsText(result.findings);
+                                if (isLive && result.impression) setUsSonographerImpression(result.impression);
+                                enqueueSnackbar(
+                                  isLive
+                                    ? `🧠 AI Analysis complete for ${patName} — ${result.confidence}% confidence`
+                                    : 'Offline Vision AI Unavailable — Please Enter or Dictate Findings Manually.',
+                                  { variant: isLive ? 'success' : 'warning' }
+                                );
                               } catch (err: any) {
                                 enqueueSnackbar(`AI Analysis failed: ${err.message}`, { variant: 'error' });
                               } finally { setUsAiLoading(false); }
@@ -3602,31 +3698,40 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                       <Typography variant="caption" sx={{ color: '#64748b', fontSize: '0.63rem' }}>Click "Run AI Analysis" to generate AI-powered sonographic findings for the active study.</Typography>
                     )}
 
-                    {isOnline && !usAiLoading && usAiResult && (
-                      <Stack spacing={1}>
-                        <Stack direction="row" spacing={0.6} flexWrap="wrap">
-                          <Chip label={usAiResult.modality} size="small" sx={{ bgcolor: '#1e3a5f', color: '#60a5fa', fontWeight: 700, fontSize: '0.6rem', height: 18 }} />
-                          <Chip label={`${usAiResult.confidence}% confidence`} size="small" sx={{ bgcolor: usAiResult.confidence >= 85 ? '#052e16' : '#1c1c00', color: usAiResult.confidence >= 85 ? '#4ade80' : '#fbbf24', fontWeight: 800, fontSize: '0.6rem', height: 18 }} />
-                          <Chip label={usAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' ? '🟢 Live AI' : usAiResult.mode === 'LIVE_MEDGEMMA_1.5' ? '🟢 MedGemma' : '🟡 Simulation'} size="small" sx={{ bgcolor: (usAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || usAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#052e16' : '#1c1c00', color: (usAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || usAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#4ade80' : '#fbbf24', fontWeight: 800, fontSize: '0.6rem', height: 18, border: '1px solid', borderColor: (usAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || usAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#166534' : '#92400e' }} />
-                        </Stack>
-                        <Box sx={{ bgcolor: '#0a0f1a', p: 1, borderRadius: 1, border: '1px solid #1e293b' }}>
-                          <Typography variant="caption" sx={{ color: '#93c5fd', fontWeight: 800, display: 'block', mb: 0.3, fontSize: '0.6rem', letterSpacing: '0.06em' }}>AI SONOGRAPHIC FINDINGS</Typography>
-                          <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block', fontSize: '0.68rem' }}>{usAiResult.findings}</Typography>
-                        </Box>
-                        <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0.8 }}>
-                          <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
-                            <Typography variant="caption" sx={{ color: '#818cf8', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>IMPRESSION</Typography>
-                            <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{usAiResult.impression}</Typography>
-                          </Box>
-                          <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
-                            <Typography variant="caption" sx={{ color: '#34d399', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>RECOMMENDATIONS</Typography>
-                            <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{usAiResult.recommendations}</Typography>
-                          </Box>
-                        </Box>
-                        <Alert severity="info" sx={{ fontSize: '0.62rem', bgcolor: '#0c1929', borderColor: '#1e3a5f', color: '#93c5fd', '& .MuiAlert-icon': { color: '#60a5fa' }, py: 0.3 }}>
-                          AI findings are decision-support only. Verify with a licensed sonographer / radiologist.
+                    {!usAiLoading && usAiResult && (
+                      usAiResult.mode === 'OFFLINE_UNAVAILABLE' || !usAiResult.findings ? (
+                        <Alert severity="warning" sx={{ fontSize: '0.72rem', bgcolor: '#1c1917', border: '1px solid #92400e', color: '#fde68a', '& .MuiAlert-icon': { color: '#fbbf24' } }}>
+                          <strong>Offline Vision AI Unavailable — Please Enter or Dictate Findings Manually.</strong>
+                          <Typography variant="caption" display="block" sx={{ color: '#cbd5e1', mt: 0.4, fontSize: '0.64rem' }}>
+                            No local Ollama vision model or cloud AI connection was detected. Use <strong>Voice Dictate Findings</strong> or type your sonographic findings above to complete and sign off this report.
+                          </Typography>
                         </Alert>
-                      </Stack>
+                      ) : (
+                        <Stack spacing={1}>
+                          <Stack direction="row" spacing={0.6} flexWrap="wrap">
+                            <Chip label={usAiResult.modality} size="small" sx={{ bgcolor: '#1e3a5f', color: '#60a5fa', fontWeight: 700, fontSize: '0.6rem', height: 18 }} />
+                            <Chip label={`${usAiResult.confidence}% confidence`} size="small" sx={{ bgcolor: usAiResult.confidence >= 85 ? '#052e16' : '#1c1c00', color: usAiResult.confidence >= 85 ? '#4ade80' : '#fbbf24', fontWeight: 800, fontSize: '0.6rem', height: 18 }} />
+                            <Chip label={usAiResult.mode === 'LIVE_LOCAL_OLLAMA' ? `🟢 Local Offline AI (${usAiResult.model || 'Ollama'})` : usAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' ? '🟢 Live AI' : '🟢 MedGemma'} size="small" sx={{ bgcolor: '#052e16', color: '#4ade80', fontWeight: 800, fontSize: '0.6rem', height: 18, border: '1px solid #166534' }} />
+                          </Stack>
+                          <Box sx={{ bgcolor: '#0a0f1a', p: 1, borderRadius: 1, border: '1px solid #1e293b' }}>
+                            <Typography variant="caption" sx={{ color: '#93c5fd', fontWeight: 800, display: 'block', mb: 0.3, fontSize: '0.6rem', letterSpacing: '0.06em' }}>AI SONOGRAPHIC FINDINGS</Typography>
+                            <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block', fontSize: '0.68rem' }}>{usAiResult.findings}</Typography>
+                          </Box>
+                          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0.8 }}>
+                            <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
+                              <Typography variant="caption" sx={{ color: '#818cf8', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>IMPRESSION</Typography>
+                              <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{usAiResult.impression}</Typography>
+                            </Box>
+                            <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
+                              <Typography variant="caption" sx={{ color: '#34d399', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>RECOMMENDATIONS</Typography>
+                              <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{usAiResult.recommendations}</Typography>
+                            </Box>
+                          </Box>
+                          <Alert severity="info" sx={{ fontSize: '0.62rem', bgcolor: '#0c1929', borderColor: '#1e3a5f', color: '#93c5fd', '& .MuiAlert-icon': { color: '#60a5fa' }, py: 0.3 }}>
+                            AI findings are decision-support only. Verify with a licensed sonographer / radiologist.
+                          </Alert>
+                        </Stack>
+                      )
                     )}
                   </Box>
 
@@ -3685,7 +3790,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                               o.insuranceStatus === 'APPROVED'
                             ));
                             if (!isOPaid) {
-                              return (
+                              return canCollectRadiologyPayment ? (
                                 <Tooltip title="Payment Required at Cashier - Click to Confirm Payment">
                                   <Button
                                     size="small"
@@ -3700,6 +3805,17 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                                   >
                                     Confirm Payment
                                   </Button>
+                                </Tooltip>
+                              ) : (
+                                <Tooltip title="Patient must pay at the Cashier Desk (/billing) before ultrasound acquisition is enabled">
+                                  <Chip
+                                    icon={<Receipt sx={{ fontSize: '14px !important' }} />}
+                                    label="Awaiting Cashier Payment"
+                                    color="warning"
+                                    variant="outlined"
+                                    size="small"
+                                    sx={{ fontWeight: 800, fontSize: '0.7rem' }}
+                                  />
                                 </Tooltip>
                               );
                             }
@@ -3756,17 +3872,12 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
       activeXrOrder.insuranceStatus === 'APPROVED'
     ));
 
-    const getXrPresetImage = () => {
-      // 1st priority: actual saved PACS scan URL for the active patient
+    const getXrPresetImage = (): string | null => {
+      // Only show the actual saved PACS scan URL for the active patient — never a fake sample X-ray
       const savedPacsUrl = activeXrOrder?.pacsStudies?.[activeXrOrder.pacsStudies.length - 1]?.pacsUrl
         || activeXrOrder?.pacsStudies?.[0]?.pacsUrl;
-      if (savedPacsUrl) return savedPacsUrl;
-      // 2nd priority: protocol preset fallback
-      if (xrExamPreset === 'CHEST_LAT') return '/scans/chest_lat_xray.png';
-      if (xrExamPreset === 'LUMBAR_SPINE' || xrExamPreset === 'CERVICAL_SPINE') return '/scans/lumbar_spine_xray.png';
-      if (xrExamPreset === 'ABDOMEN_KUB') return '/scans/abdomen_kub_xray.png';
-      if (xrExamPreset === 'EXTREMITY') return '/scans/extremity_xray.png';
-      return '/scans/chest_xray_dicom.png';
+      if (savedPacsUrl && !String(savedPacsUrl).startsWith('blob:')) return savedPacsUrl;
+      return null;
     };
 
     const handleApplyXrPreset = (presetKey: 'CHEST_PA' | 'CHEST_LAT' | 'LUMBAR_SPINE' | 'CERVICAL_SPINE' | 'ABDOMEN_KUB' | 'EXTREMITY') => {
@@ -3924,19 +4035,28 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
             severity="warning"
             sx={{ fontWeight: 700, borderRadius: 2 }}
             action={
-              <Button
-                color="inherit"
-                size="small"
-                variant="outlined"
-                startIcon={<Receipt />}
-                onClick={() => {
-                  setTargetPaymentOrder(activeXrOrder);
-                  setPaymentModalOpen(true);
-                }}
-                sx={{ fontWeight: 800, textTransform: 'none' }}
-              >
-                Confirm Cashier Payment
-              </Button>
+              canCollectRadiologyPayment ? (
+                <Button
+                  color="inherit"
+                  size="small"
+                  variant="outlined"
+                  startIcon={<Receipt />}
+                  onClick={() => {
+                    setTargetPaymentOrder(activeXrOrder);
+                    setPaymentModalOpen(true);
+                  }}
+                  sx={{ fontWeight: 800, textTransform: 'none' }}
+                >
+                  Confirm Cashier Payment
+                </Button>
+              ) : (
+                <Chip
+                  label="Awaiting Cashier Payment"
+                  color="warning"
+                  size="small"
+                  sx={{ fontWeight: 800, fontSize: '0.72rem' }}
+                />
+              )
             }
           >
             🔒 Scan Blocked: Patient {activeXrOrder?.patient?.firstName} {activeXrOrder?.patient?.lastName} has pending payment ({activeXrOrder?.insuranceStatus || 'UNPAID'}). Payment must be confirmed before X-Ray exposure and acquisition.
@@ -3983,17 +4103,42 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                     transition: 'filter 0.2s'
                   }}
                 >
-                  <Box
-                    component="img"
-                    src={getXrPresetImage()}
-                    alt="Digital Radiograph"
-                    sx={{
-                      maxHeight: '100%',
-                      maxWidth: '100%',
-                      objectFit: 'contain',
-                      filter: `${xrInvert ? 'invert(1)' : ''} ${xrEdgeEnhance ? 'contrast(150%)' : ''}`
-                    }}
-                  />
+                  {getXrPresetImage() ? (
+                    <Box
+                      component="img"
+                      src={getXrPresetImage()!}
+                      alt="Digital Radiograph"
+                      sx={{
+                        maxHeight: '100%',
+                        maxWidth: '100%',
+                        objectFit: 'contain',
+                        filter: `${xrInvert ? 'invert(1)' : ''} ${xrEdgeEnhance ? 'contrast(150%)' : ''}`
+                      }}
+                    />
+                  ) : (
+                    <Box sx={{ textAlign: 'center', px: 4, py: 6, zIndex: 5 }}>
+                      <CameraAlt sx={{ fontSize: 52, color: '#475569', mb: 1.5 }} />
+                      <Typography variant="subtitle1" fontWeight={800} color="#e2e8f0" mb={0.5}>
+                        No X-Ray Image Uploaded / Acquired Yet
+                      </Typography>
+                      <Typography variant="caption" color="#94a3b8" display="block" mb={2}>
+                        Upload this patient's actual DICOM / X-Ray radiograph or capture from your DR detector to view and sign off the report.
+                      </Typography>
+                      {activeXrOrder && (
+                        <Button
+                          variant="contained"
+                          size="small"
+                          color="primary"
+                          disabled={!isXrOrderPaid}
+                          startIcon={<CameraAlt />}
+                          onClick={() => handleOpenAcquisitionModal(activeXrOrder)}
+                          sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                        >
+                          {isXrOrderPaid ? 'Upload / Acquire X-Ray Scan' : 'Awaiting Cashier Payment'}
+                        </Button>
+                      )}
+                    </Box>
+                  )}
 
                   {/* Anatomical Marker */}
                   <Box sx={{ position: 'absolute', top: 16, right: 16, zIndex: 5 }}>
@@ -4209,16 +4354,21 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                                       ? `You are a consultant radiologist analyzing an actual digital radiograph from this patient. The system order says "${procName}" but your analysis must be based ENTIRELY on what you can visually observe in the radiographic image itself, NOT on the order label.\n\nCarefully examine the image and provide:\n\nFINDINGS:\n[Describe exactly what anatomical structures are visible, their density, alignment, and any abnormalities observed]\n\nIMPRESSION:\n[Concise radiological summary of what this image actually shows]\n\nRECOMMENDATIONS:\n[Suggested clinical follow-up based on your visual findings]\n\nBe specific about what body region and imaging projection you can actually see.`
                                       : undefined,
                                   }),
-                                  signal: AbortSignal.timeout(95000),
+                                  signal: AbortSignal.timeout(180000),
                                 });
                                 if (!resp.ok) throw new Error(`API ${resp.status}`);
                                 const data = await resp.json();
-                                const result = { modality: data.modality || mod, findings: data.findings || '', impression: data.impression || '', recommendations: data.recommendations || '', confidence: data.confidence ?? 88, flags: data.flags || [], processingTime: data.processingTime ?? 2.1, mode: data.mode, simulated: data.simulated ?? false, notice: data.notice, apiError: data.apiError };
+                                const isLive = data.mode === 'LIVE_LOCAL_OLLAMA' || data.mode === 'LIVE_GEMINI_2.0_FLASH' || data.mode === 'LIVE_MEDGEMMA_1.5';
+                                const result = { modality: data.modality || mod, findings: isLive ? (data.findings || '') : '', impression: isLive ? (data.impression || '') : '', recommendations: isLive ? (data.recommendations || '') : '', confidence: isLive ? (data.confidence ?? 88) : 0, flags: data.flags || [], processingTime: data.processingTime ?? 0, mode: data.mode, model: data.model, simulated: false, notice: data.notice, apiError: data.apiError };
                                 setXrAiResult(result);
-                                if (result.findings) setXrFindingsText(result.findings);
-                                if (result.impression) setXrImpressionText(result.impression);
-                                const isLive = data.mode === 'LIVE_GEMINI_2.0_FLASH' || data.mode === 'LIVE_MEDGEMMA_1.5';
-                                enqueueSnackbar(`🧠 AI Analysis complete for ${patName} — ${result.confidence}% confidence`, { variant: isLive ? 'success' : 'info' });
+                                if (isLive && result.findings) setXrFindingsText(result.findings);
+                                if (isLive && result.impression) setXrImpressionText(result.impression);
+                                enqueueSnackbar(
+                                  isLive
+                                    ? `🧠 AI Analysis complete for ${patName} — ${result.confidence}% confidence`
+                                    : 'Offline Vision AI Unavailable — Please Enter or Dictate Findings Manually.',
+                                  { variant: isLive ? 'success' : 'warning' }
+                                );
                               } catch (err: any) {
                                 enqueueSnackbar(`AI Analysis failed: ${err.message}`, { variant: 'error' });
                               } finally { setXrAiLoading(false); }
@@ -4257,31 +4407,40 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                       <Typography variant="caption" sx={{ color: '#64748b', fontSize: '0.63rem' }}>Click "Run AI Analysis" to generate AI-powered radiographic findings for the active study.</Typography>
                     )}
 
-                    {isOnline && !xrAiLoading && xrAiResult && (
-                      <Stack spacing={1}>
-                        <Stack direction="row" spacing={0.6} flexWrap="wrap">
-                          <Chip label={xrAiResult.modality} size="small" sx={{ bgcolor: '#1e3a5f', color: '#60a5fa', fontWeight: 700, fontSize: '0.6rem', height: 18 }} />
-                          <Chip label={`${xrAiResult.confidence}% confidence`} size="small" sx={{ bgcolor: xrAiResult.confidence >= 85 ? '#052e16' : '#1c1c00', color: xrAiResult.confidence >= 85 ? '#4ade80' : '#fbbf24', fontWeight: 800, fontSize: '0.6rem', height: 18 }} />
-                          <Chip label={xrAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' ? '🟢 Live AI' : xrAiResult.mode === 'LIVE_MEDGEMMA_1.5' ? '🟢 MedGemma' : '🟡 Simulation'} size="small" sx={{ bgcolor: (xrAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || xrAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#052e16' : '#1c1c00', color: (xrAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || xrAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#4ade80' : '#fbbf24', fontWeight: 800, fontSize: '0.6rem', height: 18, border: '1px solid', borderColor: (xrAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' || xrAiResult.mode === 'LIVE_MEDGEMMA_1.5') ? '#166534' : '#92400e' }} />
-                        </Stack>
-                        <Box sx={{ bgcolor: '#0a0f1a', p: 1, borderRadius: 1, border: '1px solid #1e293b' }}>
-                          <Typography variant="caption" sx={{ color: '#93c5fd', fontWeight: 800, display: 'block', mb: 0.3, fontSize: '0.6rem', letterSpacing: '0.06em' }}>AI RADIOGRAPHIC FINDINGS</Typography>
-                          <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block', fontSize: '0.68rem' }}>{xrAiResult.findings}</Typography>
-                        </Box>
-                        <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0.8 }}>
-                          <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
-                            <Typography variant="caption" sx={{ color: '#818cf8', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>IMPRESSION</Typography>
-                            <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{xrAiResult.impression}</Typography>
-                          </Box>
-                          <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
-                            <Typography variant="caption" sx={{ color: '#34d399', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>RECOMMENDATIONS</Typography>
-                            <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{xrAiResult.recommendations}</Typography>
-                          </Box>
-                        </Box>
-                        <Alert severity="info" sx={{ fontSize: '0.62rem', bgcolor: '#0c1929', borderColor: '#1e3a5f', color: '#93c5fd', '& .MuiAlert-icon': { color: '#60a5fa' }, py: 0.3 }}>
-                          AI findings are decision-support only. Verify with a licensed radiologist before release.
+                    {!xrAiLoading && xrAiResult && (
+                      xrAiResult.mode === 'OFFLINE_UNAVAILABLE' || !xrAiResult.findings ? (
+                        <Alert severity="warning" sx={{ fontSize: '0.72rem', bgcolor: '#1c1917', border: '1px solid #92400e', color: '#fde68a', '& .MuiAlert-icon': { color: '#fbbf24' } }}>
+                          <strong>Offline Vision AI Unavailable — Please Enter or Dictate Findings Manually.</strong>
+                          <Typography variant="caption" display="block" sx={{ color: '#cbd5e1', mt: 0.4, fontSize: '0.64rem' }}>
+                            No local Ollama vision model or cloud AI connection was detected. Use <strong>Voice Dictate Findings</strong> or type your radiographic findings above to complete and sign off this report.
+                          </Typography>
                         </Alert>
-                      </Stack>
+                      ) : (
+                        <Stack spacing={1}>
+                          <Stack direction="row" spacing={0.6} flexWrap="wrap">
+                            <Chip label={xrAiResult.modality} size="small" sx={{ bgcolor: '#1e3a5f', color: '#60a5fa', fontWeight: 700, fontSize: '0.6rem', height: 18 }} />
+                            <Chip label={`${xrAiResult.confidence}% confidence`} size="small" sx={{ bgcolor: xrAiResult.confidence >= 85 ? '#052e16' : '#1c1c00', color: xrAiResult.confidence >= 85 ? '#4ade80' : '#fbbf24', fontWeight: 800, fontSize: '0.6rem', height: 18 }} />
+                            <Chip label={xrAiResult.mode === 'LIVE_LOCAL_OLLAMA' ? `🟢 Local Offline AI (${xrAiResult.model || 'Ollama'})` : xrAiResult.mode === 'LIVE_GEMINI_2.0_FLASH' ? '🟢 Live AI' : '🟢 MedGemma'} size="small" sx={{ bgcolor: '#052e16', color: '#4ade80', fontWeight: 800, fontSize: '0.6rem', height: 18, border: '1px solid #166534' }} />
+                          </Stack>
+                          <Box sx={{ bgcolor: '#0a0f1a', p: 1, borderRadius: 1, border: '1px solid #1e293b' }}>
+                            <Typography variant="caption" sx={{ color: '#93c5fd', fontWeight: 800, display: 'block', mb: 0.3, fontSize: '0.6rem', letterSpacing: '0.06em' }}>AI RADIOGRAPHIC FINDINGS</Typography>
+                            <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.5, display: 'block', fontSize: '0.68rem' }}>{xrAiResult.findings}</Typography>
+                          </Box>
+                          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0.8 }}>
+                            <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
+                              <Typography variant="caption" sx={{ color: '#818cf8', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>IMPRESSION</Typography>
+                              <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{xrAiResult.impression}</Typography>
+                            </Box>
+                            <Box sx={{ bgcolor: '#0a0f1a', p: 0.8, borderRadius: 1, border: '1px solid #1e293b' }}>
+                              <Typography variant="caption" sx={{ color: '#34d399', fontWeight: 800, display: 'block', mb: 0.2, fontSize: '0.58rem' }}>RECOMMENDATIONS</Typography>
+                              <Typography variant="caption" sx={{ color: '#cbd5e1', lineHeight: 1.4, display: 'block', fontSize: '0.65rem' }}>{xrAiResult.recommendations}</Typography>
+                            </Box>
+                          </Box>
+                          <Alert severity="info" sx={{ fontSize: '0.62rem', bgcolor: '#0c1929', borderColor: '#1e3a5f', color: '#93c5fd', '& .MuiAlert-icon': { color: '#60a5fa' }, py: 0.3 }}>
+                            AI findings are decision-support only. Verify with a licensed radiologist before release.
+                          </Alert>
+                        </Stack>
+                      )
                     )}
                   </Box>
 
@@ -4340,7 +4499,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                               o.insuranceStatus === 'APPROVED'
                             ));
                             if (!isOPaid) {
-                              return (
+                              return canCollectRadiologyPayment ? (
                                 <Tooltip title="Payment Required at Cashier - Click to Confirm Payment">
                                   <Button
                                     size="small"
@@ -4355,6 +4514,17 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                                   >
                                     Confirm Payment
                                   </Button>
+                                </Tooltip>
+                              ) : (
+                                <Tooltip title="Patient must pay at the Cashier Desk (/billing) before ultrasound acquisition is enabled">
+                                  <Chip
+                                    icon={<Receipt sx={{ fontSize: '14px !important' }} />}
+                                    label="Awaiting Cashier Payment"
+                                    color="warning"
+                                    variant="outlined"
+                                    size="small"
+                                    sx={{ fontWeight: 800, fontSize: '0.7rem' }}
+                                  />
                                 </Tooltip>
                               );
                             }
@@ -6902,8 +7072,14 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                     {new Date().toLocaleDateString()} {new Date().toLocaleTimeString()}
                   </Typography>
                   <Chip
-                    icon={<Sensors sx={{ fontSize: '10px !important', color: acqMode === 'DICOM_NETWORK' ? '#f59e0b' : '#22c55e' }} />}
-                    label={acqMode === 'DICOM_NETWORK' ? '🌐 LIVE MACHINE LINK' : acqMode === 'FILE_UPLOAD' ? '📁 FILE UPLOADED' : (probeScanning ? '🔴 PROBE FEED LIVE' : '📸 FRAME CAPTURED')}
+                    icon={<Sensors sx={{ fontSize: '10px !important', color: acqCustomUrl ? '#22c55e' : '#f59e0b' }} />}
+                    label={
+                      acqMode === 'FILE_UPLOAD'
+                        ? (acqCustomUrl ? '📁 FILE UPLOADED' : '⏳ AWAITING SCAN FILE')
+                        : acqMode === 'DICOM_NETWORK'
+                        ? '🌐 LIVE MACHINE LINK'
+                        : (probeScanning ? '🔴 PROBE FEED LIVE' : (acqCustomUrl ? '📸 FRAME CAPTURED' : '⏳ AWAITING CAPTURE'))
+                    }
                     size="small"
                     sx={{ height: 18, fontSize: '0.58rem', fontWeight: 800, bgcolor: 'rgba(15,23,42,0.85)', color: '#38bdf8', border: '1px solid #334155', mt: 0.3 }}
                   />
@@ -6911,18 +7087,32 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
 
                 {/* Scan Image Container */}
                 <Box sx={{ position: 'relative', width: '100%', height: 230, display: 'flex', alignItems: 'center', justifyContent: 'center', mt: 3 }}>
-                  <img
-                    src={acqCustomUrl || acqPreset}
-                    alt="Scan Preview"
-                    style={{
-                      maxHeight: 210,
-                      maxWidth: '100%',
-                      objectFit: 'contain',
-                      borderRadius: 6,
-                      filter: probeScanning ? 'contrast(115%) brightness(105%)' : 'none',
-                      transition: 'filter 0.3s ease'
-                    }}
-                  />
+                  {acqCustomUrl ? (
+                    <img
+                      src={acqCustomUrl}
+                      alt="Scan Preview"
+                      style={{
+                        maxHeight: 210,
+                        maxWidth: '100%',
+                        objectFit: 'contain',
+                        borderRadius: 6,
+                        filter: probeScanning ? 'contrast(115%) brightness(105%)' : 'none',
+                        transition: 'filter 0.3s ease'
+                      }}
+                    />
+                  ) : (
+                    <Box sx={{ textAlign: 'center', px: 3, py: 4 }}>
+                      <CameraAlt sx={{ fontSize: 44, color: '#475569', mb: 1 }} />
+                      <Typography variant="body2" fontWeight={800} color="#e2e8f0" mb={0.5}>
+                        No Patient Scan Image Selected Yet
+                      </Typography>
+                      <Typography variant="caption" color="#94a3b8" display="block">
+                        {acqMode === 'FILE_UPLOAD'
+                          ? 'Click "Choose Patient Scan File" on the left to upload the patient\'s actual image or DICOM file.'
+                          : 'Connect to your modality scanner or switch to "Upload Scan File" to load the patient\'s scan.'}
+                      </Typography>
+                    </Box>
+                  )}
 
                   {/* Sweep Line Animation if Live Probe */}
                   {probeScanning && acqMode === 'PROBE_STREAM' && (
@@ -6988,7 +7178,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
             variant="contained"
             color="success"
             onClick={handleConfirmAcquisition}
-            disabled={submittingAcq}
+            disabled={submittingAcq || (acqMode === 'FILE_UPLOAD' && !acqCustomUrl)}
             startIcon={submittingAcq ? <CircularProgress size={18} color="inherit" /> : <CheckCircle />}
             sx={{ fontWeight: 800, borderRadius: 2, py: 1, px: 3 }}
           >

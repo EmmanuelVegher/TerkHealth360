@@ -998,16 +998,46 @@ const OPD = () => {
     api.get('/radiology/catalog').then(r => setRadCatalog(r.data || [])).catch(() => {});
   }, [fetchWards]);
 
+  const mergeLabOrdersAndReferrals = (orders: any[] = [], referrals: any[] = []) => {
+    const mappedReferrals = (Array.isArray(referrals) ? referrals : []).map((ref: any) => ({
+      id: `ext-ref-${ref.id}`,
+      referralId: ref.id,
+      isExternalReferral: true,
+      orderNumber: ref.referralNumber || `REF-${String(ref.id || '').slice(0, 6).toUpperCase()}`,
+      priority: 'EXTERNAL',
+      status: ref.resultReceived ? 'COMPLETED' : (ref.status || 'EXTERNAL_REFERRAL'),
+      referredTo: ref.referredTo || 'External Laboratory',
+      notes: ref.notes || '',
+      resultSummary: ref.resultSummary || '',
+      createdAt: ref.referralDate || ref.createdAt || new Date().toISOString(),
+      items: [
+        {
+          testName: ref.testRequested || 'External Lab Test',
+          status: ref.resultReceived ? 'COMPLETED' : 'REFERRED_OUTSIDE',
+          test: {
+            testName: ref.testRequested || 'External Lab Test',
+            category: 'External Lab Referral',
+          },
+        },
+      ],
+    }));
+    const combined = [...(Array.isArray(orders) ? orders : []), ...mappedReferrals];
+    return combined.sort(
+      (a, b) => new Date(b.createdAt || b.orderedAt || 0).getTime() - new Date(a.createdAt || a.orderedAt || 0).getTime()
+    );
+  };
+
   const fetchEmrData = async (patId: string) => {
     setLoadingSummary(true);
     try {
-      const [rs, ro, rads] = await Promise.all([
+      const [rs, ro, rref, rads] = await Promise.all([
         api.get(`/emr/summary/${patId}`),
-        api.get(`/lims/orders`, { params: { patientId: patId } }),
-        api.get(`/radiology/orders`, { params: { patientId: patId } })
+        api.get(`/lims/orders`, { params: { patientId: patId } }).catch(() => ({ data: [] })),
+        api.get(`/lims/referrals`, { params: { mrn: patId } }).catch(() => ({ data: [] })),
+        api.get(`/radiology/orders`, { params: { patientId: patId } }).catch(() => ({ data: [] }))
       ]);
       setEmrSummary(rs.data);
-      setLabOrders(ro.data);
+      setLabOrders(mergeLabOrdersAndReferrals(ro.data || [], rref.data || []));
       setRadOrders(rads.data || []);
     } catch { enqueueSnackbar('Failed to load clinical data', { variant: 'error' }); }
     finally { setLoadingSummary(false); }
@@ -1399,9 +1429,19 @@ const OPD = () => {
         }
       }
 
-      enqueueSnackbar('Outpatient laboratory order submitted successfully!', { variant: 'success' });
+      enqueueSnackbar(
+        externalTests.length > 0 && inHouseTests.length === 0
+          ? `Submitted ${externalTests.length} external lab referral${externalTests.length > 1 ? 's' : ''} — recorded in Patient's Lab Order History!`
+          : 'Outpatient laboratory order submitted successfully!',
+        { variant: 'success' }
+      );
       setLabCart([]);
-      api.get(`/lims/orders`, { params: { patientId: patId } }).then(r => setLabOrders(r.data || [])).catch(() => {});
+      Promise.all([
+        api.get(`/lims/orders`, { params: { patientId: patId } }).catch(() => ({ data: [] })),
+        api.get(`/lims/referrals`, { params: { mrn: patId } }).catch(() => ({ data: [] })),
+      ]).then(([ordRes, refRes]) => {
+        setLabOrders(mergeLabOrdersAndReferrals(ordRes.data || [], refRes.data || []));
+      }).catch(() => {});
     } catch {
       enqueueSnackbar('Failed to submit lab order', { variant: 'error' });
     } finally {
@@ -3746,7 +3786,7 @@ const OPD = () => {
                                 p: 2,
                                 borderRadius: 2.5,
                                 bgcolor: 'background.paper',
-                                borderLeft: '4px solid #0ca678',
+                                borderLeft: `4px solid ${o.isExternalReferral ? '#f59e0b' : '#0ca678'}`,
                                 boxShadow: '0 4px 16px rgba(0,0,0,0.04)',
                                 transition: 'all 0.2s',
                                 '&:hover': { boxShadow: '0 6px 20px rgba(0,0,0,0.08)' },
@@ -3754,21 +3794,27 @@ const OPD = () => {
                             >
                               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
                                 <Stack direction="row" spacing={1.5} alignItems="center">
-                                  <Avatar sx={{ bgcolor: alpha('#0ca678', 0.1), color: '#0ca678', width: 38, height: 38 }}>
+                                  <Avatar sx={{ bgcolor: alpha(o.isExternalReferral ? '#f59e0b' : '#0ca678', 0.1), color: o.isExternalReferral ? '#d97706' : '#0ca678', width: 38, height: 38 }}>
                                     <Biotech fontSize="small" />
                                   </Avatar>
                                   <Box>
                                     <Typography variant="subtitle2" fontWeight={800} color="text.primary">
-                                      📋 Order #{o.orderNumber || o.id?.substring(0, 8).toUpperCase()}
+                                      {o.isExternalReferral ? '🌐 External Referral' : '📋 Order'} #{o.orderNumber || o.id?.substring(0, 8).toUpperCase()}
                                     </Typography>
                                     <Typography variant="caption" color="text.secondary">
-                                      Type: {o.items?.[0]?.test?.category || 'Clinical Pathology'}
+                                      {o.isExternalReferral
+                                        ? `Referred to: ${o.referredTo || 'External Laboratory'}`
+                                        : `Type: ${o.items?.[0]?.test?.category || 'Clinical Pathology'}`}
                                     </Typography>
                                   </Box>
                                 </Stack>
 
                                 <Stack direction="row" spacing={1} alignItems="center">
-                                  <Chip label={o.priority || 'ROUTINE'} size="small" variant="outlined" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
+                                  {o.isExternalReferral ? (
+                                    <Chip label="EXTERNAL LAB" size="small" color="warning" variant="outlined" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
+                                  ) : (
+                                    <Chip label={o.priority || 'ROUTINE'} size="small" variant="outlined" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
+                                  )}
                                   <Chip label={o.status || 'PENDING'} size="small" color={o.status === 'COMPLETED' ? 'success' : 'warning'} sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
                                 </Stack>
                               </Box>
@@ -3777,14 +3823,20 @@ const OPD = () => {
                               {o.items?.length > 0 && (
                                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
                                   {o.items.map((it: any, iIdx: number) => (
-                                    <Chip key={iIdx} icon={<Science sx={{ fontSize: 13 }} />} label={`${it.test?.testName || it.testName || 'Lab Test'}: ${it.status || 'PENDING'}`} size="small" variant="outlined" color={it.status === 'COMPLETED' ? 'success' : 'default'} sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
+                                    <Chip key={iIdx} icon={<Science sx={{ fontSize: 13 }} />} label={`${it.test?.testName || it.testName || 'Lab Test'}: ${it.status || 'PENDING'}`} size="small" variant="outlined" color={it.status === 'COMPLETED' ? 'success' : (o.isExternalReferral ? 'warning' : 'default')} sx={{ fontWeight: 700, fontSize: '0.72rem' }} />
                                   ))}
                                 </Box>
                               )}
 
+                              {o.isExternalReferral && (o.resultSummary || o.notes) && (
+                                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5, fontStyle: 'italic' }}>
+                                  {o.resultSummary ? `Result Summary: ${o.resultSummary}` : `Note: ${o.notes}`}
+                                </Typography>
+                              )}
+
                               {/* Doctor Attribution Footer Banner */}
-                              <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: alpha('#0ca678', 0.04), border: `1px solid ${alpha('#0ca678', 0.1)}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <Typography variant="caption" fontWeight={800} color="#0ca678">
+                              <Box sx={{ p: 1, borderRadius: 1.5, bgcolor: alpha(o.isExternalReferral ? '#f59e0b' : '#0ca678', 0.05), border: `1px solid ${alpha(o.isExternalReferral ? '#f59e0b' : '#0ca678', 0.15)}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <Typography variant="caption" fontWeight={800} color={o.isExternalReferral ? '#b45309' : '#0ca678'}>
                                   👨‍⚕️ Ordered by: {getDoctorAttribution(o)}
                                 </Typography>
                                 <Typography variant="caption" color="text.secondary" fontWeight={600}>
@@ -4003,9 +4055,9 @@ const OPD = () => {
                               const isPaid = o.insuranceStatus && o.insuranceStatus.includes('PAID');
                               const isCompleted = o.status === 'COMPLETED' || o.status === 'IMAGE_ACQUIRED' || (o.pacsStudies && o.pacsStudies.length > 0);
                               const latestStudy = o.pacsStudies && o.pacsStudies.length > 0 ? o.pacsStudies[o.pacsStudies.length - 1] : null;
-                              const rawUrl = latestStudy?.pacsUrl || o.pacsStudies?.[0]?.pacsUrl;
-                              const isChestOrXray = procName.toLowerCase().includes('chest') || mod === 'X-RAY';
-                              const scanUrl = (rawUrl && !rawUrl.startsWith('blob:')) ? rawUrl : (isChestOrXray ? '/scans/chest_xray_dicom.png' : '/scans/ct_brain_dicom.png');
+                              const rawUrl = latestStudy?.pacsUrl || o.pacsStudies?.[0]?.pacsUrl || null;
+                              const scanUrl = (rawUrl && !rawUrl.startsWith('blob:')) ? rawUrl : null;
+                              const hasUploadedScan = Boolean(scanUrl);
 
                               return (
                                 <Paper key={o.id} variant="outlined" sx={{ p: 2, borderRadius: 2.5, borderColor: '#e2e8f0' }}>
@@ -4051,8 +4103,9 @@ const OPD = () => {
                                     </Typography>
                                     <Button
                                       size="small"
-                                      variant={isCompleted ? "contained" : "outlined"}
-                                      color="primary"
+                                      variant={hasUploadedScan ? "contained" : "outlined"}
+                                      color={hasUploadedScan ? "primary" : "inherit"}
+                                      disabled={!hasUploadedScan}
                                       startIcon={<PersonalVideo />}
                                       onClick={() => {
                                         setSelectedRadViewerOrder({ ...o, scanUrl });
@@ -4060,7 +4113,7 @@ const OPD = () => {
                                       }}
                                       sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
                                     >
-                                      👁️ View DICOM Scan (PACS Viewer)
+                                      {hasUploadedScan ? '👁️ View DICOM Scan (PACS Viewer)' : '⏳ Awaiting Scan from Radiology'}
                                     </Button>
                                   </Box>
                                 </Paper>
@@ -4104,20 +4157,29 @@ const OPD = () => {
           <Grid container spacing={3}>
             <Grid item xs={12} md={8}>
               <Paper variant="outlined" sx={{ p: 2, bgcolor: '#000', borderColor: '#334155', borderRadius: 2, textAlign: 'center', minHeight: 400, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                <img
-                  src={selectedRadViewerOrder?.scanUrl || '/scans/chest_xray_dicom.png'}
-                  alt="DICOM Scan"
-                  onError={(e) => {
-                    const name = selectedRadViewerOrder?.catalogItem?.name?.toLowerCase() || '';
-                    const mod = selectedRadViewerOrder?.catalogItem?.modality || '';
-                    (e.target as HTMLImageElement).src = (name.includes('chest') || mod === 'X-RAY') ? '/scans/chest_xray_dicom.png' : '/scans/ct_brain_dicom.png';
-                  }}
-                  style={{ maxHeight: 420, maxWidth: '100%', objectFit: 'contain', borderRadius: 4 }}
-                />
-                <Stack direction="row" spacing={1} justifyContent="center" mt={2}>
-                  <Chip label="2048 x 2048 DICOM High-Res" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
-                  <Chip label="Window/Level: 40/400 (Lung)" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
-                </Stack>
+                {selectedRadViewerOrder?.scanUrl ? (
+                  <>
+                    <img
+                      src={selectedRadViewerOrder.scanUrl}
+                      alt="DICOM Scan"
+                      style={{ maxHeight: 420, maxWidth: '100%', objectFit: 'contain', borderRadius: 4 }}
+                    />
+                    <Stack direction="row" spacing={1} justifyContent="center" mt={2}>
+                      <Chip label="2048 x 2048 DICOM High-Res" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
+                      <Chip label="PACS Verified Study" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
+                    </Stack>
+                  </>
+                ) : (
+                  <Box sx={{ py: 8, px: 3, textAlign: 'center' }}>
+                    <PersonalVideo sx={{ fontSize: 56, color: '#475569', mb: 1.5 }} />
+                    <Typography variant="subtitle1" fontWeight={800} color="#e2e8f0" mb={0.5}>
+                      No DICOM Scan Uploaded Yet
+                    </Typography>
+                    <Typography variant="caption" color="#94a3b8">
+                      This study is still awaiting payment/acquisition in the Radiology department. The patient's actual scan will appear here once uploaded by Radiology.
+                    </Typography>
+                  </Box>
+                )}
               </Paper>
             </Grid>
             <Grid item xs={12} md={4}>
@@ -4126,10 +4188,21 @@ const OPD = () => {
                   <Typography variant="subtitle2" fontWeight={800} color="#38bdf8" mb={1}>
                     🩻 Radiologist Diagnostic Impression
                   </Typography>
-                  <Typography variant="body2" color="#e2e8f0" mb={1.5}>
-                    {selectedRadViewerOrder?.reports?.[0]?.findings || selectedRadViewerOrder?.clinicalHistory || 'Radiology diagnostic findings verified by consultant radiologist. Bilateral lung fields clear. No acute focal lesion or consolidation detected.'}
-                  </Typography>
-                  <Chip label="E-SIGNED & VERIFIED" color="success" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                  {selectedRadViewerOrder?.reports?.[0]?.findings || selectedRadViewerOrder?.reports?.[0]?.impression ? (
+                    <>
+                      <Typography variant="body2" color="#e2e8f0" mb={1.5}>
+                        {selectedRadViewerOrder.reports[0].findings || selectedRadViewerOrder.reports[0].impression}
+                      </Typography>
+                      <Chip label="E-SIGNED & VERIFIED" color="success" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                    </>
+                  ) : (
+                    <>
+                      <Typography variant="body2" color="#94a3b8" mb={1.5} sx={{ fontStyle: 'italic' }}>
+                        Awaiting radiologist interpretation — no diagnostic report has been signed for this study yet.
+                      </Typography>
+                      <Chip label="PENDING RADIOLOGIST REPORT" color="warning" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                    </>
+                  )}
                 </Paper>
 
                 <Paper variant="outlined" sx={{ p: 2, bgcolor: '#1e293b', borderColor: '#334155', borderRadius: 2 }}>

@@ -778,8 +778,8 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
     });
 
     // 4. Wipe all in-memory & file-backed stores across HR, Roster, Billing/Cashier, Mortuary, Finance, Rehab, CRM, Assets, Notifications, Chat, Security
-    resetHRMemoryState();
-    resetBillingMemoryState();
+    resetHRMemoryState({ clearPersisted: true });
+    resetBillingMemoryState({ clearPersisted: true });
     resetMortuaryMemoryState();
     resetFinanceMemoryState();
     resetRehabMemoryState();

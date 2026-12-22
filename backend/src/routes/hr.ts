@@ -3,11 +3,51 @@ import { logAudit } from '../utils/auditHelper.js';
 import { prisma } from '../prisma.js';
 import bcrypt from 'bcryptjs';
 import { loadEmployeeMetadata, saveEmployeeMetadata } from '../utils/metadataHelper.js';
-import { cashierShifts, syncShiftBalances, ensureShiftsInitialized } from './billing.js';
+import { cashierShifts, syncShiftBalances, ensureShiftsInitialized, hydrateBillingShiftsFromDb, persistCashierShifts } from './billing.js';
 import { addPayrollJournalVoucher } from './finance.js';
 import { isHardResetActive } from '../utils/resetState.js';
+import { HR_STATE_KEYS, loadPersistedArray, savePersistedArray, clearPersistedKey } from '../utils/hrStateStore.js';
 
 const router = Router();
+
+let hrStateHydrated = false;
+let hrStateHydrationPromise: Promise<void> | null = null;
+
+export async function hydrateHRStateFromDb(): Promise<void> {
+  if (hrStateHydrated) return;
+  if (!hrStateHydrationPromise) {
+    hrStateHydrationPromise = (async () => {
+      const [savedAttendance, savedRoster] = await Promise.all([
+        loadPersistedArray(HR_STATE_KEYS.ATTENDANCE_LOGS),
+        loadPersistedArray(HR_STATE_KEYS.ROSTER_SHIFTS),
+        hydrateBillingShiftsFromDb(),
+      ]);
+      if (savedAttendance && savedAttendance.length > 0) {
+        attendanceLogs.splice(0, attendanceLogs.length, ...savedAttendance);
+      }
+      if (savedRoster && savedRoster.length > 0) {
+        rosterShifts.splice(0, rosterShifts.length, ...savedRoster);
+      }
+      hrStateHydrated = true;
+    })().finally(() => {
+      hrStateHydrationPromise = null;
+    });
+  }
+  await hrStateHydrationPromise;
+}
+
+function persistAttendanceLogs(): void {
+  savePersistedArray(HR_STATE_KEYS.ATTENDANCE_LOGS, attendanceLogs).catch(() => {});
+}
+
+function persistRosterShifts(): void {
+  savePersistedArray(HR_STATE_KEYS.ROSTER_SHIFTS, rosterShifts).catch(() => {});
+}
+
+router.use(async (_req, _res, next) => {
+  await hydrateHRStateFromDb();
+  next();
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STATE STORES (Mock Database)
@@ -1823,6 +1863,7 @@ export function recordShiftClockInAttendance(cashierName: string, cashierId: str
     existing.status = 'PRESENT';
     existing.clockIn = nowTime;
     existing.source = 'CASHIER_TILL_CLOCKIN';
+    persistAttendanceLogs();
     return existing;
   }
   const emp = employees.find(e => `${e.firstName} ${e.lastName}`.toLowerCase().includes(cashierName.toLowerCase()) || e.id === cashierId);
@@ -1838,6 +1879,7 @@ export function recordShiftClockInAttendance(cashierName: string, cashierId: str
     shift: shiftWindow || 'Morning Shift'
   };
   attendanceLogs.unshift(newLog);
+  persistAttendanceLogs();
   return newLog;
 }
 
@@ -1855,6 +1897,7 @@ export function recordShiftClockOutAttendance(cashierName: string, cashierId: st
   if (existing) {
     existing.clockOut = nowTime;
     existing.clockOutIso = new Date().toISOString();
+    persistAttendanceLogs();
     return existing;
   }
 }
@@ -2009,26 +2052,35 @@ function parseHHMMToMinutes(timeStr?: string): number | null {
   return h * 60 + min;
 }
 
+function formatLocalYMD(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function isShiftWindowActiveNow(shiftDate: string, startStr?: string, endStr?: string, graceBeforeMinutes = 15): boolean {
   const startMin = parseHHMMToMinutes(startStr);
   const endMin = parseHHMMToMinutes(endStr);
   if (startMin === null || endMin === null) return true;
 
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
+  const todayStr = formatLocalYMD(now);
   const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-  const yesterdayStr = yesterday.toISOString().slice(0, 10);
+  const yesterdayStr = formatLocalYMD(yesterday);
   const nowMin = now.getHours() * 60 + now.getMinutes();
 
-  const isOvernight = endMin <= startMin; // e.g., 17:00 -> 07:00 next day
+  const isOvernight = endMin <= startMin; // e.g., 22:00 -> 07:00 next day
   if (!isOvernight) {
     if (shiftDate !== todayStr) return false;
     return nowMin >= (startMin - graceBeforeMinutes) && nowMin <= endMin;
   }
 
-  // Overnight shift: active on shiftDate from (start - grace) to 23:59, OR on next day from 00:00 to end
+  // Overnight shift (e.g., 22:00 – 07:00):
+  // - On shiftDate: active from (start - grace) to 23:59, OR early morning 00:00 to end (when assigned for today's date during the overnight window)
+  // - On day after shiftDate (shiftDate === yesterdayStr): active from 00:00 to end
   if (shiftDate === todayStr) {
-    return nowMin >= (startMin - graceBeforeMinutes);
+    return nowMin >= (startMin - graceBeforeMinutes) || nowMin <= endMin;
   }
   if (shiftDate === yesterdayStr) {
     return nowMin <= endMin;
@@ -2044,8 +2096,8 @@ function evaluateStaffShiftWindow(params: {
   role?: string;
 }) {
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
-  const yesterdayStr = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const todayStr = formatLocalYMD(now);
+  const yesterdayStr = formatLocalYMD(new Date(now.getTime() - 24 * 60 * 60 * 1000));
   const idSet = new Set(
     [params.empId, params.userId].filter(Boolean).map(v => String(v).toLowerCase())
   );
@@ -2485,6 +2537,8 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
     };
 
     attendanceLogs.unshift(newLog);
+    persistAttendanceLogs();
+    if (startedShift) persistCashierShifts();
 
     res.status(201).json({ 
       success: true, 
@@ -2577,7 +2631,10 @@ router.post('/attendance/clock-out', async (req: Request, res: Response) => {
       activeShift.isReconciled = true;
       closedShift = activeShift;
       syncShiftBalances();
+      persistCashierShifts();
     }
+
+    persistAttendanceLogs();
 
     res.json({ 
       success: true, 
@@ -2605,6 +2662,7 @@ router.post('/attendance', async (req: Request, res: Response) => {
       source: 'BIOMETRIC',
     };
     attendanceLogs.unshift(log);
+    persistAttendanceLogs();
     res.status(201).json({ success: true, data: log });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to log attendance' });
@@ -2647,9 +2705,16 @@ export let configuredRosterShifts: any[] = [
   { code: 'LAB_AFTERNOON_8H', name: 'Laboratory Afternoon Roster (2pm–10pm)', role: 'Laboratory', startTime: '14:00', endTime: '22:00', description: 'Emergency lab testing, cross-matching & chemistry', color: '#b45309' },
   { code: 'LAB_WEEKEND_24H', name: 'Blood Bank & Stat Lab 24H Call', role: 'Laboratory', startTime: '08:00', endTime: '08:00', description: 'Emergency blood transfusion services & stat laboratory tests', color: '#b91c1c' },
 
+  // Radiology & Diagnostic Imaging
+  { code: 'RAD_MORNING_8H', name: 'Radiology Morning Imaging (7am–3pm)', role: 'Radiologist', startTime: '07:00', endTime: '15:00', description: 'Routine X-Ray, Ultrasound, CT & MRI imaging suite operations', color: '#0284c7' },
+  { code: 'RAD_AFTERNOON_8H', name: 'Radiology Evening Imaging (2pm–10pm)', role: 'Radiologist', startTime: '14:00', endTime: '22:00', description: 'Afternoon & evening diagnostic scans and reporting', color: '#ea580c' },
+  { code: 'RAD_NIGHT_12H', name: 'Radiology Night On-Call (8pm–8am)', role: 'Radiologist', startTime: '20:00', endTime: '08:00', description: 'Emergency trauma X-Ray, CT & urgent overnight imaging coverage', color: '#7c3aed' },
+
   // Front Desk & Reception
   { code: 'FRONTDESK_MORNING_8H', name: 'Reception Morning Desk (7am–3pm)', role: 'FrontDesk', startTime: '07:00', endTime: '15:00', description: 'Patient registration, appointment scheduling & triage intake', color: '#3b82f6' },
   { code: 'FRONTDESK_AFTERNOON_8H', name: 'Reception Evening Triage (2pm–10pm)', role: 'FrontDesk', startTime: '14:00', endTime: '22:00', description: 'Evening patient intake, visitor passes & bed tracking', color: '#f97316' },
+  { code: 'FRONTDESK_NIGHT_9H', name: 'Reception & Records Night Desk (10pm–7am)', role: 'FrontDesk', startTime: '22:00', endTime: '07:00', description: 'Overnight emergency registration, admissions & records desk', color: '#6366f1' },
+  { code: 'FRONTDESK_NIGHT_12H', name: 'Reception & Records Night Shift (8pm–8am)', role: 'FrontDesk', startTime: '20:00', endTime: '08:00', description: '12-hour overnight front desk, A&E registration & records coverage', color: '#7c3aed' },
 
   // Administration & Support
   { code: 'ADMIN_DAY_9H', name: 'Executive Administration (8am–5pm)', role: 'Admin', startTime: '08:00', endTime: '17:00', description: 'Hospital administrative oversight & operations management', color: '#475569' },
@@ -2855,6 +2920,8 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
     }
 
     syncShiftBalances();
+    persistCashierShifts();
+    persistRosterShifts();
     res.status(201).json({ 
       success: true, 
       message: `Duty roster schedule created for ${assignedStaffName} (${createdShifts.length} duty slot${createdShifts.length > 1 ? 's' : ''}).`, 
@@ -2908,8 +2975,10 @@ router.post('/roster/shift/:id/start', async (req: Request, res: Response) => {
         shift: `${shift.startTime} – ${shift.endTime} (${shift.shiftType})`
       };
       attendanceLogs.unshift(log);
+      persistAttendanceLogs();
     } catch {}
 
+    persistCashierShifts();
     res.json({ success: true, message: `Duty shift started successfully for ${shift.cashierName}.`, data: shift });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to start shift' });
@@ -2933,6 +3002,7 @@ router.post('/roster/shift/:id/close', async (req: Request, res: Response) => {
     shift.isReconciled = true;
 
     syncShiftBalances();
+    persistCashierShifts();
     res.json({ success: true, message: 'Duty shift closed and reconciled successfully.', data: shift });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to close shift' });
@@ -2959,6 +3029,7 @@ router.post('/hr/roster/shift/:id/reassign', async (req: Request, res: Response)
     shift.lastReassignedAt = new Date().toISOString();
 
     syncShiftBalances();
+    persistCashierShifts();
     res.json({ success: true, message: `Duty cover successfully assigned to ${shift.cashierName}.`, data: shift });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to reassign shift cover' });
@@ -2976,6 +3047,7 @@ router.delete('/roster/shift/:id', (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Cannot delete an active shift with recorded collections.' });
     }
     cashierShifts.splice(idx, 1);
+    persistCashierShifts();
     res.json({ success: true, message: 'Shift schedule removed successfully.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to delete shift' });
@@ -3037,8 +3109,10 @@ router.post('/roster', async (req: Request, res: Response) => {
       };
       cashierShifts.unshift(newCashierShift);
       syncShiftBalances();
+      persistCashierShifts();
     }
 
+    persistRosterShifts();
     res.status(201).json({ success: true, data: shift });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to assign shift' });
@@ -6163,7 +6237,7 @@ if (!isHardResetActive()) {
   }
 }
 
-export function resetHRMemoryState() {
+export function resetHRMemoryState(options?: { clearPersisted?: boolean }) {
   employees.length = 0;
   vacancies.length = 0;
   rosterShifts.length = 0;
@@ -6187,15 +6261,20 @@ export function resetHRMemoryState() {
   for (const key of Object.keys(STAFF_ROSTER_SCHEDULES)) {
     delete STAFF_ROSTER_SCHEDULES[key];
   }
-  try {
-    saveEmployeeMetadata({});
-  } catch (e) {
-    // ignore metadata write errors
+  if (options?.clearPersisted) {
+    hrStateHydrated = false;
+    clearPersistedKey(HR_STATE_KEYS.ATTENDANCE_LOGS).catch(() => {});
+    clearPersistedKey(HR_STATE_KEYS.ROSTER_SHIFTS).catch(() => {});
+    try {
+      saveEmployeeMetadata({});
+    } catch (e) {
+      // ignore metadata write errors
+    }
   }
 }
 
 if (isHardResetActive()) {
-  resetHRMemoryState();
+  resetHRMemoryState({ clearPersisted: false });
 }
 
 export default router;

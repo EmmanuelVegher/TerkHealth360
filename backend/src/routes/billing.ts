@@ -3,9 +3,38 @@ import { Router, Request, Response } from 'express';
 import { logAudit } from '../utils/auditHelper.js';
 import { recordShiftClockInAttendance, recordShiftClockOutAttendance } from './hr.js';
 import { isHardResetActive } from '../utils/resetState.js';
+import { HR_STATE_KEYS, loadPersistedArray, savePersistedArray, clearPersistedKey } from '../utils/hrStateStore.js';
 
 const router = Router();
 import { prisma } from '../prisma.js';
+
+let billingShiftsHydrated = false;
+let billingShiftsHydrationPromise: Promise<void> | null = null;
+
+export async function hydrateBillingShiftsFromDb(): Promise<void> {
+  if (billingShiftsHydrated) return;
+  if (!billingShiftsHydrationPromise) {
+    billingShiftsHydrationPromise = (async () => {
+      const saved = await loadPersistedArray(HR_STATE_KEYS.CASHIER_SHIFTS);
+      if (saved && saved.length > 0) {
+        cashierShifts.splice(0, cashierShifts.length, ...saved);
+      }
+      billingShiftsHydrated = true;
+    })().finally(() => {
+      billingShiftsHydrationPromise = null;
+    });
+  }
+  await billingShiftsHydrationPromise;
+}
+
+export function persistCashierShifts(): void {
+  savePersistedArray(HR_STATE_KEYS.CASHIER_SHIFTS, cashierShifts).catch(() => {});
+}
+
+router.use(async (_req, _res, next) => {
+  await hydrateBillingShiftsFromDb();
+  next();
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CHARGE MASTER (FR-BILL-001 to FR-BILL-005)
@@ -2319,6 +2348,7 @@ router.post('/cashier/shift/schedule', async (req: Request, res: Response) => {
     };
 
     cashierShifts.unshift(scheduledShift);
+    persistCashierShifts();
     await logAudit({
       userId: (req as any).user?.id,
       action: 'ADMIN_SCHEDULE_CASHIER_SHIFT',
@@ -2377,6 +2407,7 @@ router.post('/cashier/shift/:id/start', async (req: Request, res: Response) => {
     shift.status = 'OPEN';
     shift.openedAt = new Date().toISOString();
     syncShiftBalances();
+    persistCashierShifts();
 
     // Automatically sync clock-in to Hospital Staff Attendance Register (HR)
     try {
@@ -2410,6 +2441,7 @@ router.delete('/cashier/shift/:id', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Cannot delete an active shift with recorded revenue transactions. Please close it instead.' });
     }
     cashierShifts.splice(idx, 1);
+    persistCashierShifts();
     res.json({ success: true, message: 'Shift removed successfully.' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to delete shift' });
@@ -2440,6 +2472,7 @@ router.post('/cashier/shift/open', async (req: Request, res: Response) => {
         scheduledShift.expectedClosingBalance = scheduledShift.openingBalance;
       }
       syncShiftBalances();
+      persistCashierShifts();
       return res.status(200).json({ success: true, message: 'Admin-configured scheduled shift activated.', data: scheduledShift });
     }
 
@@ -2482,6 +2515,7 @@ router.post('/cashier/shift/open', async (req: Request, res: Response) => {
     };
     cashierShifts.unshift(shift);
     syncShiftBalances();
+    persistCashierShifts();
     res.status(201).json({ success: true, data: shift });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to open shift' });
@@ -2513,6 +2547,7 @@ router.post('/cashier/shift/:id/reassign', async (req: Request, res: Response) =
     shift.userId = newCashierId || shift.userId;
     shift.reassignmentNotes = handoverNotes || `Shift cover delegated to ${shift.cashierName} by ${prevCashier}`;
     shift.lastReassignedAt = new Date().toISOString();
+    persistCashierShifts();
 
     await logAudit({
       userId: (req as any).user?.id,
@@ -2550,6 +2585,7 @@ router.post('/cashier/shift/:id/close', async (req: Request, res: Response) => {
     shift.status = 'CLOSED';
     shift.closedAt = new Date().toISOString();
     shift.isReconciled = true;
+    persistCashierShifts();
     
     // Automatically record clock-out in Hospital Staff Attendance Register (HR)
     try {
@@ -3486,17 +3522,21 @@ router.post('/patients/:patientId/wallet/deduct', async (req: Request, res: Resp
   }
 });
 
-export function resetBillingMemoryState() {
+export function resetBillingMemoryState(options?: { clearPersisted?: boolean }) {
   invoices.length = 0;
   payments.length = 0;
   cashierShifts.length = 0;
   refunds.length = 0;
   claims.length = 0;
   customPayers.length = 0;
+  if (options?.clearPersisted) {
+    billingShiftsHydrated = false;
+    clearPersistedKey(HR_STATE_KEYS.CASHIER_SHIFTS).catch(() => {});
+  }
 }
 
 if (isHardResetActive()) {
-  resetBillingMemoryState();
+  resetBillingMemoryState({ clearPersisted: false });
 }
 
 export default router;

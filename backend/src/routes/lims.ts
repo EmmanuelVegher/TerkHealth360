@@ -1364,9 +1364,11 @@ router.patch('/critical-alerts/:id/acknowledge', authMiddleware, async (req, res
 // GET /lims/referrals – list referrals
 router.get('/referrals', authMiddleware, async (req, res, next) => {
   try {
-    const { status } = req.query;
+    const { status, mrn, patientId } = req.query;
     const where: any = {};
     if (status) where.status = status;
+    const targetMrn = (mrn || patientId) as string | undefined;
+    if (targetMrn) where.mrn = targetMrn;
     const referrals = await prisma.labReferral.findMany({ where, orderBy: { referralDate: 'desc' } });
     res.json(referrals);
   } catch (e) { next(e); }

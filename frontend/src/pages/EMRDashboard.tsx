@@ -16,7 +16,7 @@ import {
   MedicalServices, Science, Receipt, Launch, MonitorHeart, Air, Scale,
   FitnessCenter, RestartAlt, FilterAlt, Close, CloudSync, SyncAlt, HealthAndSafety,
   Edit, CloudDownload, Assignment, LibraryBooks, Storage, Description, Check, ExpandMore, Sync,
-  FolderShared,
+  FolderShared, PersonalVideo,
 } from '@mui/icons-material';
 import {
   ResponsiveContainer, AreaChart, Area, LineChart, Line, BarChart, Bar,
@@ -24,6 +24,7 @@ import {
 } from 'recharts';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import PatientLongitudinal from './clinics/PatientLongitudinal';
 import { useSnackbar } from 'notistack';
 import { EsmFormEngine, EsmFormBuilder, FormSchema, normalizeLegacyFormData } from '../components/esm-form-engine';
@@ -218,6 +219,9 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
   const [timeline, setTimeline] = useState<any[]>([]);
   const [loadingEMR, setLoadingEMR] = useState(false);
   const [labOrders, setLabOrders] = useState<any[]>([]);
+  const [radOrders, setRadOrders] = useState<any[]>([]);
+  const [radViewerOpen, setRadViewerOpen] = useState(false);
+  const [selectedRadViewerOrder, setSelectedRadViewerOrder] = useState<any | null>(null);
   const [prescriptions, setPrescriptions] = useState<any[]>([]);
   const [encounters, setEncounters] = useState<any[]>([]);
   const [dentalEncounters, setDentalEncounters] = useState<any[]>([]);
@@ -541,13 +545,45 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
     }));
   };
 
-  const loadEMR = async (patId: string) => {
-    setLoadingEMR(true);
+  const mergeLabOrdersAndReferrals = (orders: any[] = [], referrals: any[] = []) => {
+    const mappedReferrals = (Array.isArray(referrals) ? referrals : []).map((ref: any) => ({
+      id: `ext-ref-${ref.id}`,
+      referralId: ref.id,
+      isExternalReferral: true,
+      orderNumber: ref.referralNumber || `REF-${String(ref.id || '').slice(0, 6).toUpperCase()}`,
+      priority: 'EXTERNAL',
+      status: ref.resultReceived ? 'COMPLETED' : (ref.status || 'EXTERNAL_REFERRAL'),
+      referredTo: ref.referredTo || 'External Laboratory',
+      clinicalNotes: ref.notes ? `Referred to ${ref.referredTo || 'External Laboratory'} · ${ref.notes}` : `Referred to ${ref.referredTo || 'External Laboratory'}`,
+      resultSummary: ref.resultSummary || '',
+      createdAt: ref.referralDate || ref.createdAt || new Date().toISOString(),
+      items: [
+        {
+          testName: ref.testRequested || 'External Lab Test',
+          status: ref.resultReceived ? 'COMPLETED' : 'REFERRED_OUTSIDE',
+          resultValue: ref.resultSummary || 'Awaiting external lab result',
+          test: {
+            testName: ref.testRequested || 'External Lab Test',
+            category: 'External Lab Referral',
+          },
+        },
+      ],
+    }));
+    const combined = [...(Array.isArray(orders) ? orders : []), ...mappedReferrals];
+    return combined.sort(
+      (a, b) => new Date(b.createdAt || b.orderedAt || 0).getTime() - new Date(a.createdAt || a.orderedAt || 0).getTime()
+    );
+  };
+
+  const loadEMR = async (patId: string, silent = false) => {
+    if (!silent) setLoadingEMR(true);
     try {
-      const [resSummary, resTimeline, resLabs, resRx, resEnc, resDental, resNmrsSummary, resNmrsSchemas] = await Promise.allSettled([
+      const [resSummary, resTimeline, resLabs, resLabRefs, resRad, resRx, resEnc, resDental, resNmrsSummary, resNmrsSchemas] = await Promise.allSettled([
         api.get(`/emr/summary/${patId}`),
         api.get(`/emr/timeline/${patId}`),
         api.get(`/lims/orders?patientId=${patId}`),
+        api.get(`/lims/referrals?mrn=${patId}`),
+        api.get(`/radiology/orders?patientId=${patId}`),
         api.get(`/pharmacy/prescriptions?patientId=${patId}`),
         api.get(`/fhir/Encounter?patient=${patId}`),
         api.get(`/dental/encounters?patientId=${patId}`),
@@ -557,7 +593,12 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
 
       if (resSummary.status === 'fulfilled') setEmrData(resSummary.value.data);
       if (resTimeline.status === 'fulfilled') setTimeline(resTimeline.value.data || []);
-      if (resLabs.status === 'fulfilled') setLabOrders(resLabs.value.data || []);
+      const ordersList = resLabs.status === 'fulfilled' ? (resLabs.value.data || []) : [];
+      const refsList = resLabRefs.status === 'fulfilled' ? (resLabRefs.value.data || []) : [];
+      if (resLabs.status === 'fulfilled' || resLabRefs.status === 'fulfilled') {
+        setLabOrders(mergeLabOrdersAndReferrals(ordersList, refsList));
+      }
+      if (resRad.status === 'fulfilled') setRadOrders(resRad.value.data || []);
       if (resRx.status === 'fulfilled') setPrescriptions(resRx.value.data || []);
       if (resEnc.status === 'fulfilled') {
         const raw = resEnc.value.data;
@@ -583,11 +624,18 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
       }
     } catch (err) {
       console.error('Error loading EMR details:', err);
-      enqueueSnackbar('Failed to load full EMR profile', { variant: 'error' });
+      if (!silent) enqueueSnackbar('Failed to load full EMR profile', { variant: 'error' });
     } finally {
-      setLoadingEMR(false);
+      if (!silent) setLoadingEMR(false);
     }
   };
+
+  // Live SSE auto-refresh (silent, flicker-free) when prescriptions, lab results, or radiology scans are updated
+  useLiveDataRefresh(() => {
+    if (selectedPat?.id) {
+      loadEMR(selectedPat.id, true);
+    }
+  });
 
   useEffect(() => {
     // Initial fetch of patient options
@@ -1417,6 +1465,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                 <Tab icon={<MonitorHeart fontSize="small" />} iconPosition="start" label={`Vitals & Triage History (${unifiedVitalsList.length})`} />
                 <Tab icon={<Medication fontSize="small" />} iconPosition="start" label={`Prescriptions (${unifiedPrescriptionsList.length})`} />
                 <Tab icon={<Biotech fontSize="small" />} iconPosition="start" label={`Lab Diagnostics (${labOrders.length || 0})`} />
+                <Tab icon={<PersonalVideo fontSize="small" />} iconPosition="start" label={`Radiology & PACS (${radOrders.length || 0})`} />
                 <Tab icon={<MedicalServices fontSize="small" />} iconPosition="start" label={`🦷 Dental & Odontogram (${dentalEncounters.length})`} />
                 <Tab icon={<ContentCut fontSize="small" />} iconPosition="start" label={`Surgical History (${(emrData.surgicalBookings || []).length})`} />
                 <Tab icon={<ChildCare fontSize="small" />} iconPosition="start" label={`ANC & Maternity (${(emrData.ancRecords || []).length || (emrData.history?.lmp || emrData.history?.gravida !== undefined ? 1 : 0)})`} />
@@ -2058,7 +2107,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                           sx={{
                             p: 2.5,
                             borderRadius: 3,
-                            borderLeft: '5px solid #0d9488',
+                            borderLeft: `5px solid ${order.isExternalReferral ? '#f59e0b' : '#0d9488'}`,
                             boxShadow: '0 2px 10px rgba(0,0,0,0.03)',
                           }}
                         >
@@ -2067,12 +2116,27 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                             <Box>
                               <Stack direction="row" spacing={1} alignItems="center" mb={0.5} flexWrap="wrap">
                                 <Chip
-                                  label={(order.orderNumber || order.id?.substring(0, 8).toUpperCase() || '').startsWith('LAB-') ? (order.orderNumber || order.id?.substring(0, 8).toUpperCase()) : `LAB-${order.orderNumber || order.id?.substring(0, 8).toUpperCase()}`}
-                                  color="success"
+                                  label={
+                                    order.isExternalReferral
+                                      ? `🌐 ${order.orderNumber}`
+                                      : ((order.orderNumber || order.id?.substring(0, 8).toUpperCase() || '').startsWith('LAB-')
+                                          ? (order.orderNumber || order.id?.substring(0, 8).toUpperCase())
+                                          : `LAB-${order.orderNumber || order.id?.substring(0, 8).toUpperCase()}`)
+                                  }
+                                  color={order.isExternalReferral ? 'warning' : 'success'}
                                   size="small"
                                   sx={{ fontWeight: 800, fontSize: '0.68rem', fontFamily: 'monospace' }}
                                 />
-                                {order.priority && (
+                                {order.isExternalReferral && (
+                                  <Chip
+                                    label="EXTERNAL LAB REFERRAL"
+                                    color="warning"
+                                    variant="outlined"
+                                    size="small"
+                                    sx={{ fontWeight: 800, fontSize: '0.65rem' }}
+                                  />
+                                )}
+                                {!order.isExternalReferral && order.priority && (
                                   <Chip
                                     label={order.priority}
                                     color={order.priority === 'STAT' || order.priority === 'URGENT' ? 'error' : 'info'}
@@ -2207,8 +2271,126 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                 </Stack>
               )}
 
-              {/* ── TAB 4: DENTAL & ODONTOGRAM CLINICAL RECORDS ─────────────── */}
+              {/* ── TAB 4: RADIOLOGY & PACS DIAGNOSTIC SCANS ───────────────── */}
               {activeTab === 4 && (
+                <Stack spacing={2.5}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                    <Box>
+                      <Typography variant="subtitle1" fontWeight={800} color="#0f172a">
+                        🩻 Longitudinal Radiology Orders &amp; PACS DICOM Studies
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        View acquired X-Ray, Ultrasound, CT, and MRI scans alongside signed Radiologist diagnostic impressions
+                      </Typography>
+                    </Box>
+                    <Chip
+                      label={`${radOrders.length} Study Order${radOrders.length === 1 ? '' : 's'}`}
+                      color="primary"
+                      size="small"
+                      sx={{ fontWeight: 800 }}
+                    />
+                  </Box>
+
+                  {radOrders.length > 0 ? (
+                    <Stack spacing={2}>
+                      {radOrders.map((o: any) => {
+                        const procName = o.catalogItem?.name || 'Diagnostic Imaging Scan';
+                        const mod = o.catalogItem?.modality || 'X-RAY';
+                        const isPaid = Boolean(o.insuranceStatus && String(o.insuranceStatus).includes('PAID'));
+                        const isCompleted = o.status === 'COMPLETED' || o.status === 'IMAGE_ACQUIRED' || (o.pacsStudies && o.pacsStudies.length > 0);
+                        const latestStudy = o.pacsStudies && o.pacsStudies.length > 0 ? o.pacsStudies[o.pacsStudies.length - 1] : null;
+                        const rawUrl = latestStudy?.pacsUrl || o.pacsStudies?.[0]?.pacsUrl || null;
+                        const scanUrl = (rawUrl && !String(rawUrl).startsWith('blob:')) ? rawUrl : null;
+                        const hasUploadedScan = Boolean(scanUrl);
+                        const reportFindings = o.reports?.[0]?.findings || o.reports?.[0]?.impression || '';
+
+                        return (
+                          <Paper
+                            key={o.id}
+                            variant="outlined"
+                            sx={{
+                              p: 2.5,
+                              borderRadius: 3,
+                              borderLeft: `5px solid ${hasUploadedScan ? '#1c7ed6' : '#f59e0b'}`,
+                              boxShadow: '0 2px 10px rgba(0,0,0,0.03)',
+                            }}
+                          >
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1.2, flexWrap: 'wrap', gap: 1 }}>
+                              <Box>
+                                <Stack direction="row" spacing={1} alignItems="center" mb={0.5} flexWrap="wrap">
+                                  <Typography variant="subtitle1" fontWeight={800}>{procName}</Typography>
+                                  <Chip label={mod} color="primary" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                                  <Chip label={o.priority || 'ROUTINE'} color={o.priority === 'STAT' ? 'error' : 'info'} size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                                </Stack>
+                                <Typography variant="caption" color="primary.main" fontWeight={700}>
+                                  Order #: {o.orderNumber}
+                                </Typography>
+                              </Box>
+
+                              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                                <Chip
+                                  label={isPaid ? (o.insuranceStatus || 'PAID') : 'AWAITING PAYMENT (Cashier Desk)'}
+                                  color={isPaid ? 'success' : 'warning'}
+                                  size="small"
+                                  sx={{ fontWeight: 800, fontSize: '0.65rem' }}
+                                />
+                                <Chip
+                                  label={hasUploadedScan ? 'IMAGE ACQUIRED & VERIFIED' : (isCompleted ? 'COMPLETED' : 'QUEUED FOR SCAN')}
+                                  color={hasUploadedScan || isCompleted ? 'success' : 'info'}
+                                  size="small"
+                                  sx={{ fontWeight: 800, fontSize: '0.65rem' }}
+                                />
+                              </Stack>
+                            </Box>
+
+                            <Typography variant="body2" color="text.secondary" mb={1.2}>
+                              <strong>Clinical Indication:</strong> {o.clinicalHistory || 'Diagnostic radiology evaluation'}
+                            </Typography>
+
+                            {reportFindings && (
+                              <Box sx={{ p: 1.5, mb: 1.5, borderRadius: 2, bgcolor: alpha('#0284c7', 0.05), border: `1px solid ${alpha('#0284c7', 0.2)}` }}>
+                                <Typography variant="caption" fontWeight={800} color="#0369a1" display="block" mb={0.4}>
+                                  🩻 Signed Radiologist Impression
+                                </Typography>
+                                <Typography variant="body2" color="text.primary">
+                                  {reportFindings}
+                                </Typography>
+                              </Box>
+                            )}
+
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', pt: 1.2, borderTop: '1px solid #f1f5f9', flexWrap: 'wrap', gap: 1 }}>
+                              <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                                🗓️ Ordered: {new Date(o.createdAt || Date.now()).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                              </Typography>
+                              <Button
+                                size="small"
+                                variant={hasUploadedScan ? 'contained' : 'outlined'}
+                                color={hasUploadedScan ? 'primary' : 'inherit'}
+                                disabled={!hasUploadedScan}
+                                startIcon={<PersonalVideo />}
+                                onClick={() => {
+                                  setSelectedRadViewerOrder({ ...o, scanUrl });
+                                  setRadViewerOpen(true);
+                                }}
+                                sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+                              >
+                                {hasUploadedScan ? '👁️ View DICOM Scan (PACS Viewer)' : '⏳ Awaiting Scan from Radiology'}
+                              </Button>
+                            </Box>
+                          </Paper>
+                        );
+                      })}
+                    </Stack>
+                  ) : (
+                    <Alert severity="info" sx={{ borderRadius: 2 }}>
+                      No radiology imaging orders or PACS studies recorded for this patient yet.
+                    </Alert>
+                  )}
+                </Stack>
+              )}
+
+              {/* ── TAB 5: DENTAL & ODONTOGRAM CLINICAL RECORDS ─────────────── */}
+              {activeTab === 5 && (
                 <Stack spacing={2.5}>
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
                     <Box>
@@ -2476,7 +2658,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
               )}
 
               {/* ── TAB 5: SURGICAL HISTORY ─────────────────────────────────── */}
-              {activeTab === 5 && (
+              {activeTab === 6 && (
                 <Stack spacing={2.5}>
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Typography variant="subtitle1" fontWeight={800}>
@@ -2685,7 +2867,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
               )}
 
               {/* ── TAB 6: ANC & MATERNITY / OBSTETRIC HISTORY ──────────────── */}
-              {activeTab === 6 && (
+              {activeTab === 7 && (
                 <Stack spacing={2.5}>
                   <Typography variant="subtitle1" fontWeight={800}>
                     Antenatal Care (ANC) & Obstetric Profile
@@ -2715,7 +2897,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
               )}
 
               {/* ── TAB 7: ALLERGIES & CLINICAL ALERTS REGISTRY ─────────────── */}
-              {activeTab === 7 && (
+              {activeTab === 8 && (
                 <Stack spacing={2.5}>
                   <Typography variant="subtitle1" fontWeight={800}>
                     Documented Allergies & Active Clinical Alerts
@@ -2743,7 +2925,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
               )}
 
               {/* ── TAB 8: NIGERIA MEDICAL RECORDS SYSTEM (NMRS) PUBLIC HEALTH & SPECIALTY DISEASE CLINICS ── */}
-              {activeTab === 8 && (
+              {activeTab === 9 && (
                 <Stack spacing={3}>
                   {/* 1. Public Health HIV Care Passport & Specialty Clinics Header Card */}
                   <Card sx={{
@@ -3590,6 +3772,105 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
             }}
           />
         )}
+      </Dialog>
+
+      {/* Clinician PACS DICOM Viewer Dialog Modal */}
+      <Dialog
+        open={radViewerOpen}
+        onClose={() => setRadViewerOpen(false)}
+        maxWidth="lg"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3, bgcolor: '#0f172a', color: '#fff' } }}
+      >
+        <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #334155', py: 1.5 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+            <Avatar sx={{ bgcolor: '#1c7ed6' }}><PersonalVideo /></Avatar>
+            <Box>
+              <Typography variant="h6" fontWeight={800} color="#fff">
+                PACS Diagnostic Image Web Viewer — {selectedRadViewerOrder?.catalogItem?.name || 'Radiology Scan'}
+              </Typography>
+              <Typography variant="caption" color="#94a3b8">
+                Order #: {selectedRadViewerOrder?.orderNumber} · Patient: {selectedPat ? `${selectedPat.firstName} ${selectedPat.lastName}` : 'Patient'}
+              </Typography>
+            </Box>
+          </Box>
+          <IconButton size="small" onClick={() => setRadViewerOpen(false)} sx={{ color: '#fff' }}><Close /></IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ py: 3 }}>
+          <Grid container spacing={3}>
+            <Grid item xs={12} md={8}>
+              <Paper variant="outlined" sx={{ p: 2, bgcolor: '#000', borderColor: '#334155', borderRadius: 2, textAlign: 'center', minHeight: 400, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                {selectedRadViewerOrder?.scanUrl ? (
+                  <>
+                    <img
+                      src={selectedRadViewerOrder.scanUrl}
+                      alt="DICOM Scan"
+                      style={{ maxHeight: 420, maxWidth: '100%', objectFit: 'contain', borderRadius: 4 }}
+                    />
+                    <Stack direction="row" spacing={1} justifyContent="center" mt={2}>
+                      <Chip label="2048 x 2048 DICOM High-Res" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
+                      <Chip label="PACS Verified Study" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
+                    </Stack>
+                  </>
+                ) : (
+                  <Box sx={{ py: 8, px: 3, textAlign: 'center' }}>
+                    <PersonalVideo sx={{ fontSize: 56, color: '#475569', mb: 1.5 }} />
+                    <Typography variant="subtitle1" fontWeight={800} color="#e2e8f0" mb={0.5}>
+                      No DICOM Scan Uploaded Yet
+                    </Typography>
+                    <Typography variant="caption" color="#94a3b8">
+                      This study is still awaiting payment/acquisition in the Radiology department. The patient's actual scan will appear here once uploaded by Radiology.
+                    </Typography>
+                  </Box>
+                )}
+              </Paper>
+            </Grid>
+            <Grid item xs={12} md={4}>
+              <Stack spacing={2}>
+                <Paper variant="outlined" sx={{ p: 2, bgcolor: '#1e293b', borderColor: '#334155', borderRadius: 2 }}>
+                  <Typography variant="subtitle2" fontWeight={800} color="#38bdf8" mb={1}>
+                    🩻 Radiologist Diagnostic Impression
+                  </Typography>
+                  {selectedRadViewerOrder?.reports?.[0]?.findings || selectedRadViewerOrder?.reports?.[0]?.impression ? (
+                    <>
+                      <Typography variant="body2" color="#e2e8f0" mb={1.5}>
+                        {selectedRadViewerOrder.reports[0].findings || selectedRadViewerOrder.reports[0].impression}
+                      </Typography>
+                      <Chip label="E-SIGNED & VERIFIED" color="success" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                    </>
+                  ) : (
+                    <>
+                      <Typography variant="body2" color="#94a3b8" mb={1.5} sx={{ fontStyle: 'italic' }}>
+                        Awaiting radiologist interpretation — no diagnostic report has been signed for this study yet.
+                      </Typography>
+                      <Chip label="PENDING RADIOLOGIST REPORT" color="warning" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                    </>
+                  )}
+                </Paper>
+
+                <Paper variant="outlined" sx={{ p: 2, bgcolor: '#1e293b', borderColor: '#334155', borderRadius: 2 }}>
+                  <Typography variant="subtitle2" fontWeight={800} color="#38bdf8" mb={1}>
+                    📋 Scan Acquisition Details
+                  </Typography>
+                  <Typography variant="caption" color="#94a3b8" display="block">
+                    Modality: {selectedRadViewerOrder?.catalogItem?.modality || 'X-RAY'}
+                  </Typography>
+                  <Typography variant="caption" color="#94a3b8" display="block">
+                    Payment Status: {selectedRadViewerOrder?.insuranceStatus || 'PENDING'}
+                  </Typography>
+                  <Typography variant="caption" color="#94a3b8" display="block">
+                    Status: {selectedRadViewerOrder?.status || 'ORDERED'}
+                  </Typography>
+                </Paper>
+              </Stack>
+            </Grid>
+          </Grid>
+        </DialogContent>
+        <DialogActions sx={{ borderTop: '1px solid #334155', px: 3, py: 1.5 }}>
+          <Button onClick={() => setRadViewerOpen(false)} variant="contained" color="primary" sx={{ fontWeight: 800, borderRadius: 2 }}>
+            Close Viewer
+          </Button>
+        </DialogActions>
       </Dialog>
     </Box>
   );

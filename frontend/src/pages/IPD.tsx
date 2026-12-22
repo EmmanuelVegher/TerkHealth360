@@ -5607,9 +5607,9 @@ const IPD = () => {
                                 const isPaid = o.insuranceStatus && o.insuranceStatus.includes('PAID');
                                 const isCompleted = o.status === 'COMPLETED' || o.status === 'IMAGE_ACQUIRED' || (o.pacsStudies && o.pacsStudies.length > 0);
                                 const latestStudy = o.pacsStudies && o.pacsStudies.length > 0 ? o.pacsStudies[o.pacsStudies.length - 1] : null;
-                                const rawUrl = latestStudy?.pacsUrl || o.pacsStudies?.[0]?.pacsUrl;
-                                const isChestOrXray = procName.toLowerCase().includes('chest') || mod === 'X-RAY';
-                                const scanUrl = (rawUrl && !rawUrl.startsWith('blob:')) ? rawUrl : (isChestOrXray ? '/scans/chest_xray_dicom.png' : '/scans/ct_brain_dicom.png');
+                                const rawUrl = latestStudy?.pacsUrl || o.pacsStudies?.[0]?.pacsUrl || null;
+                                const scanUrl = (rawUrl && !rawUrl.startsWith('blob:')) ? rawUrl : null;
+                                const hasUploadedScan = Boolean(scanUrl);
 
                                 return (
                                   <Paper key={o.id} variant="outlined" sx={{ p: 2, borderRadius: 2.5, borderColor: '#e2e8f0' }}>
@@ -5655,8 +5655,9 @@ const IPD = () => {
                                       </Typography>
                                       <Button
                                         size="small"
-                                        variant={isCompleted ? "contained" : "outlined"}
-                                        color="primary"
+                                        variant={hasUploadedScan ? "contained" : "outlined"}
+                                        color={hasUploadedScan ? "primary" : "inherit"}
+                                        disabled={!hasUploadedScan}
                                         startIcon={<PersonalVideo />}
                                         onClick={() => {
                                           setSelectedRadViewerOrder({ ...o, scanUrl });
@@ -5664,7 +5665,7 @@ const IPD = () => {
                                         }}
                                         sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
                                       >
-                                        👁️ View DICOM Scan (PACS Viewer)
+                                        {hasUploadedScan ? '👁️ View DICOM Scan (PACS Viewer)' : '⏳ Awaiting Scan from Radiology'}
                                       </Button>
                                     </Box>
                                   </Paper>
@@ -6887,15 +6888,29 @@ const IPD = () => {
           <Grid container spacing={3}>
             <Grid item xs={12} md={8}>
               <Paper variant="outlined" sx={{ p: 2, bgcolor: '#000', borderColor: '#334155', borderRadius: 2, textAlign: 'center', minHeight: 400, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-                <img
-                  src={selectedRadViewerOrder?.scanUrl || '/scans/chest_xray_dicom.png'}
-                  alt="DICOM Scan"
-                  style={{ maxHeight: 420, maxWidth: '100%', objectFit: 'contain', borderRadius: 4 }}
-                />
-                <Stack direction="row" spacing={1} justifyContent="center" mt={2}>
-                  <Chip label="2048 x 2048 DICOM High-Res" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
-                  <Chip label="Window/Level: 40/400 (Lung)" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
-                </Stack>
+                {selectedRadViewerOrder?.scanUrl ? (
+                  <>
+                    <img
+                      src={selectedRadViewerOrder.scanUrl}
+                      alt="DICOM Scan"
+                      style={{ maxHeight: 420, maxWidth: '100%', objectFit: 'contain', borderRadius: 4 }}
+                    />
+                    <Stack direction="row" spacing={1} justifyContent="center" mt={2}>
+                      <Chip label="2048 x 2048 DICOM High-Res" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
+                      <Chip label="PACS Verified Study" size="small" sx={{ bgcolor: '#1e293b', color: '#94a3b8', fontSize: '0.65rem' }} />
+                    </Stack>
+                  </>
+                ) : (
+                  <Box sx={{ py: 8, px: 3, textAlign: 'center' }}>
+                    <PersonalVideo sx={{ fontSize: 56, color: '#475569', mb: 1.5 }} />
+                    <Typography variant="subtitle1" fontWeight={800} color="#e2e8f0" mb={0.5}>
+                      No DICOM Scan Uploaded Yet
+                    </Typography>
+                    <Typography variant="caption" color="#94a3b8">
+                      This study is still awaiting payment/acquisition in the Radiology department. The patient's actual scan will appear here once uploaded by Radiology.
+                    </Typography>
+                  </Box>
+                )}
               </Paper>
             </Grid>
             <Grid item xs={12} md={4}>
@@ -6904,10 +6919,21 @@ const IPD = () => {
                   <Typography variant="subtitle2" fontWeight={800} color="#38bdf8" mb={1}>
                     🩻 Radiologist Diagnostic Impression
                   </Typography>
-                  <Typography variant="body2" color="#e2e8f0" mb={1.5}>
-                    {selectedRadViewerOrder?.reports?.[0]?.findings || selectedRadViewerOrder?.clinicalHistory || 'Radiology diagnostic findings verified by consultant radiologist. Bilateral lung fields clear. No acute focal lesion or consolidation detected.'}
-                  </Typography>
-                  <Chip label="E-SIGNED & VERIFIED" color="success" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                  {selectedRadViewerOrder?.reports?.[0]?.findings || selectedRadViewerOrder?.reports?.[0]?.impression ? (
+                    <>
+                      <Typography variant="body2" color="#e2e8f0" mb={1.5}>
+                        {selectedRadViewerOrder.reports[0].findings || selectedRadViewerOrder.reports[0].impression}
+                      </Typography>
+                      <Chip label="E-SIGNED & VERIFIED" color="success" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                    </>
+                  ) : (
+                    <>
+                      <Typography variant="body2" color="#94a3b8" mb={1.5} sx={{ fontStyle: 'italic' }}>
+                        Awaiting radiologist interpretation — no diagnostic report has been signed for this study yet.
+                      </Typography>
+                      <Chip label="PENDING RADIOLOGIST REPORT" color="warning" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                    </>
+                  )}
                 </Paper>
 
                 <Paper variant="outlined" sx={{ p: 2, bgcolor: '#1e293b', borderColor: '#334155', borderRadius: 2 }}>

@@ -151,6 +151,23 @@ const KPICard: React.FC<{ title: string; value: string | number; sub: string; ic
   </Paper>
 );
 
+const ROSTER_TARGET_ROLES: Array<{ key: string; label: string }> = [
+  { key: 'Doctor', label: '🩺 Medical Officers & Doctors' },
+  { key: 'Nurse', label: '💉 Nursing Services & Matrons' },
+  { key: 'Radiologist', label: '🩻 Radiology, Imaging & Sonography' },
+  { key: 'Laboratory', label: '🔬 Medical Lab, Pathology & Diagnostics' },
+  { key: 'Pharmacist', label: '💊 Pharmacy & Therapeutics' },
+  { key: 'Physiotherapist', label: '🏃 Physiotherapy & Rehabilitation' },
+  { key: 'FrontDesk', label: '🏢 Front Desk, Medical Records & Reception' },
+  { key: 'Cashier', label: '💵 Cashiers & Revenue Billing' },
+  { key: 'Finance', label: '📊 Finance, Accounts, Audit & Insurance' },
+  { key: 'Mortician', label: '⚱️ Mortuary & Funeral Services' },
+  { key: 'Admin', label: '🛡️ Administration, Executive & Operations' },
+];
+
+const ALL_ROSTER_ROLE_KEYS = ROSTER_TARGET_ROLES.map(r => r.key);
+const getRosterRoleLabel = (key: string) => ROSTER_TARGET_ROLES.find(r => r.key === key)?.label || key;
+
 interface CentralizedDutyRosterProps {
   initialRoleFilter?: string;
 }
@@ -187,7 +204,13 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
     { code: 'CASHIER_FULLDAY_12H', name: 'Weekend Cashier Full Day (8am–8pm)', role: 'Cashier', startTime: '08:00', endTime: '20:00', description: 'Weekend full day billing & till reconciliation', color: '#0d9488' },
     { code: 'PHARM_DAY_8H', name: 'Pharmacy Dispensing Day (8am–4pm)', role: 'Pharmacist', startTime: '08:00', endTime: '16:00', description: 'Main pharmacy prescription dispensing', color: '#16a34a' },
     { code: 'LAB_MORNING_8H', name: 'Laboratory Morning Bench (8am–4pm)', role: 'Laboratory', startTime: '08:00', endTime: '16:00', description: 'Routine diagnostic testing & accessioning', color: '#0891b2' },
+    { code: 'RAD_MORNING_8H', name: 'Radiology Morning Imaging (7am–3pm)', role: 'Radiologist', startTime: '07:00', endTime: '15:00', description: 'Routine X-Ray, Ultrasound, CT & MRI imaging suite operations', color: '#0284c7' },
+    { code: 'RAD_AFTERNOON_8H', name: 'Radiology Evening Imaging (2pm–10pm)', role: 'Radiologist', startTime: '14:00', endTime: '22:00', description: 'Afternoon & evening diagnostic scans and reporting', color: '#ea580c' },
+    { code: 'RAD_NIGHT_12H', name: 'Radiology Night On-Call (8pm–8am)', role: 'Radiologist', startTime: '20:00', endTime: '08:00', description: 'Emergency trauma X-Ray, CT & urgent overnight imaging coverage', color: '#7c3aed' },
     { code: 'FRONTDESK_MORNING_8H', name: 'Reception Morning Desk (7am–3pm)', role: 'FrontDesk', startTime: '07:00', endTime: '15:00', description: 'Patient registration & triage intake', color: '#3b82f6' },
+    { code: 'FRONTDESK_AFTERNOON_8H', name: 'Reception Evening Triage (2pm–10pm)', role: 'FrontDesk', startTime: '14:00', endTime: '22:00', description: 'Evening patient intake, visitor passes & bed tracking', color: '#f97316' },
+    { code: 'FRONTDESK_NIGHT_9H', name: 'Reception & Records Night Desk (10pm–7am)', role: 'FrontDesk', startTime: '22:00', endTime: '07:00', description: 'Overnight emergency registration, admissions & records desk', color: '#6366f1' },
+    { code: 'FRONTDESK_NIGHT_12H', name: 'Reception & Records Night Shift (8pm–8am)', role: 'FrontDesk', startTime: '20:00', endTime: '08:00', description: '12-hour overnight front desk, A&E registration & records coverage', color: '#7c3aed' },
   ]);
 
   // Logged in User Identification
@@ -231,20 +254,32 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
     if (roleKey === 'Nurse') {
       return r.includes('nurse') || r.includes('matron') || r.includes('midwife') || d.includes('nursing') || d.includes('icu') || d.includes('inpatient');
     }
+    if (roleKey === 'Radiologist') {
+      return r.includes('radiolog') || r.includes('radiograph') || r.includes('sonograph') || des.includes('radiolog') || des.includes('sonograph') || des.includes('x-ray') || des.includes('mri') || d.includes('radiology') || d.includes('imaging');
+    }
     if (roleKey === 'Cashier') {
       return r.includes('cashier') || r.includes('revenue') || r.includes('billing') || d.includes('revenue') || d.includes('billing') || emp.id === 'cashier' || emp.id === 'cashier01' || emp.id === 'cashier02';
+    }
+    if (roleKey === 'Finance') {
+      return r.includes('accountant') || r.includes('auditor') || r.includes('insurance') || r.includes('hmo') || r.includes('nhis') || des.includes('accountant') || des.includes('auditor') || des.includes('insurance') || d.includes('finance') || d.includes('audit') || d.includes('accounts');
     }
     if (roleKey === 'Pharmacist') {
       return r.includes('pharm') || d.includes('pharmacy') || des.includes('pharm');
     }
     if (roleKey === 'Laboratory') {
-      return r.includes('lab') || r.includes('scientist') || r.includes('patholog') || d.includes('lab') || d.includes('diagnostic');
+      return r.includes('lab') || r.includes('scientist') || r.includes('patholog') || d.includes('lab') || d.includes('pathology') || d.includes('diagnostic');
+    }
+    if (roleKey === 'Physiotherapist') {
+      return r.includes('physio') || r.includes('rehab') || des.includes('physio') || d.includes('physio') || d.includes('rehab');
+    }
+    if (roleKey === 'Mortician') {
+      return r.includes('mortician') || r.includes('mortuary') || des.includes('mortuary') || d.includes('mortuary');
     }
     if (roleKey === 'FrontDesk') {
-      return r.includes('reception') || r.includes('front desk') || r.includes('records') || d.includes('records') || d.includes('triage');
+      return r.includes('reception') || r.includes('front desk') || r.includes('record') || r.includes('secretary') || d.includes('records') || d.includes('triage');
     }
     if (roleKey === 'Admin') {
-      return r.includes('admin') || r.includes('accountant') || r.includes('bishop') || r.includes('director') || r.includes('coordinator') || d.includes('admin') || d.includes('executive');
+      return r.includes('admin') || r.includes('bishop') || r.includes('director') || r.includes('coordinator') || d.includes('admin') || d.includes('executive');
     }
     return true;
   }, []);
@@ -303,33 +338,34 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       return isEmployeeInRole(dummy, roleKey);
     };
 
-    if (testRole('Doctor')) return 'Doctor';
-    if (testRole('Nurse')) return 'Nurse';
-    if (testRole('Cashier')) return 'Cashier';
-    if (testRole('Pharmacist')) return 'Pharmacist';
-    if (testRole('Laboratory')) return 'Laboratory';
-    if (testRole('FrontDesk')) return 'FrontDesk';
+    for (const rk of ALL_ROSTER_ROLE_KEYS) {
+      if (rk !== 'Admin' && testRole(rk)) return rk;
+    }
 
     const des = (user.designation || '').toLowerCase();
     const uname = (user.username || '').toLowerCase();
     const r = (user.role || '').toLowerCase();
 
+    if (des.includes('radiolog') || r.includes('radiolog') || r.includes('radiograph')) return 'Radiologist';
+    if (des.includes('physio') || r.includes('physio') || r.includes('rehab')) return 'Physiotherapist';
+    if (des.includes('mortician') || r.includes('mortician') || r.includes('mortuary')) return 'Mortician';
+    if (des.includes('accountant') || des.includes('auditor') || des.includes('insurance') || r.includes('accountant') || r.includes('auditor') || r.includes('insurance')) return 'Finance';
     if (des.includes('cashier') || des.includes('billing') || des.includes('revenue') || uname.includes('cashier') || user.firstName?.toLowerCase().includes('mary') || r.includes('cashier')) return 'Cashier';
     if (des.includes('doctor') || des.includes('consultant') || des.includes('physician') || des.includes('surgeon') || r.includes('doctor')) return 'Doctor';
     if (des.includes('nurse') || des.includes('matron') || des.includes('midwife') || r.includes('nurse')) return 'Nurse';
     if (des.includes('pharm') || r.includes('pharm')) return 'Pharmacist';
-    if (des.includes('lab') || des.includes('scientist') || r.includes('lab')) return 'Laboratory';
-    if (des.includes('reception') || des.includes('front desk') || des.includes('record') || r.includes('front')) return 'FrontDesk';
+    if (des.includes('lab') || des.includes('scientist') || des.includes('patholog') || r.includes('lab') || r.includes('patholog')) return 'Laboratory';
+    if (des.includes('reception') || des.includes('front desk') || des.includes('record') || des.includes('secretary') || r.includes('front') || r.includes('record') || r.includes('secretary')) return 'FrontDesk';
 
     return 'ALL';
   }, [user, isAdmin, currentEmp, isEmployeeInRole]);
 
   // Distinct roles present among subordinates for Supervisor assignment
   const subordinateRoles = useMemo(() => {
-    if (isAdmin) return ['Doctor', 'Nurse', 'Cashier', 'Pharmacist', 'Laboratory', 'FrontDesk', 'Admin'];
+    if (isAdmin) return ALL_ROSTER_ROLE_KEYS;
     const rolesSet = new Set<string>();
     mySubordinates.forEach(s => {
-      ['Doctor', 'Nurse', 'Cashier', 'Pharmacist', 'Laboratory', 'FrontDesk', 'Admin'].forEach(r => {
+      ALL_ROSTER_ROLE_KEYS.forEach(r => {
         if (isEmployeeInRole(s, r)) rolesSet.add(r);
       });
     });
@@ -499,6 +535,27 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       'NHIS / HMO Enrollment & Records Desk',
       'Medical Records Archive & Folder Room',
       'Antenatal & Maternity Records Desk',
+    ],
+    Radiologist: [
+      'Digital X-Ray & Fluoroscopy Suite',
+      'Ultrasound & Doppler Scan Room',
+      'CT / MRI Diagnostic Imaging Center',
+      'PACS Reporting & Radiology Desk',
+    ],
+    Physiotherapist: [
+      'Physiotherapy & Rehabilitation Gym',
+      'Inpatient Ward Physiotherapy Rounds',
+      'Orthopaedic & Sports Rehab Clinic',
+    ],
+    Finance: [
+      'Finance & Accounts Directorate',
+      'NHIS / HMO Insurance & Claims Desk',
+      'Internal Audit & Compliance Office',
+    ],
+    Mortician: [
+      'Hospital Mortuary & Cold Vault Reception',
+      'Embalming & Preservation Suite',
+      'Family Viewing & Release Desk',
     ],
     Admin: [
       'Hospital Administration Complex',
@@ -1270,23 +1327,13 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 {isAdmin ? (
                   [
                     <MenuItem key="ALL" value="ALL">🌟 All Hospital Roles (Universal)</MenuItem>,
-                    <MenuItem key="Doctor" value="Doctor">🩺 Medical Officers & Doctors</MenuItem>,
-                    <MenuItem key="Nurse" value="Nurse">💉 Nursing Services & Matrons</MenuItem>,
-                    <MenuItem key="Cashier" value="Cashier">💵 Cashiers & Revenue Billing</MenuItem>,
-                    <MenuItem key="Pharmacist" value="Pharmacist">💊 Pharmacy & Therapeutics</MenuItem>,
-                    <MenuItem key="Laboratory" value="Laboratory">🔬 Medical Lab & Diagnostics</MenuItem>,
-                    <MenuItem key="FrontDesk" value="FrontDesk">🏢 Front Desk & Medical Records</MenuItem>,
-                    <MenuItem key="Admin" value="Admin">🛡️ Administration & Operations</MenuItem>,
+                    ...ROSTER_TARGET_ROLES.map(r => (
+                      <MenuItem key={r.key} value={r.key}>{r.label}</MenuItem>
+                    )),
                   ]
                 ) : (
                   <MenuItem value={userRoleCategory}>
-                    {userRoleCategory === 'Doctor' && '🩺 Medical Officers & Doctors (Your Role)'}
-                    {userRoleCategory === 'Nurse' && '💉 Nursing Services & Matrons (Your Role)'}
-                    {userRoleCategory === 'Cashier' && '💵 Cashiers & Revenue Billing (Your Role)'}
-                    {userRoleCategory === 'Pharmacist' && '💊 Pharmacy & Therapeutics (Your Role)'}
-                    {userRoleCategory === 'Laboratory' && '🔬 Medical Lab & Diagnostics (Your Role)'}
-                    {userRoleCategory === 'FrontDesk' && '🏢 Front Desk & Medical Records (Your Role)'}
-                    {userRoleCategory === 'ALL' && '🌟 Your Department Shift Roster'}
+                    {userRoleCategory === 'ALL' ? '🌟 Your Department Shift Roster' : `${getRosterRoleLabel(userRoleCategory)} (Your Role)`}
                   </MenuItem>
                 )}
               </Select>
@@ -1975,17 +2022,12 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                   const lName = loggedInName.toLowerCase();
                   const empNameLower = fullName.toLowerCase();
 
-                  // Shifts associated with this employee
+                  // Shifts associated with this employee (exact ID or exact full name — never loose first-name match)
                   const stShifts = shifts.filter((s: any) => {
                     const sId = s.cashierId || s.empId || s.userId;
-                    const sName = (s.cashierName || s.name || '').toLowerCase();
-                    if (sId === emp.id) return true;
-                    if (emp.staffId && sId === emp.staffId) return true;
-                    if (sName.includes(empNameLower) || empNameLower.includes(sName.split(' ')[0] || '___')) return true;
-                    // Special alias check for cashier roles
-                    if ((emp.id === 'EMP-006' || empNameLower.includes('mary')) && (sId === 'cashier' || sName.includes('mary'))) return true;
-                    if ((emp.id === 'EMP-007' || empNameLower.includes('blessing')) && (sId === 'cashier01' || sName.includes('blessing'))) return true;
-                    if ((emp.id === 'EMP-008' || empNameLower.includes('ibrahim')) && (sId === 'cashier02' || sName.includes('ibrahim'))) return true;
+                    const sNameClean = (s.cashierName || s.name || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+                    if (sId && (sId === emp.id || (emp.staffId && sId === emp.staffId) || (emp.userId && sId === emp.userId))) return true;
+                    if (sNameClean && sNameClean === empNameLower) return true;
                     return false;
                   });
 
@@ -2094,7 +2136,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                           startIcon={<Add />}
                           onClick={() => {
                             let matchedRole = 'Doctor';
-                            ['Doctor', 'Nurse', 'Cashier', 'Pharmacist', 'Laboratory', 'FrontDesk', 'Admin'].forEach(r => {
+                            ALL_ROSTER_ROLE_KEYS.forEach(r => {
                               if (isEmployeeInRole(emp, r)) matchedRole = r;
                             });
                             const firstRoleShift = configuredShifts.find((s: any) => s.role === matchedRole) ||
@@ -2152,25 +2194,13 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 onChange={e => handleAssignRoleChange(e.target.value)}
               >
                 {isAdmin ? (
-                  [
-                    <MenuItem key="Doctor" value="Doctor">🩺 Medical Officers & Doctors</MenuItem>,
-                    <MenuItem key="Nurse" value="Nurse">💉 Nursing Services & Matrons</MenuItem>,
-                    <MenuItem key="Cashier" value="Cashier">💵 Cashiers & Revenue Billing</MenuItem>,
-                    <MenuItem key="Pharmacist" value="Pharmacist">💊 Pharmacy & Therapeutics</MenuItem>,
-                    <MenuItem key="Laboratory" value="Laboratory">🔬 Medical Lab & Diagnostics</MenuItem>,
-                    <MenuItem key="FrontDesk" value="FrontDesk">🏢 Front Desk & Medical Records</MenuItem>,
-                    <MenuItem key="Admin" value="Admin">🛡️ Administration & Operations</MenuItem>,
-                  ]
+                  ROSTER_TARGET_ROLES.map(r => (
+                    <MenuItem key={r.key} value={r.key}>{r.label}</MenuItem>
+                  ))
                 ) : (
                   subordinateRoles.map(r => (
                     <MenuItem key={r} value={r}>
-                      {r === 'Doctor' && '🩺 Medical Officers & Doctors'}
-                      {r === 'Nurse' && '💉 Nursing Services & Matrons'}
-                      {r === 'Cashier' && '💵 Cashiers & Revenue Billing'}
-                      {r === 'Pharmacist' && '💊 Pharmacy & Therapeutics'}
-                      {r === 'Laboratory' && '🔬 Medical Lab & Diagnostics'}
-                      {r === 'FrontDesk' && '🏢 Front Desk & Medical Records'}
-                      {r === 'Admin' && '🛡️ Administration & Operations'}
+                      {getRosterRoleLabel(r)}
                     </MenuItem>
                   ))
                 )}

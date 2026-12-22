@@ -991,9 +991,29 @@ router.post('/orders/walk-in', async (req, res, next) => {
   }
 });
 
-// Update order payment / billing status (Quick Cashier Payment)
+// Update order payment / billing status — strictly restricted to Cashier / Billing officers
 router.put('/orders/:id/payment', async (req, res, next) => {
   try {
+    const reqUser: any = (req as any).user || {};
+    const roleStr = [
+      reqUser.role,
+      ...(Array.isArray(reqUser.roles) ? reqUser.roles : []),
+      reqUser.designation,
+      reqUser.department,
+    ].filter(Boolean).join(' ').toLowerCase();
+
+    const isCashierOrBilling =
+      roleStr.includes('cashier') ||
+      roleStr.includes('billing') ||
+      roleStr.includes('revenue');
+
+    if (!isCashierOrBilling) {
+      return res.status(403).json({
+        success: false,
+        error: 'Payment collection is restricted to Cashier / Billing officers. Please direct the patient to the Cashier Desk (/billing) to settle this Radiology invoice.',
+      });
+    }
+
     const { id } = req.params;
     const { insuranceStatus, preAuthCode, paymentMethod } = req.body;
     const order = await prisma.radiologyOrder.update({

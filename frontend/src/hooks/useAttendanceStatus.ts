@@ -219,6 +219,8 @@ export function useAttendanceStatus(): AttendanceStatusData {
 
       const local = readLocalClock();
 
+      const serverResponded = Boolean(statusRes?.data?.success || attRes?.data?.success);
+
       const hasCompletedClockOut = Boolean(
         (!activeLog && !activeShift && (
           (todayLog?.clockOut && todayLog.clockOut !== '—') ||
@@ -226,6 +228,8 @@ export function useAttendanceStatus(): AttendanceStatusData {
         ))
       );
 
+      // When the backend responds successfully, it is the single source of truth.
+      // Only fall back to localStorage when the backend is unreachable (offline mode).
       const isClocked = Boolean(
         !isLeaveActiveToday &&
         !hasCompletedClockOut && (
@@ -233,7 +237,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
           activeShift ||
           (fromEndpoint?.isClockedIn && (fromEndpoint?.activeLog || fromEndpoint?.activeShift || (fromEndpoint?.clockInTime && fromEndpoint?.clockInTime !== 'Invalid Date' && fromEndpoint?.clockInTime !== '—'))) ||
           (todayLog && todayLog.status !== 'ABSENT' && todayLog.status !== 'ON_LEAVE' && todayLog.clockIn && todayLog.clockIn !== '—' && (!todayLog.clockOut || todayLog.clockOut === '—' || todayLog.clockOut === '')) ||
-          (local && local.isClockedIn === true && (!todayLog?.clockOut || todayLog.clockOut === '—') && todayLog?.status !== 'ON_LEAVE')
+          (!serverResponded && local && local.isClockedIn === true && (!todayLog?.clockOut || todayLog.clockOut === '—') && todayLog?.status !== 'ON_LEAVE')
         )
       );
 
@@ -347,7 +351,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
       return false;
     }
     if (serverState.isClockedIn) return true;
-    if (localClock && localClock.isClockedIn === true && (!serverState.todayLog?.clockOut || serverState.todayLog.clockOut === '—')) {
+    if (!hasLoadedOnceRef.current && localClock && localClock.isClockedIn === true && (!serverState.todayLog?.clockOut || serverState.todayLog.clockOut === '—')) {
       return true;
     }
     return false;
