@@ -92,19 +92,19 @@ const TIER_CONFIG: Record<string, { label: string; color: string; bg: string; bo
     border: '#3b82f6'
   },
   TIER_3_ADMIN: {
-    label: 'Tier 3: Directorate & Administration',
+    label: 'Tier 3: Department Heads & Directorate',
     color: '#065f46',
     bg: '#ecfdf5',
     border: '#10b981'
   },
   TIER_2_FINANCE: {
-    label: 'Tier 2: Finance & Revenue Control',
+    label: 'Tier 2: Unit Leads, Supervisors & Revenue Control',
     color: '#854d0e',
     bg: '#fefce8',
     border: '#eab308'
   },
   TIER_1_CLINICAL: {
-    label: 'Tier 1: Clinical & Nursing Care',
+    label: 'Tier 1: Frontline Staff (Clinical, Diagnostics & Operations)',
     color: '#581c87',
     bg: '#faf5ff',
     border: '#a855f7'
@@ -1593,9 +1593,9 @@ export const SupervisorMappingOrganogram: React.FC = () => {
                 value={editApprovalTier}
                 onChange={e => setEditApprovalTier(e.target.value)}
               >
-                <MenuItem value="TIER_1_CLINICAL">Tier 1: Clinical & Nursing Care</MenuItem>
-                <MenuItem value="TIER_2_FINANCE">Tier 2: Finance & Revenue Control</MenuItem>
-                <MenuItem value="TIER_3_ADMIN">Tier 3: Directorate & Administration</MenuItem>
+                <MenuItem value="TIER_1_CLINICAL">Tier 1: Frontline Staff (Clinical, Diagnostics & Operations)</MenuItem>
+                <MenuItem value="TIER_2_FINANCE">Tier 2: Unit Leads, Supervisors & Revenue Control</MenuItem>
+                <MenuItem value="TIER_3_ADMIN">Tier 3: Department Heads & Directorate</MenuItem>
                 <MenuItem value="TIER_4_EXECUTIVE">Tier 4: Executive Leadership (CMD/CEO)</MenuItem>
                 <MenuItem value="TIER_5_BOARD">Tier 5: Diocesan Board & Patron</MenuItem>
               </TextField>
@@ -1667,9 +1667,9 @@ export const SupervisorMappingOrganogram: React.FC = () => {
               value={bulkApprovalTier}
               onChange={e => setBulkApprovalTier(e.target.value)}
             >
-              <MenuItem value="TIER_1_CLINICAL">Tier 1: Clinical & Nursing Care</MenuItem>
-              <MenuItem value="TIER_2_FINANCE">Tier 2: Finance & Revenue Control</MenuItem>
-              <MenuItem value="TIER_3_ADMIN">Tier 3: Directorate & Administration</MenuItem>
+              <MenuItem value="TIER_1_CLINICAL">Tier 1: Frontline Staff (Clinical, Diagnostics & Operations)</MenuItem>
+              <MenuItem value="TIER_2_FINANCE">Tier 2: Unit Leads, Supervisors & Revenue Control</MenuItem>
+              <MenuItem value="TIER_3_ADMIN">Tier 3: Department Heads & Directorate</MenuItem>
               <MenuItem value="TIER_4_EXECUTIVE">Tier 4: Executive Leadership (CMD/CEO)</MenuItem>
             </TextField>
           </Box>

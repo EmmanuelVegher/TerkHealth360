@@ -26,10 +26,10 @@ const rescheduleSchema = z.object({
   statusReason: z.string().min(3),
 });
 
-// 1. Get appointments
+// 1. Get appointments (Hospital bookings + Specialty Clinic documented Next Appointment dates)
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
-    const { patientId, staffId, serviceType, startDate, endDate } = req.query;
+    const { patientId, staffId, serviceType, startDate, endDate, includeSpecialty } = req.query;
 
     const where: any = {};
     if (patientId) where.patientId = patientId as string;
@@ -42,23 +42,196 @@ router.get('/', authMiddleware, async (req, res, next) => {
       if (endDate) where.start.lte = new Date(endDate as string);
     }
 
-    const list = await prisma.appointment.findMany({
+    // Fetch raw appointments first so orphaned patientId rows NEVER cause Prisma to throw a 500 error
+    const rawAppointments = await prisma.appointment.findMany({
       where,
-      include: {
-        patient: {
-          include: {
-            admissions: {
-              where: { status: 'ADMITTED' },
-              include: { bed: { include: { ward: true } } }
-            }
-          }
-        },
-        staff: true,
-      },
-      orderBy: { start: 'asc' },
+      orderBy: { start: 'desc' },
     });
 
-    res.json(list);
+    const patientIds = Array.from(new Set(rawAppointments.map((a) => a.patientId).filter(Boolean)));
+    const staffIds = Array.from(new Set(rawAppointments.map((a) => a.staffId).filter(Boolean) as string[]));
+
+    const [patientsList, staffList] = await Promise.all([
+      patientIds.length > 0
+        ? prisma.patient.findMany({
+            where: { id: { in: patientIds } },
+            include: {
+              admissions: {
+                where: { status: 'ADMITTED' },
+                include: { bed: { include: { ward: true } } },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      staffIds.length > 0
+        ? prisma.staff.findMany({ where: { id: { in: staffIds } } })
+        : Promise.resolve([]),
+    ]);
+
+    const patientMap = new Map(patientsList.map((p) => [p.id, p]));
+    const staffMap = new Map(staffList.map((s) => [s.id, s]));
+
+    const hospitalList = rawAppointments
+      .filter((a) => patientMap.has(a.patientId))
+      .map((a) => ({
+        ...a,
+        source: 'HOSPITAL',
+        clinicName: a.serviceType || 'Hospital Clinic / OPD',
+        patient: patientMap.get(a.patientId)!,
+        staff: a.staffId ? (staffMap.get(a.staffId) || null) : null,
+      }));
+
+    // Merge documented Next Appointment dates from Specialty Clinics (ART, TB/DOTS, Malaria, MCH, etc.)
+    let specialtyList: any[] = [];
+    if (includeSpecialty !== 'false' && !staffId) {
+      try {
+        const spRows = await prisma.$queryRaw<Array<{
+          id: string;
+          patient_id: string;
+          encounter_date: Date;
+          encounter_type: string;
+          clinician_name: string | null;
+          category: string;
+          form_name: string;
+          next_appt_str: string;
+          first_name: string;
+          last_name: string;
+          patient_number: string;
+        }>>`
+          WITH extracted AS (
+            SELECT
+              e.id,
+              e.patient_id,
+              e.encounter_date,
+              e.encounter_type,
+              e.clinician_name,
+              s.category,
+              s.form_name,
+              CASE
+                WHEN s.category IN ('HIV_PROGRAM', 'PHARMACY', 'CARE_SUPPORT', 'HTS_TESTING', 'PREP_PEP', 'LAB') THEN 'ART_CLINIC'
+                WHEN s.category IN ('MCH_CHILD_HEALTH', 'PMTCT_ANC') THEN 'MCH'
+                WHEN s.category = 'TB_PROGRAM' THEN 'TB_DOTS'
+                WHEN s.category = 'MALARIA_PROGRAM' THEN 'MALARIA'
+                WHEN s.category = 'IMMUNIZATION_EPI' THEN 'EPI'
+                WHEN s.category = 'POLIO_AFP' THEN 'POLIO_AFP'
+                ELSE s.category
+              END AS clinic_group,
+              CASE
+                WHEN s.form_name ILIKE '%care card%' OR e.encounter_type ILIKE '%care%' THEN 1
+                WHEN s.form_name ILIKE '%pharmacy%' OR e.encounter_type ILIKE '%pharmacy%' OR s.category = 'PHARMACY' THEN 2
+                ELSE 3
+              END AS form_priority,
+              COALESCE(
+                e.form_data->>'RETURN VISIT DATE',
+                e.form_data->>'Next Appointment Date',
+                e.form_data->>'nextAppointmentDate',
+                e.form_data->>'nextVisitDate',
+                e.form_data->>'nextRefillDate'
+              ) AS next_appt_raw
+            FROM nmrs_encounter_records e
+            JOIN nmrs_form_schemas s ON s.id = e.form_schema_id
+            WHERE (${patientId ? String(patientId) : ''} = '' OR e.patient_id = ${patientId ? String(patientId) : ''})
+              AND COALESCE(
+                e.form_data->>'RETURN VISIT DATE',
+                e.form_data->>'Next Appointment Date',
+                e.form_data->>'nextAppointmentDate',
+                e.form_data->>'nextVisitDate',
+                e.form_data->>'nextRefillDate'
+              ) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+          ),
+          latest_per_patient_clinic AS (
+            SELECT DISTINCT ON (patient_id, clinic_group)
+              id,
+              patient_id,
+              encounter_date,
+              encounter_type,
+              clinician_name,
+              category,
+              form_name,
+              substring(next_appt_raw from '^[0-9]{4}-[0-9]{2}-[0-9]{2}') AS next_appt_str
+            FROM extracted
+            ORDER BY patient_id, clinic_group, form_priority ASC, encounter_date DESC
+          )
+          SELECT
+            l.id,
+            l.patient_id,
+            l.encounter_date,
+            l.encounter_type,
+            l.clinician_name,
+            l.category,
+            l.form_name,
+            l.next_appt_str,
+            p."firstName" AS first_name,
+            p."lastName" AS last_name,
+            p."patientNumber" AS patient_number
+          FROM latest_per_patient_clinic l
+          JOIN patients p ON p.id = l.patient_id
+          WHERE l.next_appt_str >= '2025-01-01'
+          ORDER BY l.next_appt_str DESC
+          LIMIT 250
+        `;
+
+        const CLINIC_LABELS: Record<string, string> = {
+          HIV_PROGRAM: 'ART Clinic',
+          PHARMACY: 'ART Clinic',
+          CARE_SUPPORT: 'ART Clinic',
+          HTS_TESTING: 'ART Clinic',
+          PREP_PEP: 'ART Clinic',
+          LAB: 'ART Clinic',
+          TB_PROGRAM: 'TB & Chest Clinic (DOTS)',
+          MALARIA_PROGRAM: 'Malaria Clinic (NMEP)',
+          IMMUNIZATION_EPI: 'Immunization (EPI)',
+          POLIO_AFP: 'Polio / AFP Surveillance',
+          MCH_CHILD_HEALTH: 'Maternal & Child Health',
+          PMTCT_ANC: 'Maternal & Child Health',
+        };
+
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+
+        specialtyList = spRows.map((r) => {
+          const apptDate = new Date(`${r.next_appt_str}T09:00:00.000Z`);
+          const clinicLabel = CLINIC_LABELS[String(r.category || '').toUpperCase()] || 'Specialty Clinic';
+          const isPast = apptDate.getTime() < todayStart.getTime();
+          return {
+            id: `sp-appt-${r.id}`,
+            appointmentNumber: `SC-${r.id.slice(0, 6).toUpperCase()}`,
+            patientId: r.patient_id,
+            staffId: null,
+            serviceType: clinicLabel,
+            clinicName: clinicLabel,
+            source: 'SPECIALTY_CLINIC',
+            status: isPast ? 'MISSED' : 'BOOKED',
+            start: apptDate.toISOString(),
+            end: new Date(apptDate.getTime() + 30 * 60 * 1000).toISOString(),
+            duration: 30,
+            appointmentType: 'SPECIALIST',
+            visitType: 'SCHEDULED',
+            reasonText: `${clinicLabel} — ${r.form_name}`,
+            comment: r.clinician_name ? `Clinician: ${r.clinician_name}` : null,
+            patient: {
+              id: r.patient_id,
+              firstName: r.first_name,
+              lastName: r.last_name,
+              patientNumber: r.patient_number,
+            },
+            staff: r.clinician_name
+              ? { firstName: r.clinician_name, lastName: '' }
+              : null,
+          };
+        });
+      } catch (spErr: any) {
+        console.warn('[Appointments] Specialty clinic appointment merge warning:', spErr?.message || spErr);
+      }
+    }
+
+    // Put direct hospital bookings first (sorted newest/upcoming), followed by specialty clinic appointments
+    const combined = [...hospitalList, ...specialtyList].sort((a, b) => {
+      if (a.source !== b.source) return a.source === 'HOSPITAL' ? -1 : 1;
+      return new Date(b.start).getTime() - new Date(a.start).getTime();
+    });
+
+    res.json(combined);
   } catch (error) {
     next(error);
   }

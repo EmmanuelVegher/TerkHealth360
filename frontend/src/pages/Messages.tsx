@@ -66,6 +66,7 @@ import { api } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useSnackbar } from 'notistack';
 import { compressImage } from '../utils/imageCompressor';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 
 // ─── Design Tokens & Theme Formatting ────────────────────────────────────────
 const WA_TEAL = '#0f766e';
@@ -101,6 +102,8 @@ interface StaffUser {
   department: string;
   role: string;
   isActive: boolean;
+  isOnDuty?: boolean;
+  clockInTime?: string;
   profilePicture: string | null;
   lastSeen?: string;
   lastMessage?: string;
@@ -165,6 +168,7 @@ export const Messages: React.FC = () => {
 
   // ── State ──────────────────────────────────────────────────────────────────
   const [staffList, setStaffList] = useState<StaffUser[]>([]);
+  const [selfOnDuty, setSelfOnDuty] = useState(false);
   const [customGroups, setCustomGroups] = useState<CustomGroup[]>([]);
   const [loadingStaff, setLoadingStaff] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -241,41 +245,96 @@ export const Messages: React.FC = () => {
     }
   }, []);
 
-  // ── Fetch Staff Directory ──────────────────────────────────────────────────
-  const fetchStaffDirectory = useCallback(async () => {
-    setLoadingStaff(true);
+  // ── Fetch Staff Directory + Live Clocked-In On-Duty Status ────────────────
+  const fetchStaffDirectory = useCallback(async (silent = false) => {
+    if (!silent) setLoadingStaff(true);
     try {
-      const res = await api.get('/notifications/staff-directory');
+      const [res, attRes] = await Promise.all([
+        api.get('/notifications/staff-directory'),
+        api.get('/hr/attendance', { params: { all: 'true' } }).catch(() => ({ data: { data: [] } })),
+      ]);
+
+      const rawAttLogs: any[] = Array.isArray(attRes.data?.data) ? attRes.data.data : (Array.isArray(attRes.data) ? attRes.data : []);
+      // Strictly filter for staff who are CURRENTLY clocked in (have clockIn, no clockOut yet)
+      const onDutyList: any[] = rawAttLogs.filter((a: any) =>
+        a &&
+        a.status !== 'ABSENT' &&
+        a.clockIn && a.clockIn !== '—' &&
+        (!a.clockOut || a.clockOut === '—' || a.clockOut === '')
+      );
+      const normName = (n?: string) => String(n || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+
+      const findOnDutyRecord = (candidate: { id?: string; userId?: string; staffId?: string; employeeId?: string; username?: string; fullName?: string }) => {
+        const ids = [candidate.id, candidate.userId, candidate.staffId, candidate.employeeId, candidate.username]
+          .filter(Boolean)
+          .map((x) => String(x).toLowerCase());
+        const cName = normName(candidate.fullName);
+        return onDutyList.find((od: any) => {
+          const odIds = [od.id, od.empId, od.staffId, od.userId, od.employeeId, od.username]
+            .filter(Boolean)
+            .map((x) => String(x).toLowerCase());
+          if (ids.some((id) => odIds.includes(id))) return true;
+          const odName = normName(od.name || od.staffName || `${od.firstName || ''} ${od.lastName || ''}`);
+          return Boolean(cName && odName && cName === odName);
+        });
+      };
+
+      // Update logged-in user's own On-Duty indicator
+      if (user) {
+        const selfName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.username;
+        const selfOd = findOnDutyRecord({
+          id: user.id,
+          userId: user.id,
+          staffId: (user as any).staffId,
+          employeeId: (user as any).employeeId,
+          username: user.username,
+          fullName: selfName,
+        });
+        setSelfOnDuty(Boolean(selfOd));
+      }
+
       if (res.data?.success && Array.isArray(res.data.data)) {
         const allStaff: StaffUser[] = res.data.data
           .filter((s: any) => s.id !== user?.id)
-          .map((s: any) => ({
-            ...s,
-            unreadCount: 0
-          }));
+          .map((s: any) => {
+            const od = findOnDutyRecord(s);
+            return {
+              ...s,
+              isOnDuty: Boolean(od),
+              clockInTime: od?.clockIn || undefined,
+              lastSeen: od ? `On Duty${od.clockIn ? ` · ${od.clockIn}` : ''}` : 'Off Duty',
+              unreadCount: 0,
+            };
+          });
         setStaffList(allStaff);
       } else {
         const uRes = await api.get('/users?limit=100');
         if (uRes.data?.data && Array.isArray(uRes.data.data)) {
           const mapped: StaffUser[] = uRes.data.data
             .filter((u: any) => u.id !== user?.id && u.role !== 'PATIENT')
-            .map((u: any) => ({
-              id: u.id,
-              userId: u.id,
-              username: u.username,
-              email: u.email,
-              firstName: u.firstName || '',
-              lastName: u.lastName || '',
-              fullName: (u.firstName || u.lastName) ? `${u.firstName} ${u.lastName}`.trim() : u.username,
-              employeeId: u.employeeId || `EMP-${u.id.slice(0, 4).toUpperCase()}`,
-              designation: u.roles?.[0]?.name || u.role || 'Staff',
-              department: u.departments?.[0]?.name || 'Hospital Staff',
-              role: u.role,
-              isActive: u.isActive !== false,
-              profilePicture: u.profilePicture || null,
-              lastSeen: u.isActive !== false ? 'Online' : 'Inactive',
-              unreadCount: 0
-            }));
+            .map((u: any) => {
+              const fullName = (u.firstName || u.lastName) ? `${u.firstName} ${u.lastName}`.trim() : u.username;
+              const od = findOnDutyRecord({ id: u.id, userId: u.id, employeeId: u.employeeId, username: u.username, fullName });
+              return {
+                id: u.id,
+                userId: u.id,
+                username: u.username,
+                email: u.email,
+                firstName: u.firstName || '',
+                lastName: u.lastName || '',
+                fullName,
+                employeeId: u.employeeId || `EMP-${u.id.slice(0, 4).toUpperCase()}`,
+                designation: u.roles?.[0]?.name || u.role || 'Staff',
+                department: u.departments?.[0]?.name || 'Hospital Staff',
+                role: u.role,
+                isActive: u.isActive !== false,
+                isOnDuty: Boolean(od),
+                clockInTime: od?.clockIn || undefined,
+                profilePicture: u.profilePicture || null,
+                lastSeen: od ? `On Duty${od.clockIn ? ` · ${od.clockIn}` : ''}` : 'Off Duty',
+                unreadCount: 0,
+              };
+            });
           setStaffList(mapped);
         }
       }
@@ -283,11 +342,16 @@ export const Messages: React.FC = () => {
       fetchCustomGroups();
     } catch (e) {
       console.error('Failed to load staff directory for chat:', e);
-      enqueueSnackbar('Could not refresh staff directory', { variant: 'warning' });
+      if (!silent) enqueueSnackbar('Could not refresh staff directory', { variant: 'warning' });
     } finally {
-      setLoadingStaff(false);
+      if (!silent) setLoadingStaff(false);
     }
-  }, [user?.id, enqueueSnackbar, fetchSummary, fetchCustomGroups]);
+  }, [user, enqueueSnackbar, fetchSummary, fetchCustomGroups]);
+
+  // Live SSE auto-refresh when any staff clocks in or clocks out
+  useLiveDataRefresh(() => {
+    fetchStaffDirectory(true);
+  });
 
   // ── Fetch Conversation Messages ───────────────────────────────────────────
   const fetchMessages = useCallback(async () => {
@@ -816,11 +880,13 @@ export const Messages: React.FC = () => {
       s.employeeId.toLowerCase().includes(searchQuery.toLowerCase());
 
     if (filterType === 'UNREAD') return matchesSearch && s.unreadCount > 0;
-    if (filterType === 'ACTIVE') return matchesSearch && s.isActive;
-    if (filterType === 'INACTIVE') return matchesSearch && !s.isActive;
+    if (filterType === 'ACTIVE') return matchesSearch && Boolean(s.isOnDuty);
+    if (filterType === 'INACTIVE') return matchesSearch && !s.isOnDuty;
     if (filterType === 'GROUPS') return false; // Hide staff when filter is GROUPS
     return matchesSearch;
   });
+
+  const onDutyStaffCount = sortedStaff.filter(s => Boolean(s.isOnDuty)).length;
 
   const filteredCustomGroups = customGroups.filter(g =>
     g.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -1005,7 +1071,10 @@ export const Messages: React.FC = () => {
                   {user ? `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.username : 'Staff Member'}
                 </Typography>
                 <Typography variant="caption" sx={{ color: '#64748b', fontWeight: 600, display: 'block' }}>
-                  {user?.designation || user?.role || 'Clinical Staff'} · <span style={{ color: '#16a34a' }}>● Online</span>
+                  {user?.designation || user?.role || 'Clinical Staff'} ·{' '}
+                  {selfOnDuty
+                    ? <span style={{ color: '#16a34a', fontWeight: 700 }}>● On Duty</span>
+                    : <span style={{ color: '#94a3b8', fontWeight: 600 }}>● Off Duty</span>}
                 </Typography>
               </Box>
             </Stack>
@@ -1043,9 +1112,11 @@ export const Messages: React.FC = () => {
               )}
 
               <Tooltip title="Refresh Directory">
-                <IconButton size="small" onClick={fetchStaffDirectory} disabled={loadingStaff} sx={{ color: '#64748b' }}>
-                  {loadingStaff ? <CircularProgress size={18} /> : <Refresh fontSize="small" />}
-                </IconButton>
+                <span>
+                  <IconButton size="small" onClick={() => fetchStaffDirectory(false)} disabled={loadingStaff} sx={{ color: '#64748b' }}>
+                    {loadingStaff ? <CircularProgress size={18} /> : <Refresh fontSize="small" />}
+                  </IconButton>
+                </span>
               </Tooltip>
             </Stack>
           </Box>
@@ -1108,12 +1179,12 @@ export const Messages: React.FC = () => {
               }}
             />
             <Chip
-              label="Active Staff"
+              label={`On Duty (${onDutyStaffCount})`}
               size="small"
               onClick={() => setFilterType('ACTIVE')}
               sx={{
-                bgcolor: filterType === 'ACTIVE' ? '#0284c7' : '#f1f5f9',
-                color: filterType === 'ACTIVE' ? '#ffffff' : '#475569',
+                bgcolor: filterType === 'ACTIVE' ? '#16a34a' : onDutyStaffCount > 0 ? '#dcfce7' : '#f1f5f9',
+                color: filterType === 'ACTIVE' ? '#ffffff' : onDutyStaffCount > 0 ? '#15803d' : '#475569',
                 fontWeight: 750,
                 fontSize: '0.72rem',
                 cursor: 'pointer'
@@ -1272,8 +1343,8 @@ export const Messages: React.FC = () => {
                           variant="dot"
                           sx={{
                             '& .MuiBadge-badge': {
-                              bgcolor: staff.isActive ? '#22c55e' : '#94a3b8',
-                              color: staff.isActive ? '#22c55e' : '#94a3b8',
+                              bgcolor: staff.isOnDuty ? '#22c55e' : '#cbd5e1',
+                              color: staff.isOnDuty ? '#22c55e' : '#cbd5e1',
                               boxShadow: '0 0 0 2px #fff'
                             }
                           }}
@@ -1283,7 +1354,7 @@ export const Messages: React.FC = () => {
                             sx={{
                               width: 44,
                               height: 44,
-                              bgcolor: staff.isActive ? (hasUnread ? '#15803d' : '#0284c7') : '#94a3b8',
+                              bgcolor: staff.isOnDuty ? (hasUnread ? '#15803d' : '#0284c7') : '#94a3b8',
                               fontWeight: 800,
                               fontSize: '0.9rem'
                             }}
@@ -1446,8 +1517,8 @@ export const Messages: React.FC = () => {
                   variant="dot"
                   sx={{
                     '& .MuiBadge-badge': {
-                      bgcolor: activeChat.isActive ? '#22c55e' : '#dc2626',
-                      color: activeChat.isActive ? '#22c55e' : '#dc2626',
+                      bgcolor: activeChat.isOnDuty ? '#22c55e' : '#cbd5e1',
+                      color: activeChat.isOnDuty ? '#22c55e' : '#cbd5e1',
                       boxShadow: '0 0 0 2px #fff'
                     }
                   }}
@@ -1455,7 +1526,7 @@ export const Messages: React.FC = () => {
                   <Avatar
                     src={activeChat.profilePicture || undefined}
                     sx={{
-                      bgcolor: activeChat.isActive ? '#0284c7' : '#94a3b8',
+                      bgcolor: activeChat.isOnDuty ? '#0284c7' : '#94a3b8',
                       width: 44,
                       height: 44,
                       fontWeight: 800
@@ -1469,10 +1540,16 @@ export const Messages: React.FC = () => {
                     <Typography variant="subtitle1" sx={{ fontWeight: 850, color: '#0f172a' }}>
                       {activeChat.fullName}
                     </Typography>
-                    {activeChat.isActive ? (
-                      <Chip label="Active Staff" size="small" color="success" variant="outlined" sx={{ height: 19, fontWeight: 800, fontSize: '0.65rem' }} />
+                    {activeChat.isOnDuty ? (
+                      <Chip
+                        label={activeChat.clockInTime ? `On Duty · Since ${activeChat.clockInTime}` : 'On Duty (Online)'}
+                        size="small"
+                        color="success"
+                        variant="outlined"
+                        sx={{ height: 19, fontWeight: 800, fontSize: '0.65rem' }}
+                      />
                     ) : (
-                      <Chip label="Account Inactive" size="small" color="error" sx={{ height: 19, fontWeight: 800, fontSize: '0.65rem' }} />
+                      <Chip label="Off Duty" size="small" variant="outlined" sx={{ height: 19, fontWeight: 700, fontSize: '0.65rem', color: '#64748b', borderColor: '#cbd5e1' }} />
                     )}
                   </Stack>
                   <Typography variant="caption" sx={{ color: '#64748b', fontWeight: 600 }}>

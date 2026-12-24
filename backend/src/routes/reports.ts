@@ -1017,6 +1017,12 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
       conditions,
       labOrders,
       radiologyOrders,
+      labOrdersCount,
+      radiologyOrdersCount,
+      prescriptionsCount,
+      specialtyPharmacyCount,
+      specialtyLabCount,
+      specialtyBreakdownRows,
     ] = await Promise.all([
       prisma.patient.count(),
       prisma.patient.count({ where: { createdAt: { gte: startOfYear } } }),
@@ -1063,7 +1069,57 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
         orderBy: { createdAt: 'desc' },
         take: 30,
       }),
+      prisma.labOrder.count().catch(() => 0),
+      prisma.radiologyOrder.count().catch(() => 0),
+      prisma.medicationRequest.count().catch(() => 0),
+      prisma.nmrsEncounterRecord.count({
+        where: { encounterType: { contains: 'Pharmacy', mode: 'insensitive' } },
+      }).catch(() => 0),
+      prisma.nmrsEncounterRecord.count({
+        where: { encounterType: { contains: 'Lab', mode: 'insensitive' } },
+      }).catch(() => 0),
+      prisma.$queryRaw<Array<{ category: string; encounter_type: string; cnt: bigint }>>`
+        SELECT s.category, e.encounter_type, COUNT(*)::bigint AS cnt
+        FROM nmrs_encounter_records e
+        JOIN nmrs_form_schemas s ON s.id = e.form_schema_id
+        WHERE (e.encounter_type ILIKE '%pharmacy%' OR e.encounter_type ILIKE '%dispens%' OR e.encounter_type ILIKE '%lab%' OR s.category IN ('PHARMACY', 'LAB', 'TB_PROGRAM', 'MALARIA_PROGRAM', 'IMMUNIZATION_EPI', 'POLIO_AFP', 'MCH_CHILD_HEALTH', 'PMTCT_ANC'))
+        GROUP BY s.category, e.encounter_type
+      `.catch(() => []),
     ]);
+
+    const CLINIC_MAP: Record<string, { id: string; label: string; color: string }> = {
+      HIV_PROGRAM: { id: 'art', label: 'ART Clinic', color: '#059669' },
+      HTS_TESTING: { id: 'art', label: 'ART Clinic', color: '#059669' },
+      CARE_SUPPORT: { id: 'art', label: 'ART Clinic', color: '#059669' },
+      PREP_PEP: { id: 'art', label: 'ART Clinic', color: '#059669' },
+      PHARMACY: { id: 'art', label: 'ART Clinic', color: '#059669' },
+      LAB: { id: 'art', label: 'ART Clinic', color: '#0d9488' },
+      TB_PROGRAM: { id: 'tb', label: 'TB & Chest Clinic (DOTS)', color: '#d97706' },
+      MALARIA_PROGRAM: { id: 'malaria', label: 'Malaria Clinic (NMEP)', color: '#16a34a' },
+      IMMUNIZATION_EPI: { id: 'epi', label: 'Immunization (EPI)', color: '#2563eb' },
+      POLIO_AFP: { id: 'polio', label: 'Polio / AFP Surveillance', color: '#7c3aed' },
+      MCH_CHILD_HEALTH: { id: 'mch', label: 'Maternal & Child Health', color: '#db2777' },
+      PMTCT_ANC: { id: 'mch', label: 'Maternal & Child Health', color: '#db2777' },
+    };
+
+    const specialtyMap: Record<string, { id: string; label: string; color: string; pharmacyCount: number; labCount: number; totalEncounters: number }> = {};
+    for (const row of specialtyBreakdownRows as any[]) {
+      const cat = String(row.category || '').toUpperCase();
+      const et = String(row.encounter_type || '').toLowerCase();
+      const cnt = Number(row.cnt || 0);
+      const clinic = CLINIC_MAP[cat];
+      if (!clinic || cnt <= 0) continue;
+      if (!specialtyMap[clinic.id]) {
+        specialtyMap[clinic.id] = { ...clinic, pharmacyCount: 0, labCount: 0, totalEncounters: 0 };
+      }
+      specialtyMap[clinic.id].totalEncounters += cnt;
+      if (et.includes('pharmacy') || et.includes('dispens') || cat === 'PHARMACY') {
+        specialtyMap[clinic.id].pharmacyCount += cnt;
+      } else if (et.includes('lab') || cat === 'LAB') {
+        specialtyMap[clinic.id].labCount += cnt;
+      }
+    }
+    const specialtyClinicBreakdown = Object.values(specialtyMap).sort((a, b) => (b.pharmacyCount + b.labCount) - (a.pharmacyCount + a.labCount));
 
     // Average LOS
     let totalStayDays = 0;
@@ -1235,6 +1291,12 @@ router.get('/master-overview', authMiddleware, async (req, res, next) => {
           totalBeds: totalBedsCount,
           bedOccupancyRate,
           avgLOS,
+          labOrdersCount,
+          radiologyOrdersCount,
+          prescriptionsCount,
+          specialtyPharmacyCount,
+          specialtyLabCount,
+          specialtyClinicBreakdown,
         },
         barData,
         monthlySummary,

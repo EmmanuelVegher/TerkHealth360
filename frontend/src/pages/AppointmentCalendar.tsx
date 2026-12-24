@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Typography, Box, Card, CardContent, Button, Grid, Table, TableBody,
-  TableCell, TableContainer, TableHead, TableRow, Chip, IconButton,
+  TableCell, TableContainer, TableHead, TableRow, TablePagination, Chip, IconButton,
   TextField, FormControl, InputLabel, Select, MenuItem, Stack,
   Divider, Dialog, DialogTitle, DialogContent, DialogActions, Autocomplete,
   Paper, Switch, FormControlLabel
@@ -32,6 +32,10 @@ const AppointmentCalendar = () => {
   const { enqueueSnackbar } = useSnackbar();
   const [appointments, setAppointments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sourceFilter, setSourceFilter] = useState<'ALL' | 'HOSPITAL' | 'SPECIALTY_CLINIC'>('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(15);
   const [patients, setPatients] = useState<PatientOption[]>([]);
   const [staff, setStaff] = useState<StaffOption[]>([]);
 
@@ -251,9 +255,27 @@ const AppointmentCalendar = () => {
     }
   };
 
+  const filteredAppointments = appointments.filter((appt) => {
+    if (sourceFilter !== 'ALL' && (appt.source || 'HOSPITAL') !== sourceFilter) return false;
+    if (searchTerm.trim()) {
+      const q = searchTerm.trim().toLowerCase();
+      const hay = `${appt.appointmentNumber || ''} ${appt.patient?.firstName || ''} ${appt.patient?.lastName || ''} ${appt.patient?.patientNumber || ''} ${appt.clinicName || ''} ${appt.reasonText || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const paginatedAppointments = filteredAppointments.slice(
+    page * rowsPerPage,
+    page * rowsPerPage + rowsPerPage
+  );
+
+  const hospitalCount = appointments.filter((a) => (a.source || 'HOSPITAL') === 'HOSPITAL').length;
+  const specialtyCount = appointments.filter((a) => a.source === 'SPECIALTY_CLINIC').length;
+
   return (
     <Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2.5, flexWrap: 'wrap', gap: 1.5 }}>
         <Typography variant="h4" fontWeight={800}>Appointments Scheduler</Typography>
         <Stack direction="row" spacing={1.5}>
           <Button variant="outlined" startIcon={<Block />} onClick={() => setOpenBlock(true)}>
@@ -264,6 +286,40 @@ const AppointmentCalendar = () => {
           </Button>
         </Stack>
       </Box>
+
+      {/* Filter & Search Bar */}
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }} justifyContent="space-between" sx={{ mb: 2.5 }}>
+        <Stack direction="row" spacing={1} flexWrap="wrap">
+          <Chip
+            label={`All (${appointments.length})`}
+            color={sourceFilter === 'ALL' ? 'primary' : 'default'}
+            variant={sourceFilter === 'ALL' ? 'filled' : 'outlined'}
+            onClick={() => { setSourceFilter('ALL'); setPage(0); }}
+            sx={{ fontWeight: 700, cursor: 'pointer' }}
+          />
+          <Chip
+            label={`Hospital & OPD (${hospitalCount})`}
+            color={sourceFilter === 'HOSPITAL' ? 'primary' : 'default'}
+            variant={sourceFilter === 'HOSPITAL' ? 'filled' : 'outlined'}
+            onClick={() => { setSourceFilter('HOSPITAL'); setPage(0); }}
+            sx={{ fontWeight: 700, cursor: 'pointer' }}
+          />
+          <Chip
+            label={`Specialty Clinics (${specialtyCount})`}
+            color={sourceFilter === 'SPECIALTY_CLINIC' ? 'secondary' : 'default'}
+            variant={sourceFilter === 'SPECIALTY_CLINIC' ? 'filled' : 'outlined'}
+            onClick={() => { setSourceFilter('SPECIALTY_CLINIC'); setPage(0); }}
+            sx={{ fontWeight: 700, cursor: 'pointer' }}
+          />
+        </Stack>
+        <TextField
+          size="small"
+          placeholder="Search patient, MRN, ref, or clinic..."
+          value={searchTerm}
+          onChange={(e) => { setSearchTerm(e.target.value); setPage(0); }}
+          sx={{ minWidth: { xs: '100%', sm: 280 }, bgcolor: '#fff' }}
+        />
+      </Stack>
 
       {loading ? (
         <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}><Sync className="spin" /></Box>
@@ -276,7 +332,7 @@ const AppointmentCalendar = () => {
                   <TableRow sx={{ bgcolor: 'action.hover' }}>
                     <TableCell sx={{ fontWeight: 'bold' }}>Token / Ref</TableCell>
                     <TableCell sx={{ fontWeight: 'bold' }}>Patient</TableCell>
-                    <TableCell sx={{ fontWeight: 'bold' }}>Provider / Doctor</TableCell>
+                    <TableCell sx={{ fontWeight: 'bold' }}>Provider / Clinic</TableCell>
                     <TableCell sx={{ fontWeight: 'bold' }}>Schedule Time</TableCell>
                     <TableCell sx={{ fontWeight: 'bold' }}>Type</TableCell>
                     <TableCell sx={{ fontWeight: 'bold' }}>Flow Status</TableCell>
@@ -284,17 +340,29 @@ const AppointmentCalendar = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {appointments.map((appt) => (
+                  {paginatedAppointments.map((appt) => (
                     <TableRow key={appt.id}>
-                      <TableCell sx={{ fontWeight: 'bold' }}>{appt.appointmentNumber || 'N/A'}</TableCell>
                       <TableCell sx={{ fontWeight: 'bold' }}>
-                        {appt.patient.firstName} {appt.patient.lastName}
+                        {appt.appointmentNumber || 'N/A'}
+                        {appt.source === 'SPECIALTY_CLINIC' && (
+                          <Chip label={appt.clinicName || 'Specialty Clinic'} size="small" sx={{ ml: 0.75, height: 18, fontSize: '0.65rem', bgcolor: '#fdf2f8', color: '#be185d', fontWeight: 700 }} />
+                        )}
+                      </TableCell>
+                      <TableCell sx={{ fontWeight: 'bold' }}>
+                        {appt.patient?.firstName} {appt.patient?.lastName}
                         <Typography variant="caption" display="block" color="text.secondary">
-                          MRN: {appt.patient.patientNumber}
+                          MRN: {appt.patient?.patientNumber}
                         </Typography>
                       </TableCell>
                       <TableCell>
-                        {appt.staff ? `Dr. ${appt.staff.firstName} ${appt.staff.lastName}` : 'General Clinic'}
+                        {appt.source === 'SPECIALTY_CLINIC'
+                          ? (appt.staff?.firstName || appt.clinicName || 'Specialty Clinic')
+                          : (appt.staff ? `Dr. ${appt.staff.firstName} ${appt.staff.lastName}` : (appt.clinicName || 'General Clinic'))}
+                        {appt.reasonText && (
+                          <Typography variant="caption" display="block" color="text.secondary" noWrap sx={{ maxWidth: 240 }}>
+                            {appt.reasonText}
+                          </Typography>
+                        )}
                       </TableCell>
                       <TableCell>
                         {new Date(appt.start).toLocaleString()}
@@ -319,12 +387,13 @@ const AppointmentCalendar = () => {
                           size="small"
                           color={
                             appt.status === 'FULFILLED' ? 'success' :
-                            appt.status === 'CANCELLED' ? 'error' : 'primary'
+                            appt.status === 'CANCELLED' ? 'error' :
+                            appt.status === 'MISSED' ? 'warning' : 'primary'
                           }
                         />
                       </TableCell>
                       <TableCell sx={{ textAlign: 'right' }}>
-                        {appt.status !== 'CANCELLED' && appt.status !== 'FULFILLED' && (
+                        {appt.source !== 'SPECIALTY_CLINIC' && appt.status !== 'CANCELLED' && appt.status !== 'FULFILLED' && (
                           <IconButton
                             color="error"
                             size="small"
@@ -339,12 +408,25 @@ const AppointmentCalendar = () => {
                       </TableCell>
                     </TableRow>
                   ))}
-                  {appointments.length === 0 && (
-                    <TableRow><TableCell colSpan={7} align="center" sx={{ py: 4 }}>No appointments registered.</TableCell></TableRow>
+                  {filteredAppointments.length === 0 && (
+                    <TableRow><TableCell colSpan={7} align="center" sx={{ py: 4 }}>No appointments match the selected filter.</TableCell></TableRow>
                   )}
                 </TableBody>
               </Table>
             </TableContainer>
+            <TablePagination
+              component="div"
+              count={filteredAppointments.length}
+              page={page}
+              onPageChange={(_, newPage) => setPage(newPage)}
+              rowsPerPage={rowsPerPage}
+              onRowsPerPageChange={(e) => {
+                setRowsPerPage(parseInt(e.target.value, 10));
+                setPage(0);
+              }}
+              rowsPerPageOptions={[10, 15, 25, 50, 100]}
+              sx={{ borderTop: '1px solid #e2e8f0' }}
+            />
           </CardContent>
         </Card>
       )}

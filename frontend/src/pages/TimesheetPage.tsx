@@ -224,11 +224,7 @@ export const STAFF_ROSTER_SCHEDULES: Record<string, { days: number[]; shiftHours
   }
 };
 
-export const BISHOP_OPTIONS = [
-  { id: 'BISHOP-01', name: 'Most Rev. Dr. C.V.C. Onaga', title: 'Catholic Diocesan Bishop & Patron', isBishop: true },
-  { id: 'BISHOP-02', name: 'Rev. Fr. Dr. Emmanuel', title: 'Diocesan Health Director / Bishop Representative', isBishop: true },
-  { id: 'BISHOP-03', name: 'Very Rev. Msgr. Diocesan Chancellor', title: 'Catholic Diocesan Secretariat', isBishop: true }
-];
+export const BISHOP_OPTIONS: Array<{ id: string; name: string; title: string; isBishop: boolean }> = [];
 
 const MONTHS_LIST = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -273,11 +269,13 @@ export default function TimesheetPage() {
   });
 
   // Header & Selection Controls
-  const [selectedStaffId, setSelectedStaffId] = useState<string>('EMP-006');
-  const [selectedMonth, setSelectedMonth] = useState<string>('September');
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const [selectedStaffId, setSelectedStaffId] = useState<string>('');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => MONTHS_LIST[new Date().getMonth()] || 'December');
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
+  const [attendanceRecords, setAttendanceRecords] = useState<any[]>([]);
+  const [rosterShiftRecords, setRosterShiftRecords] = useState<any[]>([]);
   const [selectedPeriodPart, setSelectedPeriodPart] = useState<number>(1); // 1 = Part 1 / Full, 2 = Part 2
-  const [selectedProject, setSelectedProject] = useState<string>('Revenue & Cash Desk Operations');
+  const [selectedProject, setSelectedProject] = useState<string>('Hospital Clinical & Operational Services');
   const [includeTaskSummary, setIncludeTaskSummary] = useState<boolean>(true);
   // User Configured Digital Signature State
   const [savedSignature, setSavedSignature] = useState<{
@@ -301,15 +299,68 @@ export default function TimesheetPage() {
   const [returnReasonInput, setReturnReasonInput] = useState('');
   const [returnReviewerRole, setReturnReviewerRole] = useState<'Supervisor' | 'Hospital Administrator' | 'Bishop'>('Supervisor');
 
-  // Supervisor & Executive Administrator Selection
-  const [selectedCoordinator, setSelectedCoordinator] = useState<string>('Chinedu Okafor');
-  const [selectedAdmin, setSelectedAdmin] = useState<string>('Amedu Alapa');
+  // Supervisor & Executive Administrator Selection (populated dynamically from real Staff Hierarchy & DB)
+  const [selectedCoordinator, setSelectedCoordinator] = useState<string>('');
+  const [selectedAdmin, setSelectedAdmin] = useState<string>('');
   const [reviewFilter, setReviewFilter] = useState<'ALL' | 'SUBMITTED' | 'PENDING_ADMIN_APPROVAL' | 'APPROVED' | 'REJECTED'>('ALL');
+
+  // Archived Timesheets (Finance/Accountant, HR, Admin) Date-Range Filter State
+  const [archiveStartDate, setArchiveStartDate] = useState(() => `${new Date().getFullYear()}-01-01`);
+  const [archiveEndDate, setArchiveEndDate] = useState(() => `${new Date().getFullYear()}-12-31`);
+  const [archiveDeptFilter, setArchiveDeptFilter] = useState('ALL');
+  const [archiveSearch, setArchiveSearch] = useState('');
+
+  // Role check for Timesheet Archive access (Finance/Accountant, HR, Admin/Super Admin/Bishop)
+  const canAccessTimesheetArchive = useMemo(() => {
+    const r = String(user?.role || '').toLowerCase();
+    const d = String((user as any)?.designation || (user as any)?.department || '').toLowerCase();
+    return (
+      r.includes('admin') || r.includes('super') || r.includes('bishop') ||
+      r.includes('finance') || r.includes('accountant') || r.includes('audit') ||
+      r.includes('hr') || r.includes('human_resource') ||
+      d.includes('finance') || d.includes('account') || d.includes('human resource') || d.includes('hr') || d.includes('admin')
+    );
+  }, [user]);
+
+  const archivedTimesheetsFiltered = useMemo(() => {
+    const startBound = archiveStartDate ? new Date(`${archiveStartDate}T00:00:00`) : null;
+    const endBound = archiveEndDate ? new Date(`${archiveEndDate}T23:59:59.999`) : null;
+    return timesheets
+      .filter((ts: any) => ts.status === 'APPROVED' || ts.archived === true)
+      .filter((ts: any) => {
+        if (archiveDeptFilter !== 'ALL' && String(ts.department || '').toLowerCase() !== archiveDeptFilter.toLowerCase()) {
+          return false;
+        }
+        if (archiveSearch.trim()) {
+          const q = archiveSearch.trim().toLowerCase();
+          const hay = `${ts.name || ''} ${ts.empId || ''} ${ts.designation || ''} ${ts.department || ''} ${ts.archiveRef || ''} ${ts.month || ''} ${ts.year || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (startBound || endBound) {
+          const mIdx = Math.max(0, MONTHS_LIST.findIndex(m => m.toLowerCase() === String(ts.month || '').toLowerCase()));
+          const yNum = Number(ts.year) || new Date().getFullYear();
+          const periodStart = new Date(yNum, mIdx, 1, 0, 0, 0, 0);
+          const periodEnd = new Date(yNum, mIdx + 1, 0, 23, 59, 59, 999);
+          if (startBound && !isNaN(startBound.getTime()) && periodEnd < startBound) return false;
+          if (endBound && !isNaN(endBound.getTime()) && periodStart > endBound) return false;
+        }
+        return true;
+      })
+      .sort((a: any, b: any) => new Date(b.archivedAt || b.submittedAt || 0).getTime() - new Date(a.archivedAt || a.submittedAt || 0).getTime());
+  }, [timesheets, archiveStartDate, archiveEndDate, archiveDeptFilter, archiveSearch]);
+
+  const archiveDepartments = useMemo(() => {
+    const set = new Set<string>();
+    timesheets
+      .filter((ts: any) => ts.status === 'APPROVED' || ts.archived === true)
+      .forEach((ts: any) => { if (ts.department) set.add(ts.department); });
+    return Array.from(set).sort();
+  }, [timesheets]);
 
   // Review Timesheet Grid Modal State
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [selectedReviewTs, setSelectedReviewTs] = useState<any | null>(null);
-  const [reviewTargetAdmin, setReviewTargetAdmin] = useState<string>('Amedu Alapa');
+  const [reviewTargetAdmin, setReviewTargetAdmin] = useState<string>('');
 
   // Role permissions: Only Hospital Administrator or Bishop can authorize executive seal
   const isSuperAdminOrBishop = useMemo(() => {
@@ -436,38 +487,36 @@ export default function TimesheetPage() {
       (isSuperAdminOrBishop && isOwnTimesheet);
   }, [activeTimesheet, isSuperAdminOrBishop, isOwnTimesheet]);
 
-  // Standard Executive Administrators & Bishop Dropdown Options pulling dynamically from live database (employees)
+  // Real onboarded Bishop / Diocesan Patron options strictly from live database employees
+  const LIVE_BISHOP_OPTIONS = useMemo(() => {
+    if (!employees || employees.length === 0) return [];
+    return employees
+      .filter((emp: any) => {
+        const role = (emp.role || emp.designation || '').toLowerCase();
+        const dept = (emp.department || '').toLowerCase();
+        return role.includes('bishop') || role.includes('patron') || dept.includes('diocese');
+      })
+      .map((emp: any) => ({
+        id: emp.id || emp.employeeId,
+        name: `${emp.firstName} ${emp.lastName}`.trim(),
+        title: emp.designation || emp.role || 'Catholic Diocesan Bishop & Patron',
+        isBishop: true,
+      }));
+  }, [employees]);
+
+  // Executive Administrators & Bishop Dropdown Options — strictly from live database employees (no hardcoded demo names)
   const EXECUTIVE_ADMIN_OPTIONS = useMemo(() => {
-    const defaultList = [
-      { id: 'ADM-01', name: 'Amedu Alapa', title: 'Hospital Administrator', isBishop: false },
-      { id: 'ADM-02', name: 'Most Rev. Dr. C.V.C. Onaga', title: 'Catholic Diocesan Bishop & Patron', isBishop: true },
-      { id: 'ADM-03', name: 'Rev. Fr. Dr. Emmanuel', title: 'Diocesan Health Director / Bishop Representative', isBishop: true },
-      { id: 'ADM-04', name: 'Dr. Nwachukwu', title: 'Chief Medical Director / Board Chair', isBishop: false }
-    ];
+    if (!employees || employees.length === 0) return [];
 
-    if (!employees || employees.length === 0) return defaultList;
-
-    const dbAdmins = employees.filter((emp: any) => {
+    return employees.filter((emp: any) => {
       const role = (emp.role || emp.designation || '').toLowerCase();
       const dept = (emp.department || '').toLowerCase();
-      const name = `${emp.firstName || ''} ${emp.lastName || ''}`.toLowerCase();
       return (
         role.includes('admin') ||
         role.includes('bishop') ||
-        role.includes('director') ||
         role.includes('medical director') ||
-        role.includes('board') ||
-        role.includes('patron') ||
-        role.includes('representative') ||
-        dept.includes('admin') ||
         dept.includes('executive') ||
-        dept.includes('diocese') ||
-        dept.includes('board') ||
-        dept.includes('health commission') ||
-        name.includes('amedu') ||
-        name.includes('onaga') ||
-        name.includes('emmanuel') ||
-        name.includes('nwachukwu')
+        dept.includes('diocese')
       );
     }).map((emp: any) => ({
       id: emp.id || emp.employeeId,
@@ -475,20 +524,19 @@ export default function TimesheetPage() {
       title: emp.role || emp.designation || 'Hospital Administrator',
       isBishop: (emp.role || '').toLowerCase().includes('bishop') || (emp.department || '').toLowerCase().includes('diocese')
     }));
-
-    if (dbAdmins.length === 0) return defaultList;
-
-    const combined = [...dbAdmins];
-    defaultList.forEach(def => {
-      if (!combined.some(c => c.name.toLowerCase().includes(def.name.toLowerCase()) || def.name.toLowerCase().includes(c.name.toLowerCase()))) {
-        combined.push(def);
-      }
-    });
-
-    return combined;
   }, [employees]);
 
-  // Eligible Supervisors dynamically pulled from /staff/hierarchy mapping for this staff member
+  // Keep selectedAdmin aligned with real DB executives
+  useEffect(() => {
+    if (EXECUTIVE_ADMIN_OPTIONS.length > 0 && !EXECUTIVE_ADMIN_OPTIONS.some(a => a.name === selectedAdmin)) {
+      setSelectedAdmin(EXECUTIVE_ADMIN_OPTIONS[0].name);
+      if (!reviewTargetAdmin) setReviewTargetAdmin(EXECUTIVE_ADMIN_OPTIONS[0].name);
+    } else if (EXECUTIVE_ADMIN_OPTIONS.length === 0 && selectedAdmin) {
+      setSelectedAdmin('');
+    }
+  }, [EXECUTIVE_ADMIN_OPTIONS, selectedAdmin, reviewTargetAdmin]);
+
+  // Eligible Supervisors dynamically pulled ONLY from /staff/hierarchy mapping for this staff member (no fake demo fallbacks)
   const ELIGIBLE_SUPERVISORS = useMemo(() => {
     const targetEmp = employees.find(e => e.id === selectedStaffId) ||
       employees.find(e => `${e.firstName} ${e.lastName}`.toLowerCase() === currentUserName.toLowerCase()) ||
@@ -519,25 +567,18 @@ export default function TimesheetPage() {
       }
     }
 
-    if (result.length === 0) {
-      const defaultSupervisors = [
-        { id: 'SUP-01', name: 'Chinedu Okafor', role: 'Revenue Unit Lead / Senior Supervisor', department: 'Finance & Revenue', type: 'PRIMARY' as const },
-        { id: 'SUP-02', name: 'Blessing Ugwu', role: 'Senior Cashier & Shift Lead', department: 'Finance & Revenue', type: 'SECONDARY' as const },
-        { id: 'SUP-04', name: 'Ekwedike Dennis', role: 'Hospital Projects & Caritas Coordinator', department: 'Administration', type: 'DEFAULT' as const },
-        { id: 'SUP-05', name: 'Dr. Aisha Bello', role: 'Clinical Services Director & Consultant', department: 'Clinical Services', type: 'DEFAULT' as const },
-        { id: 'SUP-06', name: 'Ngozi Eze', role: 'Chief Nursing Officer / Ward Supervisor', department: 'Nursing & Inpatient', type: 'DEFAULT' as const },
-      ];
-      return defaultSupervisors;
-    }
-
     return result;
   }, [employees, selectedStaffId, currentUserName, activeTimesheet?.empId]);
 
-  // Keep selectedCoordinator aligned with the staff member's mapped primary supervisor
+  // Keep selectedCoordinator aligned with the staff member's mapped primary supervisor (or blank if none mapped)
   useEffect(() => {
-    if (!isAdminTimesheet && ELIGIBLE_SUPERVISORS.length > 0) {
-      if (!ELIGIBLE_SUPERVISORS.some(s => s.name === selectedCoordinator) && (!activeTimesheet?.supervisorSignature?.name || !activeTimesheet?.supervisorSignature?.signed)) {
-        setSelectedCoordinator(ELIGIBLE_SUPERVISORS[0].name);
+    if (!isAdminTimesheet) {
+      if (ELIGIBLE_SUPERVISORS.length > 0) {
+        if (!ELIGIBLE_SUPERVISORS.some(s => s.name === selectedCoordinator) && (!activeTimesheet?.supervisorSignature?.name || !activeTimesheet?.supervisorSignature?.signed)) {
+          setSelectedCoordinator(ELIGIBLE_SUPERVISORS[0].name);
+        }
+      } else if (selectedCoordinator && (!activeTimesheet?.supervisorSignature?.signed)) {
+        setSelectedCoordinator('');
       }
     }
   }, [ELIGIBLE_SUPERVISORS, isAdminTimesheet, selectedCoordinator, activeTimesheet?.supervisorSignature]);
@@ -548,9 +589,8 @@ export default function TimesheetPage() {
     // Staff can NEVER approve their own timesheet as supervisor
     if (isOwnTimesheetFor(ts)) return false;
 
-    const designatedSupervisor = ts.supervisorSignature?.name || ts.supervisorName || selectedCoordinator || 'Chinedu Okafor';
-    const isAssignedSupervisor = isPersonMatched(designatedSupervisor, currentUserName) ||
-      (currentUserName.toLowerCase().includes('chinedu') && designatedSupervisor && designatedSupervisor.toLowerCase().includes('chinedu'));
+    const designatedSupervisor = ts.supervisorSignature?.name || ts.supervisorName || selectedCoordinator || '';
+    const isAssignedSupervisor = Boolean(designatedSupervisor) && isPersonMatched(designatedSupervisor, currentUserName);
 
     return Boolean(isAssignedSupervisor || isSuperAdminOrBishop);
   };
@@ -609,10 +649,10 @@ export default function TimesheetPage() {
 
   // New Timesheet Form
   const [newTsStaffId, setNewTsStaffId] = useState('EMP-006');
-  const [newTsMonth, setNewTsMonth] = useState('September');
-  const [newTsYear, setNewTsYear] = useState('2026');
-  const [newTsProject, setNewTsProject] = useState('Revenue & Cash Desk Operations');
-  const [newTsCoordinator, setNewTsCoordinator] = useState('Chinedu Okafor');
+  const [newTsMonth, setNewTsMonth] = useState(() => MONTHS_LIST[new Date().getMonth()] || 'December');
+  const [newTsYear, setNewTsYear] = useState(() => String(new Date().getFullYear()));
+  const [newTsProject, setNewTsProject] = useState('Hospital Clinical & Operational Services');
+  const [newTsCoordinator, setNewTsCoordinator] = useState('');
 
   // Grid Horizontal Scroll Ref
   const gridScrollRef = useRef<HTMLDivElement>(null);
@@ -627,31 +667,84 @@ export default function TimesheetPage() {
   const [selectedDayAudit, setSelectedDayAudit] = useState<any | null>(null);
   const [dayAuditModalOpen, setDayAuditModalOpen] = useState(false);
 
-  // ─── Generate Dynamic Roster Grid for Any Month & Year ────────────────────
+  // ─── Generate Real Dynamic Roster & Attendance Grid for Any Month & Year ──
   function generateRosterGrid(
-    monthName = 'September',
-    year = 2026,
-    projectName = 'Revenue & Cash Desk Operations',
-    empRole = 'cashier',
-    empId = 'EMP-006',
+    monthName = MONTHS_LIST[new Date().getMonth()] || 'December',
+    year = new Date().getFullYear(),
+    projectName = 'Hospital Clinical & Operational Services',
+    empRole = 'clinical',
+    empId = '',
     holidaysList = holidays,
     leavesList = leaves,
-    empDept = 'Finance & Revenue'
+    empDept = 'Clinical Services',
+    attendanceList = attendanceRecords,
+    shiftsList = rosterShiftRecords,
+    staffDisplayName = ''
   ) {
-    const monthIdx = MONTHS_LIST.indexOf(monthName) >= 0 ? MONTHS_LIST.indexOf(monthName) : 8;
-    // Exactly compute number of days in the selected month & year (e.g., Feb 28/29, Apr 30, Oct 31)
+    const monthIdx = MONTHS_LIST.indexOf(monthName) >= 0 ? MONTHS_LIST.indexOf(monthName) : new Date().getMonth();
     const totalDays = new Date(year, monthIdx + 1, 0).getDate();
 
-    // In the system timeline, today is September 14, 2026
-    const isCurrentMonth = monthName === 'September' && year === 2026;
-    const currentDayOfMonth = isCurrentMonth ? 14 : (year < 2026 || (year === 2026 && monthIdx < 8) ? 31 : 0);
+    const now = new Date();
+    const isCurrentMonth = monthIdx === now.getMonth() && year === now.getFullYear();
+    const currentDayOfMonth = isCurrentMonth
+      ? now.getDate()
+      : (year < now.getFullYear() || (year === now.getFullYear() && monthIdx < now.getMonth()) ? totalDays : 0);
 
-    const staffSchedule = STAFF_ROSTER_SCHEDULES[empId] || STAFF_ROSTER_SCHEDULES[empRole] || STAFF_ROSTER_SCHEDULES['EMP-006'];
-    const configuredDays = staffSchedule?.days || [1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 22, 23, 24, 25, 26, 29, 30];
-    const shiftHours = staffSchedule?.shiftHours || 8;
-    const shiftStart = staffSchedule?.shiftStart || '07:00';
-    const shiftEnd = staffSchedule?.shiftEnd || '15:00';
-    const shiftName = staffSchedule?.shiftName || (empRole.includes('cashier') ? '07:00 – 15:00 Morning Cashier Shift' : '08:00 – 16:00 Duty Shift');
+    const isViewingOtherStaff = Boolean(
+      staffDisplayName &&
+      currentUserName &&
+      staffDisplayName.trim().toLowerCase() !== currentUserName.trim().toLowerCase()
+    );
+    const empNameNorm = (staffDisplayName || currentUserName || '').trim().toLowerCase();
+    const empIdNorm = String(empId || '').toLowerCase();
+
+    const matchesThisStaff = (recId?: string, recUserId?: string, recName?: string) => {
+      const rId = String(recId || '').toLowerCase();
+      const rUid = String(recUserId || '').toLowerCase();
+      const rName = String(recName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+      if (empIdNorm && (rId === empIdNorm || rUid === empIdNorm)) return true;
+      if (!isViewingOtherStaff && user?.id && (rId === String(user.id).toLowerCase() || rUid === String(user.id).toLowerCase())) return true;
+      if (empNameNorm && rName && rName === empNameNorm) return true;
+      return false;
+    };
+
+    const calcShiftDurationHours = (startStr?: string, endStr?: string): number => {
+      const sm = String(startStr || '').match(/(\d{1,2}):(\d{2})/);
+      const em = String(endStr || '').match(/(\d{1,2}):(\d{2})/);
+      if (!sm || !em) return 8;
+      const sMin = parseInt(sm[1], 10) * 60 + parseInt(sm[2], 10);
+      const eMin = parseInt(em[1], 10) * 60 + parseInt(em[2], 10);
+      const diff = eMin > sMin ? (eMin - sMin) : (24 * 60 - sMin + eMin);
+      return Math.round((diff / 60) * 10) / 10;
+    };
+
+    const calcAttendanceDecimalHours = (att: any): number => {
+      if (!att || att.status === 'ABSENT' || !att.clockIn || att.clockIn === '—') return 0;
+      if (att.clockInIso && att.clockOutIso) {
+        const tIn = new Date(att.clockInIso).getTime();
+        const tOut = new Date(att.clockOutIso).getTime();
+        if (!isNaN(tIn) && !isNaN(tOut) && tOut > tIn) {
+          return Math.round(((tOut - tIn) / 3600000) * 10) / 10;
+        }
+      }
+      if (att.clockInIso && (!att.clockOut || att.clockOut === '—')) {
+        const tIn = new Date(att.clockInIso).getTime();
+        if (!isNaN(tIn) && Date.now() > tIn) {
+          return Math.min(24, Math.round(((Date.now() - tIn) / 3600000) * 10) / 10);
+        }
+      }
+      if (att.hours && typeof att.hours === 'string') {
+        const hm = att.hours.match(/(\d+)\s*h(?:\s*(\d+)\s*m)?/i);
+        if (hm) {
+          return Math.round((parseInt(hm[1], 10) + (parseInt(hm[2] || '0', 10) / 60)) * 10) / 10;
+        }
+      }
+      return 0;
+    };
+
+    const shiftHours = 8;
+    const shiftStart = '07:00';
+    const shiftEnd = '15:00';
 
     const days = [];
     let totalScheduledShifts = 0;
@@ -672,12 +765,11 @@ export default function TimesheetPage() {
 
     for (let d = 1; d <= totalDays; d++) {
       const dateObj = new Date(year, monthIdx, d);
-      const dayOfWeekIdx = dateObj.getDay(); // 0 = Sun, 1 = Mon, 2 = Tue, 3 = Wed, 4 = Thu, 5 = Fri, 6 = Sat
+      const dayOfWeekIdx = dateObj.getDay();
       const isSunday = dayOfWeekIdx === 0;
       const isSaturday = dayOfWeekIdx === 6;
       const dateStr = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
-      // Check if there is an HR-configured Public Holiday applicable to this staff
       const matchingHoliday = holidaysList.find((h: any) => {
         if (h.date !== dateStr) return false;
         if (!h.scope || h.scope === 'ALL_STAFF') return true;
@@ -686,28 +778,33 @@ export default function TimesheetPage() {
         return false;
       });
 
-      // Strict staff identification matching (do NOT match other employees in same department)
       const matchingLeave = leavesList.find((l: any) => {
         const isApproved = l.status === 'APPROVED' || l.status === 'Approved' || l.status === 'Approved & Synced' || String(l.status).toUpperCase().includes('APPROV');
         if (!isApproved) return false;
-
-        const isMatch =
-          (empId && (l.empId === empId || l.staffId === empId)) ||
-          ((empId === 'EMP-006' || empId === 'cashier') && (l.name?.toLowerCase().includes('mary okon') || l.empId === 'EMP-006' || l.empId === 'cashier')) ||
-          (!empId && l.name && (l.name.toLowerCase().includes('mary okon') || l.empId === 'EMP-006'));
-
-        if (!isMatch) return false;
+        if (!matchesThisStaff(l.empId || l.staffId, l.userId, l.name)) return false;
         return dateStr >= l.startDate && dateStr <= l.endDate;
       });
 
+      const matchingShift = (shiftsList || []).find((s: any) => {
+        const sDate = s.scheduledDate || s.date;
+        if (sDate !== dateStr) return false;
+        if (String(s.shiftType || '').toUpperCase() === 'OFF_DUTY') return false;
+        return matchesThisStaff(s.cashierId || s.empId, s.userId, s.cashierName || s.name);
+      });
+
+      const dayAttendanceLogs = (attendanceList || []).filter((a: any) =>
+        a.date === dateStr &&
+        a.status !== 'ABSENT' &&
+        a.clockIn && a.clockIn !== '—' &&
+        matchesThisStaff(a.empId || a.staffId, a.userId, a.name)
+      );
+      const primaryAtt = dayAttendanceLogs[0] || null;
+
       const isHoliday = !!matchingHoliday;
       const isLeave = !!matchingLeave;
-
       const isPastOrToday = d <= currentDayOfMonth;
-      const isToday = isCurrentMonth && d === 14;
+      const isToday = isCurrentMonth && d === now.getDate();
       const isFuture = d > currentDayOfMonth;
-
-      const isConfiguredShiftDay = configuredDays.includes(d);
 
       let expectedH = 0;
       let actualProjH = 0;
@@ -724,7 +821,7 @@ export default function TimesheetPage() {
       let isCompleted = false;
       let isOffDuty = false;
       let shiftType = 'OFF_DUTY';
-      let shiftLabel = isSunday ? 'Roster Assigned Sunday Rest Day' : 'Roster Assigned Rotational Off-Duty Day';
+      let shiftLabel = isSunday ? 'Sunday Rest Day' : 'Off-Duty / No Shift Assigned';
       let shiftTime = 'OFF';
       let clockIn = '—';
       let clockOut = '—';
@@ -734,24 +831,17 @@ export default function TimesheetPage() {
 
       if (isHoliday) {
         expectedH = shiftHours;
+        holH = shiftHours;
         totalScheduledShifts++;
         totalExpectedHours += shiftHours;
+        scheduledShiftsToDate++;
+        completedShiftsToDate++;
+        totalActualHolidayHours += shiftHours;
+        isCompleted = true;
         shiftType = 'HOLIDAY';
-        shiftLabel = matchingHoliday.title ? `${matchingHoliday.title} (Public Holiday)` : 'Public Holiday (8H Inflow Credit)';
+        shiftLabel = matchingHoliday.title ? `${matchingHoliday.title} (Public Holiday)` : 'Public Holiday';
         shiftTime = `${shiftStart} – ${shiftEnd} (HOLIDAY)`;
-
-        if (isPastOrToday) {
-          holH = shiftHours;
-          scheduledShiftsToDate++;
-          completedShiftsToDate++;
-          totalActualHolidayHours += shiftHours;
-          isCompleted = true;
-          shiftStatus = 'HOLIDAY_CREDIT';
-          clockIn = `${shiftStart} AM`;
-          clockOut = `${shiftEnd} PM`;
-        } else {
-          shiftStatus = 'UPCOMING_HOLIDAY';
-        }
+        shiftStatus = 'HOLIDAY_CREDIT';
       } else if (isLeave) {
         expectedH = shiftHours;
         totalScheduledShifts++;
@@ -760,95 +850,76 @@ export default function TimesheetPage() {
         shiftType = leaveType;
         shiftLabel = `Approved ${matchingLeave.type || leaveType} Leave`;
         shiftTime = `${shiftStart} – ${shiftEnd} (LEAVE)`;
-
-        if (leaveType === 'ANNUAL') {
-          annH = shiftHours;
-          totalActualAnnualLeaveHours += shiftHours;
-        } else if (leaveType === 'SICK') {
-          sickH = shiftHours;
-          totalActualSickLeaveHours += shiftHours;
-        } else if (leaveType === 'MATERNITY') {
-          matH = shiftHours;
-          totalActualMaternityHours += shiftHours;
-        } else if (leaveType === 'PATERNITY') {
-          patH = shiftHours;
-          totalActualPaternityHours += shiftHours;
-        } else if (leaveType === 'HOLIDAY') {
-          holH = shiftHours;
-          totalActualHolidayHours += shiftHours;
-        } else if (leaveType === 'CASUAL') {
-          casH = shiftHours;
-          totalActualCasualLeaveHours += shiftHours;
-        } else if (leaveType === 'COMPASSIONATE') {
-          compH = shiftHours;
-          totalActualCompassionateLeaveHours += shiftHours;
-        } else if (leaveType === 'STUDY') {
-          studyH = shiftHours;
-          totalActualStudyLeaveHours += shiftHours;
-        } else {
-          trainH = shiftHours;
-          totalActualTrainingHours += shiftHours;
-        }
-
-        if (isPastOrToday) {
-          scheduledShiftsToDate++;
-          completedShiftsToDate++;
-          isCompleted = true;
-          shiftStatus = 'LEAVE_APPROVED';
-          clockIn = 'LEAVE';
-          clockOut = 'LEAVE';
-        } else {
-          shiftStatus = 'UPCOMING_LEAVE';
-          clockIn = 'LEAVE';
-          clockOut = 'LEAVE';
-        }
-      } else if (!isConfiguredShiftDay) {
-        // Not configured in approved roster calendar -> Off-Duty (e.g. Sundays 6, 13, 20, 27 and Off Mondays 7, 21, 28 for Mary Okon)
-        isOffDuty = true;
-        totalOffDutyDays++;
-        shiftType = 'OFF_DUTY';
-        shiftLabel = isSunday ? 'Roster Assigned Sunday Rest Day' : 'Roster Assigned Rotational Off-Duty Day';
-        shiftTime = 'OFF';
-        shiftStatus = 'OFF_DUTY';
-      } else {
-        // Scheduled Approved Duty Shift
-        isScheduled = true;
-        expectedH = shiftHours;
+        if (leaveType === 'ANNUAL') { annH = shiftHours; totalActualAnnualLeaveHours += shiftHours; }
+        else if (leaveType === 'SICK') { sickH = shiftHours; totalActualSickLeaveHours += shiftHours; }
+        else if (leaveType === 'MATERNITY') { matH = shiftHours; totalActualMaternityHours += shiftHours; }
+        else if (leaveType === 'PATERNITY') { patH = shiftHours; totalActualPaternityHours += shiftHours; }
+        else if (leaveType === 'HOLIDAY') { holH = shiftHours; totalActualHolidayHours += shiftHours; }
+        else if (leaveType === 'CASUAL') { casH = shiftHours; totalActualCasualLeaveHours += shiftHours; }
+        else if (leaveType === 'COMPASSIONATE') { compH = shiftHours; totalActualCompassionateLeaveHours += shiftHours; }
+        else if (leaveType === 'STUDY') { studyH = shiftHours; totalActualStudyLeaveHours += shiftHours; }
+        else { trainH = shiftHours; totalActualTrainingHours += shiftHours; }
+        isCompleted = true;
+        shiftStatus = isPastOrToday ? 'LEAVE_APPROVED' : 'UPCOMING_LEAVE';
+        clockIn = 'LEAVE';
+        clockOut = 'LEAVE';
+      } else if (primaryAtt || matchingShift) {
+        const sStart = matchingShift?.startTime || matchingShift?.start || '08:00';
+        const sEnd = matchingShift?.endTime || matchingShift?.end || '16:00';
+        expectedH = matchingShift ? calcShiftDurationHours(sStart, sEnd) : calcAttendanceDecimalHours(primaryAtt);
+        isScheduled = Boolean(matchingShift || primaryAtt);
         totalScheduledShifts++;
-        totalExpectedHours += shiftHours;
-        shiftType = empRole.includes('cashier') ? 'CASHIER_MORNING_8H' : 'DUTY_SHIFT_8H';
-        shiftLabel = shiftName;
-        shiftTime = `${shiftStart} – ${shiftEnd}`;
+        totalExpectedHours += expectedH;
+        shiftType = matchingShift?.shiftType || primaryAtt?.shift || 'DUTY_SHIFT';
+        shiftLabel = matchingShift?.shiftName || matchingShift?.shiftType || primaryAtt?.shift || 'Assigned Duty Shift';
+        shiftTime = matchingShift ? `${sStart} – ${sEnd}` : (primaryAtt?.shift || 'Logged Shift');
 
-        if (isPastOrToday) {
+        if (primaryAtt) {
+          const worked = dayAttendanceLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0);
+          actualProjH = Math.round(worked * 10) / 10;
+          totalActualProjectHours = Math.round((totalActualProjectHours + actualProjH) * 10) / 10;
+          const closedLogs = dayAttendanceLogs.filter((a: any) => a.clockOut && a.clockOut !== '—');
+          const activeLog = dayAttendanceLogs.find((a: any) => !a.clockOut || a.clockOut === '—');
+          if (closedLogs.length > 0 && activeLog) {
+            clockIn = closedLogs[0].clockIn || primaryAtt.clockIn || '—';
+            clockOut = `${closedLogs[0].clockOut} (+${activeLog.clockIn})`;
+          } else {
+            clockIn = primaryAtt.clockIn || '—';
+            clockOut = (primaryAtt.clockOut && primaryAtt.clockOut !== '—') ? primaryAtt.clockOut : 'Active';
+          }
+          handoverTo = dayAttendanceLogs.map((a: any) => a.notes).filter(Boolean).join(' | ') || 'Biometric Shift Logged';
+          handoverMemoId = primaryAtt.id || '—';
+          const hasClosed = closedLogs.length > 0;
+          isCompleted = hasClosed;
           scheduledShiftsToDate++;
-          completedShiftsToDate++;
-          actualProjH = shiftHours;
-          totalActualProjectHours += shiftHours;
-          isCompleted = true;
-          clockIn = `${shiftStart} AM`;
-          clockOut = `${shiftEnd} PM`;
-          handoverTo = isSaturday ? 'Ibrahim Danladi (Weekend Till #02)' : 'Blessing Ugwu (Afternoon Till #02)';
-          handoverMemoId = `HM-2026-09-${String(d).padStart(2, '0')}`;
-          shiftStatus = isToday ? 'HANDOVER_COMPLETED' : 'CLOSED_HANDOVER';
+          if (hasClosed) completedShiftsToDate++;
+          shiftStatus = hasClosed ? 'CLOSED_HANDOVER' : 'ACTIVE_SHIFT';
+        } else if (isPastOrToday) {
+          scheduledShiftsToDate++;
+          actualProjH = 0;
+          isCompleted = false;
+          shiftStatus = isToday ? 'UPCOMING_SCHEDULED' : 'MISSED_SHIFT';
         } else {
           actualProjH = 0;
           isCompleted = false;
           shiftStatus = 'UPCOMING_SCHEDULED';
-          clockIn = '—';
-          clockOut = '—';
-          handoverTo = 'Pending Next Shift Officer';
-          handoverMemoId = 'Pending Shift Clock-in';
         }
+      } else {
+        isOffDuty = true;
+        totalOffDutyDays++;
+        shiftType = 'OFF_DUTY';
+        shiftLabel = isSunday ? 'Sunday Rest Day' : 'Off-Duty / No Shift Assigned';
+        shiftTime = 'OFF';
+        shiftStatus = 'OFF_DUTY';
       }
 
-      const totalDailyActual = actualProjH + holH + annH + sickH + matH + patH + casH + compH + studyH + trainH;
+      const totalDailyActual = Math.round((actualProjH + holH + annH + sickH + matH + patH + casH + compH + studyH + trainH) * 10) / 10;
 
       days.push({
         day: d,
         date: dateStr,
         dayOfWeek: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dayOfWeekIdx],
-        isWeekend: isSunday, // Only Sunday is dark-shaded as off-duty rest day
+        isWeekend: isSunday,
         isSaturday,
         isSunday,
         isOffDuty,
@@ -886,9 +957,9 @@ export default function TimesheetPage() {
       });
     }
 
-    const totalHoursWorkedToDate = totalActualProjectHours + totalActualHolidayHours + totalActualAnnualLeaveHours + totalActualSickLeaveHours + totalActualMaternityHours + totalActualPaternityHours + totalActualCasualLeaveHours + totalActualCompassionateLeaveHours + totalActualStudyLeaveHours + totalActualTrainingHours;
-    const remainingShifts = totalScheduledShifts - completedShiftsToDate;
-    const compliancePercentage = scheduledShiftsToDate > 0 && completedShiftsToDate >= scheduledShiftsToDate ? 100 : (scheduledShiftsToDate > 0 ? Math.round((completedShiftsToDate / scheduledShiftsToDate) * 100) : 100);
+    const totalHoursWorkedToDate = Math.round((totalActualProjectHours + totalActualHolidayHours + totalActualAnnualLeaveHours + totalActualSickLeaveHours + totalActualMaternityHours + totalActualPaternityHours + totalActualCasualLeaveHours + totalActualCompassionateLeaveHours + totalActualStudyLeaveHours + totalActualTrainingHours) * 10) / 10;
+    const remainingShifts = Math.max(0, totalScheduledShifts - completedShiftsToDate);
+    const compliancePercentage = scheduledShiftsToDate > 0 ? Math.min(100, Math.round((completedShiftsToDate / scheduledShiftsToDate) * 100)) : 0;
 
     return {
       totalDays,
@@ -897,9 +968,9 @@ export default function TimesheetPage() {
       scheduledShiftsToDate,
       completedShiftsToDate,
       remainingShifts,
-      expectedShiftHours: totalExpectedHours,
-      totalExpectedHours,
-      totalProjectHours: totalActualProjectHours,
+      expectedShiftHours: Math.round(totalExpectedHours * 10) / 10,
+      totalExpectedHours: Math.round(totalExpectedHours * 10) / 10,
+      totalProjectHours: Math.round(totalActualProjectHours * 10) / 10,
       totalHolidayHours: totalActualHolidayHours,
       totalOffDutyDays,
       totalAnnualLeaveHours: totalActualAnnualLeaveHours,
@@ -920,12 +991,14 @@ export default function TimesheetPage() {
   const fetchTimesheets = async () => {
     try {
       setLoading(true);
-      const [tsRes, empRes, holRes, leaveRes, sigRes] = await Promise.all([
+      const [tsRes, empRes, holRes, leaveRes, sigRes, attRes, shiftRes] = await Promise.all([
         api.get('/hr/timesheets').catch(() => ({ data: { data: [] } })),
         api.get('/hr/employees').catch(() => ({ data: { data: [] } })),
         api.get('/hr/holidays').catch(() => ({ data: { data: [] } })),
         api.get('/hr/leave').catch(() => ({ data: { data: [] } })),
-        api.get('/hr/signatures/me').catch(() => ({ data: { data: null } }))
+        api.get('/hr/signatures/me').catch(() => ({ data: { data: null } })),
+        api.get('/hr/attendance?all=true').catch(() => ({ data: { data: [] } })),
+        api.get('/hr/roster/shifts').catch(() => ({ data: { data: [] } }))
       ]);
 
       const tsData = tsRes.data?.data || [];
@@ -933,11 +1006,15 @@ export default function TimesheetPage() {
       const holData = holRes.data?.data || [];
       const leaveData = leaveRes.data?.data || [];
       const sigData = sigRes.data?.data || null;
+      const attData = attRes.data?.data || [];
+      const shiftData = shiftRes.data?.data || [];
 
       setTimesheets(tsData);
       setEmployees(empData);
       setHolidays(holData);
       setLeaves(leaveData);
+      setAttendanceRecords(attData);
+      setRosterShiftRecords(shiftData);
 
       // Determine the logged-in user profile
       const userFullName = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.username || '';
@@ -1075,8 +1152,14 @@ export default function TimesheetPage() {
           myStaffId,
           holData,
           leaveData,
-          empDept
+          empDept,
+          attData,
+          shiftData,
+          myStaffName
         );
+
+        const mappedSupName = currentUserEmp?.supervisorName || selectedCoordinator || '';
+        const mappedAdminName = selectedAdmin || '';
 
         matchedTs = {
           id: `TSH-${myStaffId}-${selectedMonth}-${selectedYear}`,
@@ -1103,19 +1186,19 @@ export default function TimesheetPage() {
           },
           supervisorSignature: {
             signed: false,
-            name: isSuperAdminOrBishop ? 'Most Rev. Dr. C.V.C. Onaga' : (selectedCoordinator || 'Chinedu Okafor'),
-            role: isSuperAdminOrBishop ? 'Catholic Diocesan Bishop & Patron' : (empDept.includes('Finance') ? 'Revenue Unit Lead' : 'Unit Lead / Supervisor'),
+            name: mappedSupName,
+            role: currentUserEmp?.supervisorRole || 'Unit Lead / Supervisor',
             date: null,
             signatureData: null
           },
           adminSignature: {
             signed: false,
-            name: isSuperAdminOrBishop ? 'Most Rev. Dr. C.V.C. Onaga' : (selectedAdmin || 'Amedu Alapa'),
-            role: isSuperAdminOrBishop ? 'Catholic Diocesan Bishop & Patron' : 'Hospital Administrator',
+            name: mappedAdminName,
+            role: 'Hospital Administrator',
             date: null,
             signatureData: null
           },
-          comments: isSuperAdminOrBishop ? 'Executive Administration & Medical Directorate Monthly Time & Activity Report.' : '',
+          comments: '',
           returnInfo: null
         };
       } else if (matchedTs && activeUserSignature && matchedTs.staffSignature && !matchedTs.staffSignature.signatureData) {
@@ -1127,13 +1210,9 @@ export default function TimesheetPage() {
         setSelectedStaffId(matchedTs.empId || matchedTs.id);
         if (matchedTs.supervisorSignature?.name) {
           setSelectedCoordinator(matchedTs.supervisorSignature.name);
-        } else if (isSuperAdminOrBishop) {
-          setSelectedCoordinator('Most Rev. Dr. C.V.C. Onaga');
         }
         if (matchedTs.adminSignature?.name) {
           setSelectedAdmin(matchedTs.adminSignature.name);
-        } else if (isSuperAdminOrBishop) {
-          setSelectedAdmin('Most Rev. Dr. C.V.C. Onaga');
         }
       }
     } catch (err) {
@@ -1711,6 +1790,7 @@ export default function TimesheetPage() {
         : 'Most Rev. Dr. C.V.C. Onaga';
 
       try {
+        const frozenGrid = activeTimesheet.grid ? { ...activeTimesheet.grid, frozenSnapshot: true } : undefined;
         const res = await api.patch(`/hr/timesheets/${activeTimesheet.id}/submit`, {
           signatureData: sigData,
           staffName: activeTimesheet.name || currentUserName,
@@ -1722,6 +1802,10 @@ export default function TimesheetPage() {
           projectName: selectedProject || 'Hospital Administration, Governance & Clinical Oversight',
           department: activeTimesheet.department || 'Administration & Medical Direction',
           designation: activeTimesheet.designation || 'Hospital Administrator & Medical Director',
+          grid: frozenGrid,
+          hoursWorked: frozenGrid?.totalHoursWorked ?? activeTimesheet.hoursWorked,
+          expectedHours: frozenGrid?.expectedShiftHours ?? activeTimesheet.expectedHours,
+          compliancePercentage: frozenGrid?.compliancePercentage ?? activeTimesheet.compliancePercentage,
           comments: `Executive timesheet submitted for Diocesan Episcopal Review & Seal by ${targetBishop}.`
         });
         setActiveTimesheet(res.data.data);
@@ -1755,6 +1839,7 @@ export default function TimesheetPage() {
     const sigData = savedSignature?.signatureData || activeTimesheet.staffSignature?.signatureData || 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M15 30 C35 10, 55 40, 85 15 C105 35, 130 15, 145 28" stroke="%231e3a8a" stroke-width="2.5" fill="none"/></svg>';
     
     try {
+      const frozenGrid = activeTimesheet.grid ? { ...activeTimesheet.grid, frozenSnapshot: true } : undefined;
       const res = await api.patch(`/hr/timesheets/${activeTimesheet.id}/submit`, {
         signatureData: sigData,
         staffName: activeTimesheet.name,
@@ -1766,6 +1851,10 @@ export default function TimesheetPage() {
         projectName: selectedProject,
         department: activeTimesheet.department,
         designation: activeTimesheet.designation,
+        grid: frozenGrid,
+        hoursWorked: frozenGrid?.totalHoursWorked ?? activeTimesheet.hoursWorked,
+        expectedHours: frozenGrid?.expectedShiftHours ?? activeTimesheet.expectedHours,
+        compliancePercentage: frozenGrid?.compliancePercentage ?? activeTimesheet.compliancePercentage,
         comments: `Submitted on ${new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}`
       });
       setActiveTimesheet(res.data.data);
@@ -2298,6 +2387,17 @@ export default function TimesheetPage() {
             iconPosition="start"
             label="My Profile & Digital Signature"
           />
+          {canAccessTimesheetArchive && (
+            <Tab
+              icon={
+                <Badge badgeContent={archivedTimesheetsFiltered.length} color="success">
+                  <Verified sx={{ mr: 1, fontSize: 20 }} />
+                </Badge>
+              }
+              iconPosition="start"
+              label="Archived Timesheets"
+            />
+          )}
         </Tabs>
 
         <Stack direction="row" spacing={1}>
@@ -3580,11 +3680,17 @@ export default function TimesheetPage() {
                       }}
                     >
                       {isAdminTimesheet ? (
-                        BISHOP_OPTIONS.map((b) => (
-                          <MenuItem key={b.id || b.name} value={b.name}>
-                            {b.name} ({b.title})
+                        LIVE_BISHOP_OPTIONS.length > 0 ? (
+                          LIVE_BISHOP_OPTIONS.map((b) => (
+                            <MenuItem key={b.id || b.name} value={b.name}>
+                              {b.name} ({b.title})
+                            </MenuItem>
+                          ))
+                        ) : (
+                          <MenuItem value="" disabled>
+                            No Bishop / Diocesan Patron onboarded yet
                           </MenuItem>
-                        ))
+                        )
                       ) : (
                         ELIGIBLE_SUPERVISORS.map((s) => (
                           <MenuItem key={s.id || s.name} value={s.name}>
@@ -3678,7 +3784,9 @@ export default function TimesheetPage() {
                           </Typography>
                         </Stack>
                         <Typography variant="caption" color="text.secondary" sx={{ fontSize: '10px', display: 'block', mt: 0.3 }}>
-                          Authorized only by Catholic Diocesan Bishop & Patron (+ Most Rev. Dr. C.V.C. Onaga)
+                          {LIVE_BISHOP_OPTIONS.length > 0
+                            ? `Authorized only by Catholic Diocesan Bishop & Patron (${LIVE_BISHOP_OPTIONS[0].name})`
+                            : 'Authorized only by Catholic Diocesan Bishop & Patron (Onboard a Bishop account in Staff Management)'}
                         </Typography>
                       </Box>
                     ) : !isSupervisorAuthorized ? (
@@ -3692,8 +3800,8 @@ export default function TimesheetPage() {
                         </Stack>
                         <Typography variant="caption" color="text.secondary" sx={{ fontSize: '10px', display: 'block', mt: 0.3 }}>
                           {isOwnTimesheet
-                            ? `Awaiting review & signature by Unit Supervisor (${selectedCoordinator || 'Chinedu Okafor'})`
-                            : `Authorized only by Unit Supervisor (${selectedCoordinator || 'Chinedu Okafor'})`}
+                            ? (selectedCoordinator ? `Awaiting review & signature by Unit Supervisor (${selectedCoordinator})` : 'No Unit Supervisor mapped yet (assign in Staff Hierarchy)')
+                            : (selectedCoordinator ? `Authorized only by Unit Supervisor (${selectedCoordinator})` : 'No Unit Supervisor mapped yet')}
                         </Typography>
                       </Box>
                     ) : activeTimesheet?.status === 'SUBMITTED' ? (
@@ -4941,6 +5049,296 @@ export default function TimesheetPage() {
         </Box>
       )}
 
+      {/* ═══════════════════════════════════════════════════════════════════════
+          TAB 4: ARCHIVED & CERTIFIED TIMESHEETS (FINANCE / ACCOUNTANT, HR & ADMIN)
+          ═══════════════════════════════════════════════════════════════════════ */}
+      {activeTab === 4 && canAccessTimesheetArchive && (() => {
+        const totalCertifiedHours = Math.round(archivedTimesheetsFiltered.reduce((sum: number, t: any) => sum + Number(t.hoursWorked || t.grid?.totalHoursWorked || 0), 0) * 10) / 10;
+        const totalExpectedHrs = Math.round(archivedTimesheetsFiltered.reduce((sum: number, t: any) => sum + Number(t.expectedHours || t.grid?.expectedShiftHours || 0), 0) * 10) / 10;
+        const avgCompliance = archivedTimesheetsFiltered.length > 0
+          ? Math.round(archivedTimesheetsFiltered.reduce((sum: number, t: any) => sum + Number(t.compliancePercentage || t.grid?.compliancePercentage || 0), 0) / archivedTimesheetsFiltered.length)
+          : 0;
+
+        const escapeCsv = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+
+        const downloadSingleTimesheetCsv = (ts: any) => {
+          const isCashier = ts.designation?.toLowerCase().includes('cashier') || ts.projectName?.includes('Revenue');
+          const g = (ts.grid && Array.isArray(ts.grid.days) && ts.grid.days.length > 0 && (ts.grid.frozenSnapshot || ts.archived || ts.status === 'APPROVED'))
+            ? ts.grid
+            : generateRosterGrid(ts.month, Number(ts.year) || 2026, ts.projectName, isCashier ? 'cashier' : 'clinical', ts.empId, holidays, leaves, ts.department, attendanceRecords, rosterShiftRecords, ts.name);
+
+          const rows: string[] = [
+            ['Archive Ref', ts.archiveRef || `ARC-${ts.year}-${ts.id}`].map(escapeCsv).join(','),
+            ['Staff Name', ts.name, 'Staff ID', ts.empId, 'Designation', ts.designation, 'Department', ts.department].map(escapeCsv).join(','),
+            ['Period', `${ts.month} ${ts.year}`, 'Status', 'APPROVED & ARCHIVED', 'Archived At', ts.archivedAt ? new Date(ts.archivedAt).toLocaleString() : '—'].map(escapeCsv).join(','),
+            ['Staff Signed', `${ts.staffSignature?.name || ts.name} (${ts.staffSignature?.date || ts.submittedAt || '—'})`, 'Supervisor Approved', `${ts.supervisorSignature?.name || '—'} (${ts.supervisorSignature?.date || '—'})`, 'Executive Seal', `${ts.adminSignature?.name || '—'} (${ts.adminSignature?.date || '—'})`].map(escapeCsv).join(','),
+            '',
+            ['Date', 'Day', 'Shift Status', 'Expected Hours', 'Worked Hours', 'Holiday Hours', 'Leave Hours', 'Total Actual Logged', 'Clock In', 'Clock Out', 'Notes'].map(escapeCsv).join(','),
+          ];
+
+          (g.days || []).forEach((d: any) => {
+            const leaveHrs = Number(d.annualLeave || 0) + Number(d.sickLeave || 0) + Number(d.maternityLeave || 0) + Number(d.paternityLeave || 0) + Number(d.casualLeave || 0) + Number(d.compassionateLeave || 0) + Number(d.studyLeave || 0) + Number(d.training || 0);
+            rows.push([
+              d.date, d.dayOfWeek, d.shiftStatus || 'OFF_DUTY',
+              Number(d.expectedHours || 0).toFixed(1),
+              Number(d.actualProjectHours || d.projectHours || 0).toFixed(1),
+              Number(d.holiday || 0).toFixed(1),
+              leaveHrs.toFixed(1),
+              Number(d.totalDailyActual || 0).toFixed(1),
+              d.clockIn || '—', d.clockOut || '—', d.handoverTo || ''
+            ].map(escapeCsv).join(','));
+          });
+
+          const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `Certified_Timesheet_${String(ts.name || 'Staff').replace(/\s+/g, '_')}_${ts.month}_${ts.year}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+        };
+
+        const downloadDateRangeArchiveCsv = () => {
+          const header = ['Archive Ref', 'Timesheet ID', 'Staff Name', 'Staff ID', 'Department', 'Designation', 'Period', 'Worked Hours', 'Expected Hours', 'Compliance %', 'Staff Signed', 'Supervisor Approved', 'Executive Seal', 'Archived Date'];
+          const rows = [header.map(escapeCsv).join(',')];
+          archivedTimesheetsFiltered.forEach((ts: any) => {
+            rows.push([
+              ts.archiveRef || `ARC-${ts.year}-${ts.id}`,
+              ts.id,
+              ts.name,
+              ts.empId,
+              ts.department,
+              ts.designation,
+              `${ts.month} ${ts.year}`,
+              Number(ts.hoursWorked || ts.grid?.totalHoursWorked || 0).toFixed(1),
+              Number(ts.expectedHours || ts.grid?.expectedShiftHours || 0).toFixed(1),
+              `${Number(ts.compliancePercentage || ts.grid?.compliancePercentage || 0)}%`,
+              `${ts.staffSignature?.name || ts.name} (${ts.staffSignature?.date || ts.submittedAt || '—'})`,
+              `${ts.supervisorSignature?.name || '—'} (${ts.supervisorSignature?.date || '—'})`,
+              `${ts.adminSignature?.name || '—'} (${ts.adminSignature?.date || '—'})`,
+              ts.archivedAt ? new Date(ts.archivedAt).toISOString().slice(0, 10) : (ts.submittedAt || '—'),
+            ].map(escapeCsv).join(','));
+          });
+          const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `Archived_Timesheets_${archiveStartDate}_to_${archiveEndDate}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+          enqueueSnackbar(`✓ Downloaded ${archivedTimesheetsFiltered.length} archived timesheet(s) for ${archiveStartDate} to ${archiveEndDate}.`, { variant: 'success' });
+        };
+
+        return (
+          <Box>
+            <Paper elevation={0} sx={{ p: 3, borderRadius: 2.5, border: '1px solid #e2e8f0', bgcolor: '#ffffff' }}>
+              <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ md: 'center' }} spacing={2} sx={{ mb: 3 }}>
+                <Box>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Verified sx={{ color: '#059669', fontSize: 26 }} />
+                    <Typography variant="h6" fontWeight={900} color="#0f172a">
+                      Archived & Certified Timesheets Vault
+                    </Typography>
+                    <Chip size="small" label="Finance • HR • Admin Access" sx={{ bgcolor: '#ecfdf5', color: '#047857', fontWeight: 800, fontSize: '0.7rem' }} />
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+                    Every timesheet that completes Staff Submission → Unit Supervisor Verification → Executive Seal is automatically frozen and archived here for payroll, audit, and compliance downloads across any date range.
+                  </Typography>
+                </Box>
+                <Button
+                  variant="contained"
+                  startIcon={<Download />}
+                  disabled={archivedTimesheetsFiltered.length === 0}
+                  onClick={downloadDateRangeArchiveCsv}
+                  sx={{ bgcolor: '#059669', '&:hover': { bgcolor: '#047857' }, fontWeight: 800, textTransform: 'none', borderRadius: 2, px: 2.5 }}
+                >
+                  Download Date-Range CSV ({archivedTimesheetsFiltered.length})
+                </Button>
+              </Stack>
+
+              {/* Date Range & Filter Bar */}
+              <Grid container spacing={2} sx={{ mb: 3 }}>
+                <Grid item xs={12} sm={6} md={2.5}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    type="date"
+                    label="From Date"
+                    InputLabelProps={{ shrink: true }}
+                    value={archiveStartDate}
+                    onChange={(e) => setArchiveStartDate(e.target.value)}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={6} md={2.5}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    type="date"
+                    label="To Date"
+                    InputLabelProps={{ shrink: true }}
+                    value={archiveEndDate}
+                    onChange={(e) => setArchiveEndDate(e.target.value)}
+                  />
+                </Grid>
+                <Grid item xs={12} sm={6} md={3}>
+                  <FormControl fullWidth size="small">
+                    <InputLabel>Department</InputLabel>
+                    <Select
+                      label="Department"
+                      value={archiveDeptFilter}
+                      onChange={(e) => setArchiveDeptFilter(e.target.value)}
+                    >
+                      <MenuItem value="ALL">All Departments</MenuItem>
+                      {archiveDepartments.map((dept) => (
+                        <MenuItem key={dept} value={dept}>{dept}</MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid item xs={12} sm={6} md={4}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    placeholder="Search staff name, ID, role, or archive ref..."
+                    value={archiveSearch}
+                    onChange={(e) => setArchiveSearch(e.target.value)}
+                    InputProps={{
+                      startAdornment: <Search sx={{ color: '#94a3b8', mr: 1, fontSize: 18 }} />
+                    }}
+                  />
+                </Grid>
+              </Grid>
+
+              {/* Archive Summary KPI Strip */}
+              <Grid container spacing={2} sx={{ mb: 3 }}>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Box sx={{ p: 2, borderRadius: 2, bgcolor: '#f0fdf4', border: '1px solid #bbf7d0' }}>
+                    <Typography variant="caption" color="#166534" fontWeight={700}>Certified Records in Range</Typography>
+                    <Typography variant="h5" fontWeight={900} color="#15803d">{archivedTimesheetsFiltered.length}</Typography>
+                  </Box>
+                </Grid>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Box sx={{ p: 2, borderRadius: 2, bgcolor: '#eff6ff', border: '1px solid #bfdbfe' }}>
+                    <Typography variant="caption" color="#1e40af" fontWeight={700}>Total Certified Hours</Typography>
+                    <Typography variant="h5" fontWeight={900} color="#1d4ed8">{totalCertifiedHours.toLocaleString()} hrs</Typography>
+                  </Box>
+                </Grid>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Box sx={{ p: 2, borderRadius: 2, bgcolor: '#fffbeb', border: '1px solid #fde68a' }}>
+                    <Typography variant="caption" color="#92400e" fontWeight={700}>Total Expected Roster Hours</Typography>
+                    <Typography variant="h5" fontWeight={900} color="#b45309">{totalExpectedHrs.toLocaleString()} hrs</Typography>
+                  </Box>
+                </Grid>
+                <Grid item xs={12} sm={6} md={3}>
+                  <Box sx={{ p: 2, borderRadius: 2, bgcolor: '#f5f3ff', border: '1px solid #ddd6fe' }}>
+                    <Typography variant="caption" color="#5b21b6" fontWeight={700}>Average Duty Compliance</Typography>
+                    <Typography variant="h5" fontWeight={900} color="#6d28d9">{avgCompliance}%</Typography>
+                  </Box>
+                </Grid>
+              </Grid>
+
+              {/* Archived Timesheets Table */}
+              <TableContainer sx={{ border: '1px solid #e2e8f0', borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow sx={{ bgcolor: '#f8fafc' }}>
+                      <TableCell sx={{ fontWeight: 800, color: '#334155' }}>Archive Ref</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: '#334155' }}>Staff Officer</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: '#334155' }}>Period</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: '#334155' }}>Certified / Expected</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: '#334155' }}>Approval Chain</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: '#334155' }}>Archived Date</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 800, color: '#334155' }}>Actions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {archivedTimesheetsFiltered.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={7} align="center" sx={{ py: 5 }}>
+                          <Typography variant="body2" fontWeight={700} color="text.secondary">
+                            No archived & certified timesheets match the selected date range ({archiveStartDate} to {archiveEndDate}).
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            Once a timesheet receives final Executive Seal approval, it is automatically archived here.
+                          </Typography>
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      archivedTimesheetsFiltered.map((ts: any) => (
+                        <TableRow key={ts.id} hover>
+                          <TableCell>
+                            <Chip
+                              size="small"
+                              label={ts.archiveRef || `ARC-${ts.year}-${ts.id}`}
+                              sx={{ bgcolor: '#ecfdf5', color: '#047857', fontWeight: 800, fontSize: '0.72rem' }}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <Typography variant="body2" fontWeight={800} color="#0f172a">{ts.name}</Typography>
+                            <Typography variant="caption" color="text.secondary">
+                              {ts.designation} • {ts.department}
+                            </Typography>
+                          </TableCell>
+                          <TableCell>
+                            <Chip size="small" label={`${ts.month} ${ts.year}`} sx={{ fontWeight: 700, bgcolor: '#eff6ff', color: '#1d4ed8' }} />
+                          </TableCell>
+                          <TableCell>
+                            <Typography variant="body2" fontWeight={800} color="#15803d">
+                              {Number(ts.hoursWorked || ts.grid?.totalHoursWorked || 0).toFixed(1)} hrs / {Number(ts.expectedHours || ts.grid?.expectedShiftHours || 0).toFixed(1)} hrs
+                            </Typography>
+                            <Typography variant="caption" color="text.secondary">
+                              {Number(ts.compliancePercentage || ts.grid?.compliancePercentage || 0)}% compliance
+                            </Typography>
+                          </TableCell>
+                          <TableCell>
+                            <Typography variant="caption" sx={{ display: 'block', color: '#334155' }}>
+                              Sup: <b>{ts.supervisorSignature?.name || '—'}</b>
+                            </Typography>
+                            <Typography variant="caption" sx={{ display: 'block', color: '#047857' }}>
+                              Seal: <b>{ts.adminSignature?.name || '—'}</b>
+                            </Typography>
+                          </TableCell>
+                          <TableCell>
+                            <Typography variant="caption" fontWeight={700} color="#475569">
+                              {ts.archivedAt ? new Date(ts.archivedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : (ts.submittedAt || '—')}
+                            </Typography>
+                          </TableCell>
+                          <TableCell align="right">
+                            <Stack direction="row" spacing={1} justifyContent="flex-end">
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<Visibility />}
+                                onClick={() => {
+                                  setSelectedReviewTs(ts);
+                                  setReviewModalOpen(true);
+                                }}
+                                sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5 }}
+                              >
+                                View Slip
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="contained"
+                                startIcon={<Download />}
+                                onClick={() => downloadSingleTimesheetCsv(ts)}
+                                sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5, bgcolor: '#1e3a8a', '&:hover': { bgcolor: '#172554' } }}
+                              >
+                                CSV
+                              </Button>
+                            </Stack>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Paper>
+          </Box>
+        );
+      })()}
+
       {/* ─── Return Timesheet for Correction Modal ─────────────────────────── */}
       <Dialog
         open={returnModalOpen}
@@ -6034,16 +6432,27 @@ export default function TimesheetPage() {
       >
         {selectedReviewTs && (() => {
           const isCashier = selectedReviewTs.designation?.toLowerCase().includes('cashier') || selectedReviewTs.projectName?.includes('Revenue');
-          const grid = generateRosterGrid(
-            selectedReviewTs.month || 'September',
-            Number(selectedReviewTs.year) || 2026,
-            selectedReviewTs.projectName || 'Revenue & Cash Desk Operations',
-            isCashier ? 'cashier' : 'clinical',
-            selectedReviewTs.empId || 'EMP-006',
-            holidays,
-            leaves,
-            selectedReviewTs.department || 'Finance & Revenue'
+          const hasFrozenGrid = Boolean(
+            selectedReviewTs.grid &&
+            Array.isArray(selectedReviewTs.grid.days) &&
+            selectedReviewTs.grid.days.length > 0 &&
+            (selectedReviewTs.grid.frozenSnapshot || selectedReviewTs.archived || selectedReviewTs.status === 'APPROVED')
           );
+          const grid = hasFrozenGrid
+            ? selectedReviewTs.grid
+            : generateRosterGrid(
+                selectedReviewTs.month || MONTHS_LIST[new Date().getMonth()] || 'December',
+                Number(selectedReviewTs.year) || new Date().getFullYear(),
+                selectedReviewTs.projectName || 'Hospital Clinical & Operational Services',
+                isCashier ? 'cashier' : 'clinical',
+                selectedReviewTs.empId || '',
+                holidays,
+                leaves,
+                selectedReviewTs.department || 'Clinical Services',
+                attendanceRecords,
+                rosterShiftRecords,
+                selectedReviewTs.name || ''
+              );
 
           return (
             <>
@@ -6114,9 +6523,9 @@ export default function TimesheetPage() {
               <DialogContent sx={{ p: 2.5, bgcolor: '#f8fafc' }}>
                 {/* Metrics Summary Strip */}
                 {(() => {
-                  const displayHoursWorked = Number(grid.totalHoursWorked || 112);
-                  const displayExpectedHours = Number(grid.expectedShiftHours || 192);
-                  const compliancePercent = displayExpectedHours > 0 ? Math.round((displayHoursWorked / displayExpectedHours) * 100) : 58;
+                  const displayHoursWorked = Number(grid.totalHoursWorked ?? selectedReviewTs.hoursWorked ?? 0);
+                  const displayExpectedHours = Number(grid.expectedShiftHours ?? selectedReviewTs.expectedHours ?? 0);
+                  const compliancePercent = displayExpectedHours > 0 ? Math.round((displayHoursWorked / displayExpectedHours) * 100) : 0;
 
                   return (
                     <Grid container spacing={2} sx={{ mb: 2.5 }}>

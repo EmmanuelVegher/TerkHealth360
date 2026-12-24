@@ -4,6 +4,7 @@ export const HR_STATE_KEYS = {
   ATTENDANCE_LOGS: 'HR_ATTENDANCE_LOGS',
   ROSTER_SHIFTS: 'HR_ROSTER_SHIFTS',
   CASHIER_SHIFTS: 'BILLING_CASHIER_SHIFTS',
+  TIMESHEETS: 'HR_TIMESHEETS',
 } as const;
 
 export async function loadPersistedArray<T = any>(key: string): Promise<T[] | null> {

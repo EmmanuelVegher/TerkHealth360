@@ -22,6 +22,7 @@ import {
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
 import { useNavigate, useParams } from 'react-router-dom';
 import { QuickAppointmentModal } from '../components/QuickAppointmentModal';
 import { TerminologyAutocomplete } from '../components/TerminologyAutocomplete';
@@ -611,6 +612,7 @@ const IPD = () => {
   const [labPriority, setLabPriority] = useState('ROUTINE');
   const [orderingLab, setOrderingLab] = useState(false);
   const [patientLabOrders, setPatientLabOrders] = useState<any[]>([]);
+  const [extResultTarget, setExtResultTarget] = useState<ExternalLabReferralTarget | null>(null);
 
   // ── Radiology Scan State ──────────────────────────────────────────────────
   const [radOrders, setRadOrders]             = useState<any[]>([]);
@@ -1735,6 +1737,32 @@ const IPD = () => {
                   color="warning"
                   sx={{ fontWeight: 800, fontSize: '0.65rem', height: 20, bgcolor: '#fff1b8', color: '#d48806' }}
                 />
+              )}
+              {isExternalRef && o.id && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  onClick={() => setExtResultTarget({
+                    referralId: o.referralId || o.id,
+                    orderNumber: o.orderNumber,
+                    testName: items?.[0]?.testName || 'External Lab Investigation',
+                    referredTo: o.referredTo || 'External Laboratory',
+                    patientName: selectedAdm?.patient ? `${selectedAdm.patient.firstName || ''} ${selectedAdm.patient.lastName || ''}`.trim() : '',
+                    existingResult: items?.[0]?.resultSummary || o.resultSummary || '',
+                  })}
+                  sx={{
+                    bgcolor: isCompleted ? '#0284c7' : '#047857',
+                    '&:hover': { bgcolor: isCompleted ? '#0369a1' : '#065f46' },
+                    textTransform: 'none',
+                    fontWeight: 800,
+                    fontSize: '0.66rem',
+                    py: 0.2,
+                    px: 1.1,
+                    borderRadius: 1.5,
+                  }}
+                >
+                  {isCompleted ? 'Update Result' : 'Enter External Result'}
+                </Button>
               )}
             </Box>
             <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" sx={{ mt: 0.3 }}>
@@ -7296,6 +7324,17 @@ const IPD = () => {
         onClose={() => setEmrHistoryDialogOpen(false)}
         patientId={emrHistoryPatientId}
         patientData={emrHistoryPatientData}
+      />
+
+      <ExternalLabResultDialog
+        open={Boolean(extResultTarget)}
+        referral={extResultTarget}
+        onClose={() => setExtResultTarget(null)}
+        onSaved={() => {
+          if (selectedAdm) {
+            loadPatientLabOrders(selectedAdm).then((compiled) => setPatientLabOrders(compiled || []));
+          }
+        }}
       />
     </Box>
   );

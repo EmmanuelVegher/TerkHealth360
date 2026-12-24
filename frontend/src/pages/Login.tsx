@@ -419,9 +419,15 @@ const Login = () => {
     setLoading(true);
     setError('');
     try {
-      await api.post('/auth/forgot-password', { email: forgotEmail });
-      enqueueSnackbar('If account exists, a password reset URL was logged to console.', { variant: 'info', autoHideDuration: 6000 });
-      setStep('login');
+      const res = await api.post('/auth/forgot-password', { identifier: forgotEmail.trim(), email: forgotEmail.trim() });
+      const resetToken = res.data?.resetToken;
+      if (resetToken) {
+        enqueueSnackbar('✓ Reset token verified! Please enter your new password.', { variant: 'success' });
+        navigate(`/reset-password?token=${encodeURIComponent(resetToken)}`);
+      } else {
+        enqueueSnackbar(res.data?.message || 'Password reset link generated.', { variant: 'info', autoHideDuration: 6000 });
+        setStep('login');
+      }
     } catch (err: any) {
       setError(err.response?.data?.message || 'Failed to submit reset request.');
     } finally {
@@ -1421,16 +1427,17 @@ const Login = () => {
                       Recover Password
                     </Typography>
                     <Typography variant="body2" color="#5f6b80">
-                      Enter your email address to receive a secure password reset link.
+                      Enter your Email, Username, or Staff ID to generate a secure 1-hour password reset token.
                     </Typography>
 
                     <TextField
-                      label="Email Address"
+                      label="Email, Username, or Staff ID"
+                      placeholder="e.g. cashier@gmail.com or FF-0002"
                       value={forgotEmail}
                       onChange={e => setForgotEmail(e.target.value)}
                       fullWidth
                       required
-                      type="email"
+                      type="text"
                       InputProps={{
                         startAdornment: (
                           <InputAdornment position="start">

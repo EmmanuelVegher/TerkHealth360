@@ -953,15 +953,27 @@ router.post('/change-password', authMiddleware, async (req: any, res, next) => {
   }
 });
 
-// Forgot password link request
+// Forgot password link request (supports email, username, or Staff ID for offline & online hospitals)
 router.post('/forgot-password', async (req, res, next) => {
   try {
-    const { email } = z.object({ email: z.string().email() }).parse(req.body);
+    const rawIdentifier = String(req.body?.identifier || req.body?.email || '').trim();
+    if (!rawIdentifier) {
+      return res.status(400).json({ message: 'Please enter your Email, Username, or Staff ID.' });
+    }
 
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { email: { equals: rawIdentifier, mode: 'insensitive' } },
+          { username: { equals: rawIdentifier, mode: 'insensitive' } },
+          { staff: { employeeId: { equals: rawIdentifier, mode: 'insensitive' } } },
+        ],
+      },
+      include: { staff: true },
+    });
+
     if (!user) {
-      // Don't leak user existence in prod, but for local/demo say success
-      return res.json({ success: true, message: 'If the email exists, a reset link will be sent.' });
+      return res.status(404).json({ message: 'No hospital account found matching that Email, Username, or Staff ID.' });
     }
 
     const token = crypto.randomBytes(32).toString('hex');
@@ -975,10 +987,9 @@ router.post('/forgot-password', async (req, res, next) => {
       },
     });
 
-    // MOCK reset link output to console
     const origin = req.headers.origin || 'http://localhost:5173';
     const resetUrl = `${origin}/reset-password?token=${token}`;
-    console.log(`\n======================================\n[PASSWORD RESET LINK]\nUser: ${user.username}\nLink: ${resetUrl}\n======================================\n`);
+    console.log(`\n======================================\n[PASSWORD RESET LINK]\nUser: ${user.username} (${user.email})\nLink: ${resetUrl}\n======================================\n`);
 
     await logAudit({
       userId: user.id,
@@ -988,7 +999,13 @@ router.post('/forgot-password', async (req, res, next) => {
       userAgent: req.headers['user-agent'],
     });
 
-    res.json({ success: true, message: 'Password reset link sent to your email.' });
+    res.json({
+      success: true,
+      message: 'Secure 1-hour password reset token generated. Redirecting to set your new password...',
+      resetToken: token,
+      resetUrl,
+      username: user.username,
+    });
   } catch (error) {
     next(error);
   }

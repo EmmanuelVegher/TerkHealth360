@@ -9,6 +9,7 @@ import { soundex } from '../utils/phonetic.js';
 import { checkDuplicates, scanAllPotentialDuplicates } from '../utils/duplicateDetector.js';
 import { createVisitWorkflowState } from './workflow.js';
 import { enrichPatientBioDataAndVisits } from '../services/nmrs/patientEnricher.js';
+import { syncImportedPatientOutcomes } from '../utils/patientOutcomeSync.js';
 
 const router = ExpressRouter();
 import { prisma } from '../prisma.js';
@@ -67,14 +68,26 @@ const getRegistrationFee = (type: string): number => {
 // Get patient metrics
 router.get('/metrics', authMiddleware, async (req, res, next) => {
   try {
-    const [total, active, deceased, archived, external] = await Promise.all([
+    const [total, active, transferredOut, deceased, inactive, archived, external] = await Promise.all([
       prisma.patient.count(),
       prisma.patient.count({ where: { status: 'ACTIVE' } }),
-      prisma.patient.count({ where: { status: 'DECEASED' } }),
+      prisma.patient.count({ where: { status: 'TRANSFERRED_OUT' } }),
+      prisma.patient.count({ where: { status: { in: ['DECEASED', 'DEAD'] } } }),
+      prisma.patient.count({ where: { status: { in: ['INACTIVE', 'LTFU', 'STOPPED_TREATMENT'] } } }),
       prisma.patient.count({ where: { status: 'ARCHIVED' } }),
       prisma.patient.count({ where: { patientNumber: { startsWith: 'EXT-' } } }),
     ]);
-    res.json({ total, active, deceased, archived, external });
+    res.json({ total, active, transferredOut, deceased, inactive, archived, external });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Sync imported NMRS / Specialty Clinic outcomes (Death, Transferred Out, LTFU, Inactive) into Patient status
+router.post('/sync-outcomes', authMiddleware, async (_req, res, next) => {
+  try {
+    const summary = await syncImportedPatientOutcomes();
+    res.json({ success: true, data: summary });
   } catch (error) {
     next(error);
   }

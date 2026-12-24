@@ -15,6 +15,7 @@ import Sidebar from './Sidebar';
 import Header from './Header';
 import { SIDEBAR_W } from './Sidebar';
 import ActiveDutySessionCard from './ActiveDutySessionCard';
+import DirectMessageAlertListener from './DirectMessageAlertListener';
 import { api, runBackgroundSync, clearOfflineSyncQueue } from '../services/api';
 import { OpenMedFloatingChatWidget } from './OpenMedFloatingChatWidget';
 import { GlobalUrgentMessageAlert } from './GlobalUrgentMessageAlert';
@@ -69,6 +70,7 @@ const Layout = () => {
       p.startsWith('/timesheets') ||
       p.startsWith('/timesheet') ||
       p.startsWith('/attendance') ||
+      p.startsWith('/staff/attendance-roster') ||
       p.startsWith('/leave') ||
       p.startsWith('/my-profile');
 
@@ -505,7 +507,27 @@ const Layout = () => {
             If you have completed your shift or handed over to the incoming officer, please <strong>Clock Out & Sign Out</strong> now so your attendance and duty hours are recorded accurately.
           </Typography>
         </DialogContent>
-        <DialogActions sx={{ p: 2, flexDirection: 'column', gap: 1, alignItems: 'stretch' }}>
+        <DialogActions sx={{ p: 2, flexDirection: 'column', gap: 1.25, alignItems: 'stretch' }}>
+          <Button
+            variant="contained"
+            fullWidth
+            startIcon={<ExitToApp />}
+            disabled={clockingOutOnLogout}
+            onClick={() => {
+              setLogoutClockOutOpen(false);
+              logout();
+            }}
+            sx={{
+              bgcolor: '#1e40af',
+              '&:hover': { bgcolor: '#1e3a8a' },
+              fontWeight: 800,
+              py: 1.15,
+              borderRadius: 2,
+              textTransform: 'none',
+            }}
+          >
+            Sign Out Without Clocking Out (Stay On Duty)
+          </Button>
           <Button
             variant="contained"
             color="error"
@@ -513,34 +535,19 @@ const Layout = () => {
             startIcon={clockingOutOnLogout ? <CircularProgress size={16} color="inherit" /> : <ExitToApp />}
             disabled={clockingOutOnLogout}
             onClick={handleClockOutAndSignOut}
-            sx={{ fontWeight: 800, py: 1.1, borderRadius: 2 }}
+            sx={{ fontWeight: 800, py: 1.1, borderRadius: 2, textTransform: 'none' }}
           >
-            {clockingOutOnLogout ? 'Clocking Out...' : 'Clock Out & Sign Out'}
+            {clockingOutOnLogout ? 'Clocking Out...' : 'Clock Out & Sign Out (End Shift)'}
           </Button>
-          <Stack direction="row" spacing={1}>
-            <Button
-              variant="outlined"
-              fullWidth
-              disabled={clockingOutOnLogout}
-              onClick={() => setLogoutClockOutOpen(false)}
-              sx={{ fontWeight: 700, borderRadius: 2 }}
-            >
-              Stay Logged In
-            </Button>
-            <Button
-              variant="text"
-              color="inherit"
-              fullWidth
-              disabled={clockingOutOnLogout}
-              onClick={() => {
-                setLogoutClockOutOpen(false);
-                logout();
-              }}
-              sx={{ fontWeight: 600, fontSize: '0.78rem', color: 'text.secondary' }}
-            >
-              Sign Out Without Clocking Out
-            </Button>
-          </Stack>
+          <Button
+            variant="outlined"
+            fullWidth
+            disabled={clockingOutOnLogout}
+            onClick={() => setLogoutClockOutOpen(false)}
+            sx={{ fontWeight: 700, borderRadius: 2, textTransform: 'none' }}
+          >
+            Stay Logged In
+          </Button>
         </DialogActions>
       </Dialog>
 
@@ -630,6 +637,9 @@ const Layout = () => {
 
       {/* Global Urgent Message Clinical Audio & Dialog Alert */}
       <GlobalUrgentMessageAlert />
+
+      {/* Global Incoming Direct Message Alert Dialog + Soft Chime */}
+      <DirectMessageAlertListener />
 
       {/* Global OpenMed Agentic RAG Floating Chat Widget (Commented out per user request) */}
       {/* <OpenMedFloatingChatWidget /> */}

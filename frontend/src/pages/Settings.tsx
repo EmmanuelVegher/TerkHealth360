@@ -61,6 +61,26 @@ const Settings = () => {
   const [isTruncating, setIsTruncating] = useState(false);
   const [truncateSuccessData, setTruncateSuccessData] = useState<any>(null);
 
+  // ── Starter Catalog Onboarding (Fresh DB / Post Hard Reset) State ──────────
+  const [starterModalOpen, setStarterModalOpen] = useState(false);
+  const [starterOpts, setStarterOpts] = useState({ pharmacy: true, laboratory: true, billing: true });
+  const [isOnboardingStarter, setIsOnboardingStarter] = useState(false);
+  const [starterResult, setStarterResult] = useState<any>(null);
+
+  const handleOnboardStarterCatalogs = async () => {
+    setIsOnboardingStarter(true);
+    try {
+      const res = await api.post('/system/onboard-starter-catalogs', starterOpts);
+      setStarterResult(res.data.data);
+      enqueueSnackbar(res.data.message || 'Starter catalogs onboarded successfully!', { variant: 'success' });
+      fetchTruncateStats();
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to onboard starter catalogs', { variant: 'error' });
+    } finally {
+      setIsOnboardingStarter(false);
+    }
+  };
+
   // ── Hard Reset (Full Factory Wipe) State ───────────────────────────────────
   const [hardResetModalOpen, setHardResetModalOpen] = useState(false);
   const [hardResetConfirmPhrase, setHardResetConfirmPhrase] = useState('');
@@ -1162,6 +1182,28 @@ const Settings = () => {
                   }}
                 >
                   Truncate Database for New Hospital
+                </Button>
+
+                <Button
+                  variant="contained"
+                  startIcon={<AutoAwesome sx={{ color: '#fff' }} />}
+                  onClick={() => {
+                    setStarterResult(null);
+                    setStarterModalOpen(true);
+                  }}
+                  sx={{
+                    bgcolor: '#047857',
+                    color: '#ffffff',
+                    border: '1.5px solid #6ee7b7',
+                    fontWeight: 800,
+                    textTransform: 'none',
+                    borderRadius: 2,
+                    px: 2.2,
+                    py: 1,
+                    '&:hover': { bgcolor: '#065f46', borderColor: '#ffffff' }
+                  }}
+                >
+                  Onboard Starter Catalogs
                 </Button>
 
                 <Button
@@ -3947,17 +3989,33 @@ const Settings = () => {
 
         <DialogActions sx={{ p: 2.5, bgcolor: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
           {hardResetSuccessData ? (
-            <Button
-              variant="contained"
-              onClick={() => {
-                setHardResetModalOpen(false);
-                setHardResetSuccessData(null);
-                setHardResetConfirmPhrase('');
-              }}
-              sx={{ bgcolor: '#059669', fontWeight: 800 }}
-            >
-              Done & Close
-            </Button>
+            <Stack direction="row" spacing={1.5}>
+              <Button
+                variant="contained"
+                startIcon={<AutoAwesome />}
+                onClick={() => {
+                  setHardResetModalOpen(false);
+                  setHardResetSuccessData(null);
+                  setHardResetConfirmPhrase('');
+                  setStarterResult(null);
+                  setStarterModalOpen(true);
+                }}
+                sx={{ bgcolor: '#047857', '&:hover': { bgcolor: '#065f46' }, fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+              >
+                Onboard Starter Pharmacy, Lab & Billing Catalogs
+              </Button>
+              <Button
+                variant="outlined"
+                onClick={() => {
+                  setHardResetModalOpen(false);
+                  setHardResetSuccessData(null);
+                  setHardResetConfirmPhrase('');
+                }}
+                sx={{ fontWeight: 700, textTransform: 'none', borderRadius: 2 }}
+              >
+                Done & Close
+              </Button>
+            </Stack>
           ) : (
             <>
               <Button
@@ -3986,6 +4044,126 @@ const Settings = () => {
                     ? 'Creating Backup & Executing Hard Reset...'
                     : 'Executing Hard Reset...'
                   : 'Confirm & Execute Hard Reset'}
+              </Button>
+            </>
+          )}
+        </DialogActions>
+      </Dialog>
+
+      {/* Dialog: Onboard Starter Catalogs (Pharmacy, Laboratory & Billing) for Fresh Databases */}
+      <Dialog
+        open={starterModalOpen}
+        onClose={() => !isOnboardingStarter && setStarterModalOpen(false)}
+        maxWidth="sm"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 800, bgcolor: '#065f46', color: '#fff', display: 'flex', alignItems: 'center', gap: 1.5 }}>
+          <AutoAwesome />
+          Onboard Starter Hospital Catalogs
+        </DialogTitle>
+        <DialogContent sx={{ p: 3, mt: 1 }}>
+          <Typography variant="body2" color="text.secondary" mb={2.5}>
+            Quickly populate a fresh or newly hard-reset database with essential Nigerian hospital Pharmacy drugs, Clinical Laboratory tests, and Billing tariffs. Every item can be freely edited, repriced, or removed later, and existing items are never overwritten.
+          </Typography>
+
+          {starterResult ? (
+            <Alert severity="success" sx={{ borderRadius: 2 }}>
+              <Typography variant="subtitle2" fontWeight={800} mb={1}>
+                Starter Catalogs Successfully Onboarded!
+              </Typography>
+              <Stack spacing={0.5}>
+                <Typography variant="body2">
+                  • <strong>Pharmacy Inventory:</strong> {starterResult.pharmacy?.created ?? 0} drug(s) added with initial stock batches ({starterResult.pharmacy?.skipped ?? 0} already existed)
+                </Typography>
+                <Typography variant="body2">
+                  • <strong>Laboratory Test Catalog:</strong> {starterResult.laboratory?.created ?? 0} test(s) added ({starterResult.laboratory?.skipped ?? 0} already existed)
+                </Typography>
+                <Typography variant="body2">
+                  • <strong>Billing Charge Master:</strong> {starterResult.billing?.created ?? 0} tariff(s) added ({starterResult.billing?.skipped ?? 0} already existed)
+                </Typography>
+              </Stack>
+            </Alert>
+          ) : (
+            <Stack spacing={1.5}>
+              <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, borderColor: starterOpts.pharmacy ? '#10b981' : '#e2e8f0' }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={starterOpts.pharmacy}
+                      onChange={(e) => setStarterOpts((prev) => ({ ...prev, pharmacy: e.target.checked }))}
+                      color="success"
+                    />
+                  }
+                  label={
+                    <Box>
+                      <Typography variant="subtitle2" fontWeight={800}>Pharmacy Starter Inventory (24 Essential Drugs + Stock Batches)</Typography>
+                      <Typography variant="caption" color="text.secondary">ACT/Artesunate, Amoxicillin, Augmentin, Ceftriaxone, Ciprofloxacin, Paracetamol, Amlodipine, Metformin, Omeprazole, IV Fluids, Oxytocin, etc.</Typography>
+                    </Box>
+                  }
+                />
+              </Paper>
+
+              <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, borderColor: starterOpts.laboratory ? '#10b981' : '#e2e8f0' }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={starterOpts.laboratory}
+                      onChange={(e) => setStarterOpts((prev) => ({ ...prev, laboratory: e.target.checked }))}
+                      color="success"
+                    />
+                  }
+                  label={
+                    <Box>
+                      <Typography variant="subtitle2" fontWeight={800}>Laboratory Starter Test Catalog (20 Essential Clinical Tests)</Typography>
+                      <Typography variant="caption" color="text.secondary">FBC, PCV, MP/mRDT, Widal, Urinalysis, Urine MCS, FBS/RBS, HbA1c, E/U/Cr, LFT, Lipid Profile, HIV, HBsAg, HCV, Genotype, Blood Group, Beta-hCG.</Typography>
+                    </Box>
+                  }
+                />
+              </Paper>
+
+              <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, borderColor: starterOpts.billing ? '#10b981' : '#e2e8f0' }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={starterOpts.billing}
+                      onChange={(e) => setStarterOpts((prev) => ({ ...prev, billing: e.target.checked }))}
+                      color="success"
+                    />
+                  }
+                  label={
+                    <Box>
+                      <Typography variant="subtitle2" fontWeight={800}>Billing Charge Master Catalog (26 Starter Hospital Tariffs)</Typography>
+                      <Typography variant="caption" color="text.secondary">Registration, GP/Specialist/Emergency Consultations, Ward & ICU Bed Fees, ANC/Deliveries, Theatre, Radiology, and Pharmacy Dispensing Fees.</Typography>
+                    </Box>
+                  }
+                />
+              </Paper>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2, bgcolor: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
+          {starterResult ? (
+            <Button
+              variant="contained"
+              onClick={() => setStarterModalOpen(false)}
+              sx={{ bgcolor: '#047857', '&:hover': { bgcolor: '#065f46' }, fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+            >
+              Done
+            </Button>
+          ) : (
+            <>
+              <Button onClick={() => setStarterModalOpen(false)} disabled={isOnboardingStarter} sx={{ textTransform: 'none', fontWeight: 700 }}>
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                startIcon={isOnboardingStarter ? <CircularProgress size={16} sx={{ color: '#fff' }} /> : <AutoAwesome />}
+                disabled={isOnboardingStarter || (!starterOpts.pharmacy && !starterOpts.laboratory && !starterOpts.billing)}
+                onClick={handleOnboardStarterCatalogs}
+                sx={{ bgcolor: '#047857', '&:hover': { bgcolor: '#065f46' }, fontWeight: 800, textTransform: 'none', borderRadius: 2, px: 2.5 }}
+              >
+                {isOnboardingStarter ? 'Onboarding Starter Catalogs...' : 'Onboard Selected Catalogs'}
               </Button>
             </>
           )}

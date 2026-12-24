@@ -1964,12 +1964,51 @@ export const AdminDashboard = ({ data }: { data: any }) => {
   const verifiedNhmisCount = nhmisIndicators.filter((item) => ['Active', 'Target Met', 'On Target'].includes(item.status)).length;
   const nhmisCompliancePct = nhmisIndicators.length > 0 ? Math.round((verifiedNhmisCount / nhmisIndicators.length) * 100) : 0;
 
+  const opdWorkload = Math.max(todayAppts, kpis?.opdVisitsMonth ?? 0);
+  const labWorkload = kpis?.labOrdersCount ?? data?.stats?.labOrders ?? 0;
+  const mainPharmacyWorkload = kpis?.prescriptionsCount ?? data?.stats?.prescriptions ?? 0;
+  const specialtyPharmacyWorkload = kpis?.specialtyPharmacyCount ?? 0;
+  const specialtyLabWorkload = kpis?.specialtyLabCount ?? 0;
+  const radWorkload = kpis?.radiologyOrdersCount ?? data?.stats?.radOrders ?? 0;
+
+  const specialtyBreakdown: Array<{ id: string; label: string; color: string; pharmacyCount: number; labCount: number; totalEncounters: number }> =
+    Array.isArray(kpis?.specialtyClinicBreakdown) ? kpis.specialtyClinicBreakdown : [];
+
+  const specialtyWorkloadRows: Array<{ label: string; value: number; unit: string; color: string }> = [];
+  specialtyBreakdown.forEach((sc) => {
+    if (sc.pharmacyCount > 0) {
+      specialtyWorkloadRows.push({
+        label: `Specialty Clinic Pharmacy (${sc.label})`,
+        value: sc.pharmacyCount,
+        unit: 'dispensed',
+        color: sc.color || '#059669',
+      });
+    }
+    if (sc.labCount > 0) {
+      specialtyWorkloadRows.push({
+        label: `Specialty Clinic Laboratory (${sc.label})`,
+        value: sc.labCount,
+        unit: 'records',
+        color: '#0d9488',
+      });
+    }
+  });
+  if (specialtyWorkloadRows.length === 0 && (specialtyPharmacyWorkload > 0 || specialtyLabWorkload > 0)) {
+    if (specialtyPharmacyWorkload > 0) {
+      specialtyWorkloadRows.push({ label: 'Specialty Clinic Pharmacy (ART Clinic)', value: specialtyPharmacyWorkload, unit: 'dispensed', color: '#059669' });
+    }
+    if (specialtyLabWorkload > 0) {
+      specialtyWorkloadRows.push({ label: 'Specialty Clinic Laboratory (ART Clinic)', value: specialtyLabWorkload, unit: 'records', color: '#0d9488' });
+    }
+  }
+
   const deptStats = [
-    { label: 'Outpatient Department (OPD)', value: todayAppts, color: C.blue },
-    { label: 'Inpatient Department (IPD)', value: activeAdmissions, color: C.violet },
-    { label: 'Clinical Laboratory (LIMS)', value: data?.stats?.labOrders ?? 0, color: C.teal },
-    { label: 'Pharmacy Dispensary', value: data?.stats?.prescriptions ?? 0, color: C.green },
-    { label: 'Radiology & Imaging (PACS)', value: data?.stats?.radOrders ?? 0, color: C.cyan },
+    { label: 'Outpatient Department (OPD)', value: opdWorkload, unit: 'active', color: C.blue },
+    { label: 'Inpatient Department (IPD)', value: activeAdmissions, unit: 'active', color: C.violet },
+    { label: 'Clinical Laboratory (LIMS)', value: labWorkload, unit: 'orders', color: C.teal },
+    { label: 'Pharmacy Dispensary (Main Hospital)', value: mainPharmacyWorkload, unit: 'dispensed', color: C.green },
+    ...specialtyWorkloadRows,
+    { label: 'Radiology & Imaging (PACS)', value: radWorkload, unit: 'orders', color: C.cyan },
   ];
   const maxDept = Math.max(...deptStats.map(d => d.value), 1);
 
@@ -2396,7 +2435,7 @@ export const AdminDashboard = ({ data }: { data: any }) => {
                         {d.label}
                       </Typography>
                       <Chip
-                        label={`${d.value} active`}
+                        label={`${d.value.toLocaleString()} ${d.unit}`}
                         size="small"
                         sx={{
                           height: 18,

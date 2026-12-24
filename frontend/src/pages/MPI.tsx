@@ -324,17 +324,29 @@ const MPI = () => {
       {/* Metrics Cards */}
       <Grid container spacing={2} sx={{ mb: 3 }}>
         {[
-          { title: 'Registered Patients', count: metrics.total, color: '#3b5bdb' },
-          { title: 'Active', count: metrics.active, color: '#2b8a3e' },
-          { title: 'External / Walk-in', count: metrics.external, color: '#f59f00' },
-          { title: 'Archived', count: metrics.archived, color: '#868e96' },
-          { title: 'Deceased', count: metrics.deceased, color: '#c92a2a' }
+          { title: 'Registered Patients', count: metrics.total ?? 0, color: '#3b5bdb', filterVal: '' },
+          { title: 'Active', count: metrics.active ?? 0, color: '#2b8a3e', filterVal: 'ACTIVE' },
+          { title: 'Transferred Out', count: (metrics as any).transferredOut ?? 0, color: '#7c3aed', filterVal: 'TRANSFERRED_OUT' },
+          { title: 'Deceased', count: metrics.deceased ?? 0, color: '#c92a2a', filterVal: 'DECEASED' },
+          { title: 'Inactive / LTFU', count: (metrics as any).inactive ?? 0, color: '#d97706', filterVal: 'INACTIVE' },
+          { title: 'External / Walk-in', count: metrics.external ?? 0, color: '#0891b2', filterVal: '' }
         ].map((m, i) => (
-          <Grid item xs={12} sm={6} md={2.4} key={i}>
-            <Card sx={{ borderLeft: `4px solid ${m.color}`, boxShadow: '0 4px 12px rgba(0,0,0,0.03)', borderRadius: 2 }}>
-              <CardContent sx={{ p: '16px !important' }}>
-                <Typography variant="caption" color="text.secondary" fontWeight={600} textTransform="uppercase">{m.title}</Typography>
-                <Typography variant="h4" fontWeight={800} sx={{ color: m.color, mt: 0.5 }}>{m.count.toLocaleString()}</Typography>
+          <Grid item xs={12} sm={6} md={2} key={i}>
+            <Card
+              onClick={() => { setStatusFilter(m.filterVal); setPage(1); }}
+              sx={{
+                borderLeft: `4px solid ${m.color}`,
+                boxShadow: '0 4px 12px rgba(0,0,0,0.03)',
+                borderRadius: 2,
+                cursor: 'pointer',
+                transition: 'transform 0.15s ease',
+                '&:hover': { transform: 'translateY(-2px)' },
+                outline: statusFilter && statusFilter === m.filterVal ? `2px solid ${m.color}` : 'none',
+              }}
+            >
+              <CardContent sx={{ p: '14px !important' }}>
+                <Typography variant="caption" color="text.secondary" fontWeight={700} textTransform="uppercase" sx={{ fontSize: '0.68rem' }}>{m.title}</Typography>
+                <Typography variant="h5" fontWeight={800} sx={{ color: m.color, mt: 0.5 }}>{Number(m.count || 0).toLocaleString()}</Typography>
               </CardContent>
             </Card>
           </Grid>

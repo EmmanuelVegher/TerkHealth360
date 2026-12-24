@@ -735,7 +735,12 @@ const PatientLongitudinal: React.FC<Props> = ({ patientId }) => {
                             size="small"
                             variant="outlined"
                             endIcon={<OpenInNew sx={{ fontSize: 14 }} />}
-                            onClick={() => nav(`/clinics/${e.program}/patient/${patientId}`)}
+                            onClick={() => {
+                              nav(`/clinics/${e.program}/patient/${patientId}`, {
+                                state: { openTab: 1, openEncounterId: e.id, navTs: Date.now() },
+                              });
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
                             sx={{
                               textTransform: 'none',
                               fontWeight: 800,

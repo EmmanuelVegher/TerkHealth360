@@ -45,6 +45,7 @@ import billingRoutes from './routes/billing.js';
 import inventoryRoutes from './routes/inventory.js';
 import financeRoutes from './routes/finance.js';
 import hrRoutes, { hydrateHRStateFromDb } from './routes/hr.js';
+import { syncImportedPatientOutcomes } from './utils/patientOutcomeSync.js';
 import assetsRoutes from './routes/assets.js';
 import crmRoutes from './routes/crm.js';
 import dmsRoutes from './routes/dms.js';
@@ -415,6 +416,9 @@ async function bootstrap() {
   try {
     await ensureSchemaSync().catch((e) => console.warn('[SchemaSync] Non-fatal check error:', e.message));
     await hydrateHRStateFromDb().catch((e) => console.warn('[HRStateStore] Non-fatal hydration error:', e.message));
+    syncImportedPatientOutcomes()
+      .then((res) => { if (res.totalUpdated > 0) console.log('[PatientOutcomeSync] Synced imported outcomes:', res); })
+      .catch((e) => console.warn('[PatientOutcomeSync] Non-fatal sync warning:', e.message));
 
     setPhase('banks', 'running');
     await prepopulateBanks().catch(() => {});

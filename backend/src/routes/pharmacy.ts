@@ -255,7 +255,13 @@ router.post('/prescriptions', authMiddleware, async (req: any, res, next) => {
 
     if (visitId) {
       try {
-        await autoAdvanceVisitToStatus(visitId, 'WAITING_PHARMACY', req.user?.username || 'System Doctor');
+        if (!isAllExternal) {
+          // Only route patient to Hospital Pharmacy queue when at least one in-house drug must be dispensed
+          await autoAdvanceVisitToStatus(visitId, 'WAITING_PHARMACY', req.user?.username || 'System Doctor');
+        } else {
+          // All items are external purchase — skip the Hospital Pharmacy step cleanly
+          await autoAdvanceVisitToStatus(visitId, 'MEDICATION_DISPENSED', req.user?.username || 'System (External Purchase — Pharmacy Skipped)');
+        }
       } catch (vErr) {
         console.warn('Non-fatal: Failed to auto-advance visit:', vErr);
       }

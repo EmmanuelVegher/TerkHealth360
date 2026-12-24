@@ -143,7 +143,29 @@ const ClinicDashboard: React.FC = () => {
                 <TableCell><Typography fontWeight={700}>{p.name}</Typography></TableCell>
                 <TableCell>{p.artNumber || p.patientNumber}</TableCell>
                 <TableCell>{p.gender} · {p.age ?? '—'}</TableCell>
-                <TableCell><Chip size="small" label={p.enrolled ? `Enrolled · ${p.encounters} enc.` : 'Not enrolled'} sx={{ bgcolor: p.enrolled ? `${color}18` : '#f1f5f9', color: p.enrolled ? color : '#64748b', fontWeight: 700 }} /></TableCell>
+                <TableCell>
+                  {program === 'hiv-art' && p.artStatus ? (
+                    <Tooltip
+                      title={`Last pickup: ${fmtDate(p.lastPickupDate)}${p.daysDispensed ? ` · ${p.daysDispensed}d dispensed` : ''} · Est. next pickup: ${fmtDate(p.estimatedNextPickup)}${p.daysOverdue > 0 ? ` · ${p.daysOverdue}d past due` : ''}`}
+                    >
+                      <Chip
+                        size="small"
+                        label={
+                          p.artStatus === 'ACTIVE'
+                            ? `Active (TX_CURR)${p.daysOverdue > 0 ? ` · ${p.daysOverdue}d` : ''}`
+                            : `IIT (${p.daysOverdue}d overdue)`
+                        }
+                        sx={{
+                          bgcolor: p.artStatus === 'ACTIVE' ? '#dcfce7' : '#fee2e2',
+                          color: p.artStatus === 'ACTIVE' ? '#15803d' : '#dc2626',
+                          fontWeight: 800,
+                        }}
+                      />
+                    </Tooltip>
+                  ) : (
+                    <Chip size="small" label={p.enrolled ? `Enrolled · ${p.encounters} enc.` : 'Not enrolled'} sx={{ bgcolor: p.enrolled ? `${color}18` : '#f1f5f9', color: p.enrolled ? color : '#64748b', fontWeight: 700 }} />
+                  )}
+                </TableCell>
                 <TableCell>{fmtDate(p.lastVisit)}</TableCell>
                 <TableCell>
                   {Object.keys(p.programs).filter((k) => k !== program).map((k) => (

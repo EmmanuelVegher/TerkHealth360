@@ -72,7 +72,11 @@ const METRIC_SOURCE_OPTIONS = [
   { value: 'active_admissions', label: 'Live DB — Active Inpatient Admissions (IPD)' },
   { value: 'lab_orders', label: 'Live DB — Laboratory Orders (LIMS)' },
   { value: 'radiology_orders', label: 'Live DB — Radiology & Imaging Scans (PACS)' },
-  { value: 'prescriptions', label: 'Live DB — Pharmacy Prescriptions Dispensed' },
+  { value: 'prescriptions', label: 'Live DB — Pharmacy Prescriptions Dispensed (Main Hospital)' },
+  { value: 'specialty_pharmacy', label: 'Live DB — Specialty Clinics Pharmacy Dispensations' },
+  { value: 'specialty_lab', label: 'Live DB — Specialty Clinics Laboratory Encounters' },
+  { value: 'transferred_out', label: 'Live DB — Total Transferred Out (Segregated by Clinic)' },
+  { value: 'total_deaths', label: 'Live DB — Total Deaths Recorded (Segregated by Clinic)' },
   { value: 'emergency_visits', label: 'Live DB — Accident & Emergency (A&E) Visits' },
   { value: 'manual', label: 'Manual Entry — Custom Hospital KPI' },
 ];

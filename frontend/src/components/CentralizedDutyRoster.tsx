@@ -1763,8 +1763,31 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                           </Box>
                         </TableCell>
                         <TableCell>{shift.openingBalance > 0 ? formatNGN(shift.openingBalance) : '—'}</TableCell>
-                        <TableCell>{shift.expectedClosingBalance > 0 ? formatNGN(shift.expectedClosingBalance) : '—'}</TableCell>
-                        <TableCell>{shift.actualClosingBalance != null ? formatNGN(shift.actualClosingBalance) : '—'}</TableCell>
+                        <TableCell>
+                          {(() => {
+                            const expBal = Number(shift.expectedClosingBalance || shift.totalInflow || 0);
+                            if (expBal <= 0) return '—';
+                            const parts: string[] = [];
+                            if (Number(shift.cashCollected || 0) > 0) parts.push(`Cash ${formatNGN(shift.cashCollected)}`);
+                            if (Number(shift.posCollected || 0) > 0) parts.push(`POS ${formatNGN(shift.posCollected)}`);
+                            if (Number(shift.transferCollected || 0) > 0) parts.push(`Trf ${formatNGN(shift.transferCollected)}`);
+                            return (
+                              <Box>
+                                <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>{formatNGN(expBal)}</Typography>
+                                {parts.length > 0 && (
+                                  <Typography variant="caption" sx={{ fontSize: '0.65rem', color: 'text.secondary', display: 'block' }}>
+                                    {parts.join(' · ')}
+                                  </Typography>
+                                )}
+                              </Box>
+                            );
+                          })()}
+                        </TableCell>
+                        <TableCell sx={{ fontWeight: 700 }}>
+                          {shift.actualClosingBalance != null
+                            ? formatNGN(Number(shift.actualClosingBalance))
+                            : (shift.status === 'CLOSED' && Number(shift.totalInflow || 0) > 0 ? formatNGN(Number(shift.totalInflow)) : '—')}
+                        </TableCell>
                         <TableCell sx={{ color: shift.variance < 0 ? DANGER : shift.variance > 0 ? WARNING : SUCCESS, fontWeight: 700 }}>
                           {shift.variance != null && shift.variance !== 0 ? formatNGN(shift.variance) : (shift.actualClosingBalance != null ? '₦0 (Balanced)' : '—')}
                         </TableCell>

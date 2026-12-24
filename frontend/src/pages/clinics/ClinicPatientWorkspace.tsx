@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Box, Typography, Grid, Chip, TextField, InputAdornment, Skeleton, Avatar, Button, Dialog, Tabs, Tab, Alert, Table, TableHead, TableRow, TableCell, TableBody,
 } from '@mui/material';
@@ -19,6 +19,8 @@ const normalizeSchema = (f: any) => {
 const ClinicPatientWorkspace: React.FC = () => {
   const { program = 'hiv-art', patientId = '' } = useParams();
   const nav = useNavigate();
+  const location = useLocation();
+  const navState = (location.state || {}) as { openTab?: number; openEncounterId?: string; navTs?: number };
   const { enqueueSnackbar } = useSnackbar();
   const [ov, setOv] = useState<any>(null);
   const [forms, setForms] = useState<any[]>([]);
@@ -47,6 +49,16 @@ const ClinicPatientWorkspace: React.FC = () => {
   }, [patientId, program, enqueueSnackbar]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Switch tab and scroll to top when navigating between clinics or clicking "Open Clinic" from the Longitudinal Timeline
+  useEffect(() => {
+    if (typeof navState.openTab === 'number') {
+      setTab(navState.openTab);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setTab(0);
+    }
+  }, [program, navState.openTab, navState.navTs]);
 
   const color = progMeta?.color || '#6366f1';
   const shown = useMemo(() => forms.filter((f) => `${f.formName} ${f.formCode} ${f.group}`.toLowerCase().includes(filter.toLowerCase())), [forms, filter]);
@@ -180,7 +192,7 @@ const ClinicPatientWorkspace: React.FC = () => {
             schema={normalizeSchema(active.form)}
             patientContext={{ id: ov.id, uuid: ov.id, patientNumber: ov.patientNumber, name: ov.name, firstName: ov.name.split(' ')[0], lastName: ov.name.split(' ').slice(1).join(' '),
               gender: ov.gender, sex: ov.gender, age: ov.age, birthDate: ov.birthDate, phone: ov.phone, address: ov.address, artNumber: hiv?.artNumber } as any}
-            initialValues={active.encounter?.formData || {}}
+            initialValues={active.encounter ? { ...(active.encounter.formData || {}), _encounterDate: active.encounter.encounterDate } : {}}
             mode={active.encounter ? 'edit' : 'enter'}
             isSubmitting={saving}
             onCancel={() => setActive(null)}

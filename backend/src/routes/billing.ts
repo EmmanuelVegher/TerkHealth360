@@ -1242,7 +1242,14 @@ router.post('/payments', async (req: Request, res: Response) => {
         notes, status: 'COMPLETED', createdAt: new Date().toISOString(),
       };
       payments.unshift(payment);
+      if (targetShift) {
+        if (!Array.isArray(targetShift.transactions)) targetShift.transactions = [];
+        if (!targetShift.transactions.some((t: any) => t.id === payment.id)) {
+          targetShift.transactions.unshift(payment);
+        }
+      }
       syncShiftBalances();
+      persistCashierShifts();
 
       invoice.amountPaid = (invoice.amountPaid || 0) + totalPaid;
       invoice.outstanding = invoice.totalAmount - invoice.amountPaid;
@@ -1723,7 +1730,14 @@ router.post('/payments', async (req: Request, res: Response) => {
       notes, status: 'COMPLETED', createdAt: new Date().toISOString(),
     };
     payments.unshift(payment);
+    if (targetShift) {
+      if (!Array.isArray(targetShift.transactions)) targetShift.transactions = [];
+      if (!targetShift.transactions.some((t: any) => t.id === payment.id)) {
+        targetShift.transactions.unshift(payment);
+      }
+    }
     syncShiftBalances();
+    persistCashierShifts();
 
     await logAudit({ userId: (req as any).user?.id, action: 'RECEIVE_PAYMENT', resourceType: 'Payment', resourceId: payment.id, changes: { receiptNo, totalPaid, invoiceId: dbInvoice.id } });
     return res.status(201).json({ success: true, data: payment, invoice: { ...payment, totalAmount: dbInvoice.total, amountPaid: newAmountPaid, outstanding: dbInvoice.total - newAmountPaid, status: newStatus } });
@@ -1820,39 +1834,63 @@ export function syncShiftBalances() {
   for (const shift of cashierShifts) {
     if (shift.status !== 'OPEN') continue;
 
-    const shiftOpenTime = new Date(shift.openedAt).getTime();
+    const shiftOpenTime = new Date(shift.openedAt || shift.createdAt || Date.now()).getTime();
     const isCustomUserShift = !shift.id.startsWith('shift_today_');
+    const shiftStaffBaseName = String(shift.cashierName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
 
-    // Payments belonging to this shift
-    const matchingPayments = payments.filter((p: any) => {
-      if (p.shiftId && p.shiftId === shift.id) return true;
-      const pTime = new Date(p.createdAt).getTime();
-
-      if (isCustomUserShift) {
-        // Any payment created since this shift was opened or explicitly tagged
-        return pTime >= shiftOpenTime - 60000;
+    // Merge persisted shift.transactions with in-memory payments so server restarts never zero out till balances
+    const combinedById = new Map<string, any>();
+    if (Array.isArray(shift.transactions)) {
+      for (const tx of shift.transactions) {
+        if (tx && tx.id) combinedById.set(tx.id, tx);
       }
-
-      // Base seeded shifts
-      if (shift.id === 'shift_today_01') {
-        const isEmergency = (p.invoiceNo || '').startsWith('INV-ADM-') || (p.invoiceNo || '').startsWith('RAD-');
-        return !isEmergency;
+    }
+    for (const p of payments) {
+      if (!p || !p.id) continue;
+      let matches = false;
+      if (p.shiftId && p.shiftId === shift.id) {
+        matches = true;
+      } else {
+        const pTime = new Date(p.createdAt).getTime();
+        const pCashierName = String(p.cashierName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+        const sameCashier =
+          (p.cashierId && (p.cashierId === shift.cashierId || p.cashierId === shift.userId)) ||
+          (shiftStaffBaseName && pCashierName && pCashierName === shiftStaffBaseName);
+        if (isCustomUserShift && pTime >= shiftOpenTime - 60000 && sameCashier) {
+          matches = true;
+        } else if (shift.id === 'shift_today_01') {
+          const isEmergency = (p.invoiceNo || '').startsWith('INV-ADM-') || (p.invoiceNo || '').startsWith('RAD-');
+          matches = !isEmergency;
+        } else if (shift.id === 'shift_today_02') {
+          const isEmergency = (p.invoiceNo || '').startsWith('INV-ADM-') || (p.invoiceNo || '').startsWith('RAD-');
+          matches = isEmergency;
+        }
       }
-      if (shift.id === 'shift_today_02') {
-        const isEmergency = (p.invoiceNo || '').startsWith('INV-ADM-') || (p.invoiceNo || '').startsWith('RAD-');
-        return isEmergency;
-      }
-      return false;
-    });
+      if (matches) combinedById.set(p.id, p);
+    }
 
-    const cashPayments = matchingPayments.filter((p: any) => p.methods?.some((m: any) => m.method === 'CASH'));
-    const cashCollected = cashPayments.reduce((s: number, p: any) => s + (p.methods.find((m: any) => m.method === 'CASH')?.amount || 0), 0);
+    const matchingPayments = Array.from(combinedById.values());
+    shift.transactions = matchingPayments;
 
-    const posPayments = matchingPayments.filter((p: any) => p.methods?.some((m: any) => m.method === 'DEBIT_CARD' || m.method === 'POS' || m.method === 'CARD'));
-    const posCollected = posPayments.reduce((s: number, p: any) => s + (p.methods.find((m: any) => m.method === 'DEBIT_CARD' || m.method === 'POS' || m.method === 'CARD')?.amount || 0), 0);
+    const cashCollected = matchingPayments.reduce((s: number, p: any) => {
+      const amt = (p.methods || []).filter((m: any) => m.method === 'CASH').reduce((acc: number, m: any) => acc + Number(m.amount || 0), 0);
+      return s + amt;
+    }, 0);
 
-    const transferPayments = matchingPayments.filter((p: any) => p.methods?.some((m: any) => m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER'));
-    const transferCollected = transferPayments.reduce((s: number, p: any) => s + (p.methods.find((m: any) => m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER')?.amount || 0), 0);
+    const posCollected = matchingPayments.reduce((s: number, p: any) => {
+      const amt = (p.methods || []).filter((m: any) => m.method === 'DEBIT_CARD' || m.method === 'POS' || m.method === 'CARD').reduce((acc: number, m: any) => acc + Number(m.amount || 0), 0);
+      return s + amt;
+    }, 0);
+
+    const transferCollected = matchingPayments.reduce((s: number, p: any) => {
+      const amt = (p.methods || []).filter((m: any) => m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER').reduce((acc: number, m: any) => acc + Number(m.amount || 0), 0);
+      return s + amt;
+    }, 0);
+
+    const otherCollected = matchingPayments.reduce((s: number, p: any) => {
+      const amt = (p.methods || []).filter((m: any) => !['CASH', 'DEBIT_CARD', 'POS', 'CARD', 'BANK_TRANSFER', 'TRANSFER'].includes(m.method)).reduce((acc: number, m: any) => acc + Number(m.amount || 0), 0);
+      return s + amt;
+    }, 0);
 
     const cashRefunded = refunds
       .filter((r: any) => r.status === 'APPROVED' && r.refundMethod === 'CASH' && new Date(r.createdAt).getTime() >= shiftOpenTime - 60000)
@@ -1861,8 +1899,9 @@ export function syncShiftBalances() {
     shift.cashCollected = cashCollected;
     shift.posCollected = posCollected;
     shift.transferCollected = transferCollected;
-    shift.totalInflow = cashCollected + posCollected + transferCollected;
-    shift.expectedClosingBalance = Number(shift.openingBalance || 0) + cashCollected - cashRefunded;
+    shift.totalInflow = cashCollected + posCollected + transferCollected + otherCollected;
+    // Expected till closing balance reflects opening float + all verified shift collections minus cash refunds
+    shift.expectedClosingBalance = Number(shift.openingBalance || 0) + shift.totalInflow - cashRefunded;
     if (shift.actualClosingBalance != null) {
       shift.variance = Number(shift.actualClosingBalance) - shift.expectedClosingBalance;
     } else {
@@ -3521,6 +3560,52 @@ router.post('/patients/:patientId/wallet/deduct', async (req: Request, res: Resp
     res.status(500).json({ success: false, message: 'Failed to deduct from wallet' });
   }
 });
+
+const STARTER_BILLING_CATALOG_ITEMS = [
+  { id: 'REG001', code: 'REG-INDIVIDUAL', name: 'Individual Account Registration Fee', category: 'Registration', basePrice: 1500, nhiaPrice: 1500, hmoPrice: 1500, isActive: true, vat: 0, unit: 'Per Account', effectiveDate: '2026-01-01' },
+  { id: 'REG002', code: 'REG-FAMILY', name: 'Family Package Registration Fee', category: 'Registration', basePrice: 3000, nhiaPrice: 3000, hmoPrice: 3000, isActive: true, vat: 0, unit: 'Per Account', effectiveDate: '2026-01-01' },
+  { id: 'REG003', code: 'REG-EMERGENCY', name: 'Emergency Triage Registration Fee', category: 'Registration', basePrice: 0, nhiaPrice: 0, hmoPrice: 0, isActive: true, vat: 0, unit: 'Per Account', effectiveDate: '2026-01-01' },
+  { id: 'REG004', code: 'REG-WALKIN', name: 'Walk-In Patient Registration Fee', category: 'Registration', basePrice: 1000, nhiaPrice: 1000, hmoPrice: 1000, isActive: true, vat: 0, unit: 'Per Account', effectiveDate: '2026-01-01' },
+  { id: 'CM001', code: 'CONSULT-GP', name: 'General Practitioner Consultation', category: 'Consultation', basePrice: 5000, nhiaPrice: 3500, hmoPrice: 4000, isActive: true, vat: 0, unit: 'Per Visit', effectiveDate: '2026-01-01' },
+  { id: 'CM002', code: 'CONSULT-SPEC', name: 'Specialist Consultation', category: 'Consultation', basePrice: 15000, nhiaPrice: 10000, hmoPrice: 12000, isActive: true, vat: 0, unit: 'Per Visit', effectiveDate: '2026-01-01' },
+  { id: 'CM002B', code: 'CONSULT-FOLLOWUP', name: 'Outpatient Follow-Up Consultation', category: 'Consultation', basePrice: 3000, nhiaPrice: 2000, hmoPrice: 2500, isActive: true, vat: 0, unit: 'Per Visit', effectiveDate: '2026-01-01' },
+  { id: 'CM014', code: 'EMRG-CONSULT', name: 'Emergency Consultation', category: 'Emergency', basePrice: 8000, nhiaPrice: 5000, hmoPrice: 6500, isActive: true, vat: 0, unit: 'Per Visit', effectiveDate: '2026-01-01' },
+  { id: 'CM003', code: 'LAB-FBC', name: 'Full Blood Count (FBC)', category: 'Laboratory', basePrice: 3500, nhiaPrice: 2500, hmoPrice: 3000, isActive: true, vat: 0, unit: 'Per Test', effectiveDate: '2026-01-01' },
+  { id: 'CM003B', code: 'LAB-MP', name: 'Malaria Parasite (MP / mRDT)', category: 'Laboratory', basePrice: 2000, nhiaPrice: 1500, hmoPrice: 1800, isActive: true, vat: 0, unit: 'Per Test', effectiveDate: '2026-01-01' },
+  { id: 'CM003C', code: 'LAB-FBS', name: 'Fasting Blood Sugar (FBS)', category: 'Laboratory', basePrice: 2000, nhiaPrice: 1500, hmoPrice: 1800, isActive: true, vat: 0, unit: 'Per Test', effectiveDate: '2026-01-01' },
+  { id: 'CM003D', code: 'LAB-URINALYSIS', name: 'Urinalysis (Complete)', category: 'Laboratory', basePrice: 2000, nhiaPrice: 1500, hmoPrice: 1800, isActive: true, vat: 0, unit: 'Per Test', effectiveDate: '2026-01-01' },
+  { id: 'CM004', code: 'LAB-LFT', name: 'Liver Function Test (LFT)', category: 'Laboratory', basePrice: 8000, nhiaPrice: 6000, hmoPrice: 7000, isActive: true, vat: 0, unit: 'Per Test', effectiveDate: '2026-01-01' },
+  { id: 'CM004B', code: 'LAB-EUCR', name: 'Electrolytes, Urea & Creatinine (E/U/Cr)', category: 'Laboratory', basePrice: 8500, nhiaPrice: 6500, hmoPrice: 7500, isActive: true, vat: 0, unit: 'Per Test', effectiveDate: '2026-01-01' },
+  { id: 'CM005', code: 'XRAY-CHEST', name: 'Chest X-Ray (PA & Lateral)', category: 'Radiology', basePrice: 12000, nhiaPrice: 9000, hmoPrice: 10500, isActive: true, vat: 7.5, unit: 'Per Study', effectiveDate: '2026-01-01' },
+  { id: 'CM006', code: 'ULTRASOUND', name: 'Abdominal / Pelvic Ultrasound', category: 'Radiology', basePrice: 18000, nhiaPrice: 13000, hmoPrice: 15000, isActive: true, vat: 7.5, unit: 'Per Study', effectiveDate: '2026-01-01' },
+  { id: 'CM015', code: 'CT-SCAN', name: 'CT Scan (Brain / Chest)', category: 'Radiology', basePrice: 65000, nhiaPrice: 45000, hmoPrice: 50000, isActive: true, vat: 7.5, unit: 'Per Study', effectiveDate: '2026-01-01' },
+  { id: 'CM007', code: 'ADMIT-WARD', name: 'General Ward Bed Fee (Per Day)', category: 'Admission', basePrice: 10000, nhiaPrice: 7000, hmoPrice: 8500, isActive: true, vat: 0, unit: 'Per Day', effectiveDate: '2026-01-01' },
+  { id: 'CM007B', code: 'ADMIT-PRIVATE', name: 'Private Suite Bed Fee (Per Day)', category: 'Admission', basePrice: 25000, nhiaPrice: 18000, hmoPrice: 22000, isActive: true, vat: 0, unit: 'Per Day', effectiveDate: '2026-01-01' },
+  { id: 'CM008', code: 'ADMIT-ICU', name: 'ICU Admission (Per Day)', category: 'Admission', basePrice: 80000, nhiaPrice: 50000, hmoPrice: 65000, isActive: true, vat: 0, unit: 'Per Day', effectiveDate: '2026-01-01' },
+  { id: 'CM009', code: 'PHARMACY-DISP', name: 'Pharmacy Dispensing & Counselling Fee', category: 'Pharmacy', basePrice: 500, nhiaPrice: 0, hmoPrice: 300, isActive: true, vat: 0, unit: 'Per Prescription', effectiveDate: '2026-01-01' },
+  { id: 'CM009B', code: 'NURSING-DRESSING', name: 'Wound Dressing & Nursing Procedure', category: 'Nursing', basePrice: 3500, nhiaPrice: 2500, hmoPrice: 3000, isActive: true, vat: 0, unit: 'Per Session', effectiveDate: '2026-01-01' },
+  { id: 'CM010', code: 'PROC-MINOR', name: 'Minor Surgical Procedure', category: 'Theatre', basePrice: 25000, nhiaPrice: 18000, hmoPrice: 22000, isActive: true, vat: 7.5, unit: 'Per Procedure', effectiveDate: '2026-01-01' },
+  { id: 'CM011', code: 'ANC-VISIT', name: 'Antenatal Care (ANC) Visit', category: 'Maternity', basePrice: 4000, nhiaPrice: 2000, hmoPrice: 3000, isActive: true, vat: 0, unit: 'Per Visit', effectiveDate: '2026-01-01' },
+  { id: 'CM012', code: 'DELIVERY-NVD', name: 'Normal Vaginal Delivery', category: 'Maternity', basePrice: 80000, nhiaPrice: 45000, hmoPrice: 60000, isActive: true, vat: 0, unit: 'Per Delivery', effectiveDate: '2026-01-01' },
+  { id: 'CM013', code: 'DELIVERY-CS', name: 'Caesarean Section', category: 'Theatre', basePrice: 250000, nhiaPrice: 120000, hmoPrice: 180000, isActive: true, vat: 7.5, unit: 'Per Procedure', effectiveDate: '2026-01-01' },
+];
+
+export function seedStarterBillingCatalog() {
+  let created = 0;
+  let skipped = 0;
+  for (const item of STARTER_BILLING_CATALOG_ITEMS) {
+    const exists = chargeMasterItems.some(
+      (c) => String(c.code || '').toUpperCase() === item.code.toUpperCase() || c.id === item.id
+    );
+    if (exists) {
+      skipped++;
+    } else {
+      chargeMasterItems.push({ ...item });
+      created++;
+    }
+  }
+  return { created, skipped, total: chargeMasterItems.length };
+}
 
 export function resetBillingMemoryState(options?: { clearPersisted?: boolean }) {
   invoices.length = 0;

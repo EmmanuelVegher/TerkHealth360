@@ -230,23 +230,79 @@ npm run dist:linux
 <hr />
 <h3 id="14-connecting-client-laptops-to-the-central-hospital-lan-server">1.4 Connecting Client Laptops to the Central Hospital LAN Server</h3>
 <p>In standard hospital operation, one primary computer serves as the <strong>Hospital Database &amp; Voicebox Server</strong> (e.g., in the Server Room or Medical Director's Office at LAN IP <code>192.168.1.100</code>), while ward and clinic laptops connect over the secure hospital Wi-Fi/Ethernet.</p>
-<pre><code class="language-mermaid">flowchart TD
-    subgraph HospitalServer[&quot;Hospital Main Server (192.168.1.100)&quot;]
-        DB[(PostgreSQL Database)]
-        BE[&quot;Backend API (:3000)&quot;]
-        VB[&quot;Voicebox AI Sidecar (:17493)&quot;]
-        DB &lt;--&gt; BE
-        BE &lt;--&gt; VB
-    end
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:18px;margin:18px 0;overflow-x:auto;">
+  <svg viewBox="0 0 920 340" width="100%" style="max-width:920px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="arrBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e40af"/>
+      </marker>
+      <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+      </marker>
+    </defs>
+    <!-- Top Container: Hospital Main Server -->
+    <rect x="24" y="16" width="872" height="122" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+    <text x="44" y="40" font-size="13" font-weight="800" fill="#1e3a8a">Hospital Main Server (192.168.1.100)</text>
 
-    subgraph ClinicClients[&quot;Hospital Workstations (LAN Clients)&quot;]
-        W1[&quot;Reception Windows PC&quot;] --&gt;|&quot;http://192.168.1.100:3000&quot;| BE
-        W2[&quot;OPD Doctor Laptop&quot;] --&gt;|&quot;Microphone Audio / Data&quot;| BE
-        W3[&quot;Ward Nurse Tablet&quot;] --&gt; BE
-        W4[&quot;Pharmacy Workstation&quot;] --&gt; BE
-        W5[&quot;Laboratory Computer&quot;] --&gt; BE
-    end
-</code></pre>
+    <!-- PostgreSQL DB -->
+    <rect x="52" y="56" width="220" height="62" rx="10" fill="#ffffff" stroke="#1e40af" stroke-width="1.8"/>
+    <text x="162" y="83" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a">PostgreSQL Database</text>
+    <text x="162" y="102" text-anchor="middle" font-size="11" fill="#475569">Centralized EMR, Lab &amp; Billing</text>
+
+    <!-- Backend API -->
+    <rect x="350" y="56" width="220" height="62" rx="10" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="1.8"/>
+    <text x="460" y="83" text-anchor="middle" font-size="13" font-weight="800" fill="#ffffff">Backend API (:3000)</text>
+    <text x="460" y="102" text-anchor="middle" font-size="11" fill="#bfdbfe">REST + Live SSE Events</text>
+
+    <!-- Voicebox AI Sidecar -->
+    <rect x="648" y="56" width="220" height="62" rx="10" fill="#ffffff" stroke="#0f766e" stroke-width="1.8"/>
+    <text x="758" y="83" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a">Voicebox AI Sidecar (:17493)</text>
+    <text x="758" y="102" text-anchor="middle" font-size="11" fill="#475569">Offline Speech &amp; PA Audio</text>
+
+    <!-- Server Internal Arrows -->
+    <line x1="274" y1="87" x2="346" y2="87" stroke="#1e40af" stroke-width="2" marker-start="url(#arrBlue)" marker-end="url(#arrBlue)"/>
+    <line x1="572" y1="87" x2="644" y2="87" stroke="#0f766e" stroke-width="2" marker-start="url(#arrTeal)" marker-end="url(#arrTeal)"/>
+
+    <!-- LAN Bus Label -->
+    <rect x="315" y="152" width="290" height="24" rx="12" fill="#e0f2fe" stroke="#7dd3fc"/>
+    <text x="460" y="168" text-anchor="middle" font-size="11" font-weight="700" fill="#0369a1">Secure Hospital LAN (http://192.168.1.100:3000)</text>
+    <line x1="460" y1="120" x2="460" y2="152" stroke="#1e40af" stroke-width="2"/>
+    <line x1="460" y1="176" x2="460" y2="200" stroke="#1e40af" stroke-width="2"/>
+    <line x1="112" y1="200" x2="808" y2="200" stroke="#1e40af" stroke-width="2"/>
+
+    <!-- Bottom Container: Clinic Clients -->
+    <rect x="24" y="212" width="872" height="112" rx="12" fill="#f0fdf4" stroke="#86efac" stroke-width="1.5"/>
+    <text x="44" y="236" font-size="13" font-weight="800" fill="#166534">Hospital Workstations (LAN Clients)</text>
+
+    <!-- 5 Client Boxes -->
+    <g font-size="11.5" font-weight="700" fill="#0f172a" text-anchor="middle">
+      <line x1="112" y1="200" x2="112" y2="250" stroke="#1e40af" stroke-width="1.8" marker-start="url(#arrBlue)"/>
+      <rect x="42" y="252" width="140" height="54" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+      <text x="112" y="276">Reception PC</text>
+      <text x="112" y="294" font-size="10" font-weight="500" fill="#64748b">Windows / MPI</text>
+
+      <line x1="286" y1="200" x2="286" y2="250" stroke="#1e40af" stroke-width="1.8" marker-start="url(#arrBlue)"/>
+      <rect x="216" y="252" width="140" height="54" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+      <text x="286" y="276">OPD Doctor Laptop</text>
+      <text x="286" y="294" font-size="10" font-weight="500" fill="#64748b">Mic Audio / SOAP</text>
+
+      <line x1="460" y1="200" x2="460" y2="250" stroke="#1e40af" stroke-width="1.8" marker-start="url(#arrBlue)"/>
+      <rect x="390" y="252" width="140" height="54" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+      <text x="460" y="276">Ward Nurse Tablet</text>
+      <text x="460" y="294" font-size="10" font-weight="500" fill="#64748b">Vitals &amp; eMAR</text>
+
+      <line x1="634" y1="200" x2="634" y2="250" stroke="#1e40af" stroke-width="1.8" marker-start="url(#arrBlue)"/>
+      <rect x="564" y="252" width="140" height="54" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+      <text x="634" y="276">Pharmacy Desk</text>
+      <text x="634" y="294" font-size="10" font-weight="500" fill="#64748b">Dispensary &amp; Stock</text>
+
+      <line x1="808" y1="200" x2="808" y2="250" stroke="#1e40af" stroke-width="1.8" marker-start="url(#arrBlue)"/>
+      <rect x="738" y="252" width="140" height="54" rx="8" fill="#ffffff" stroke="#16a34a" stroke-width="1.5"/>
+      <text x="808" y="276">Laboratory PC</text>
+      <text x="808" y="294" font-size="10" font-weight="500" fill="#64748b">LIMS &amp; Results</text>
+    </g>
+  </svg>
+</div>
 <h4 id="configuring-the-client-desktop-app-to-point-to-the-server">Configuring the Client Desktop App to Point to the Server:</h4>
 <ol>
 <li>On any client laptop, navigate to the installed directory or check the <code>frontend/.env.production</code> file.</li>
@@ -258,32 +314,129 @@ npm run dist:linux
 <hr />
 <h1 id="2-hospital-cross-cutting-clinical-architecture-lifecycle-diagram">2. Hospital Cross-Cutting Clinical Architecture &amp; Lifecycle Diagram</h1>
 <p>The diagram below illustrates how a single patient admission flows across all eight hospital departments without duplicate data entry:</p>
-<pre><code class="language-mermaid">sequenceDiagram
-    autonumber
-    actor Patient
-    actor Rec as Receptionist
-    actor Nurse as Triage Nurse
-    actor Doc as OPD Doctor
-    actor Lab as Lab Scientist
-    actor Pharm as Pharmacist
-    actor Cashier as Billing Cashier
+<div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:12px;padding:18px;margin:18px 0;overflow-x:auto;box-shadow:0 2px 10px rgba(15,23,42,0.05);">
+  <svg viewBox="0 0 1120 790" width="100%" style="min-width:860px;max-width:1120px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="seqArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e3a8a"/>
+      </marker>
+      <marker id="seqArrowGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+      </marker>
+      <marker id="seqArrowAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706"/>
+      </marker>
+    </defs>
 
-    Patient-&gt;&gt;Rec: Arrives at Hospital Front Desk
-    Rec-&gt;&gt;Rec: Search Master Patient Index (MPI) or Register New
-    Rec-&gt;&gt;Nurse: Checks-in Encounter -&gt; Queued for Triage
-    Nurse-&gt;&gt;Nurse: Takes Vitals (BP, Temp, Pulse, SpO2, Weight)
-    Nurse-&gt;&gt;Doc: Vitals Saved -&gt; Patient Moved to Doctor Queue
-    Doc-&gt;&gt;Doc: Voice Dictates SOAP Note via Voicebox
-    Doc-&gt;&gt;Doc: Auto-derives ICD-10 Diagnosis (e.g., B50.9)
-    Doc-&gt;&gt;Lab: Requests Lab Order (FBC, Malaria MP)
-    Doc-&gt;&gt;Pharm: Prescribes Medications (ACT, Paracetamol)
-    Lab-&gt;&gt;Lab: Samples Accessioned &amp; Results Validated
-    Lab--&gt;&gt;Doc: Results Instantly Visible in Patient Chart
-    Pharm-&gt;&gt;Pharm: Verifies Drug Safety &amp; Allots Stock (FEFO)
-    Pharm-&gt;&gt;Cashier: Bills Transmitted to Ledger
-    Cashier-&gt;&gt;Patient: Collects Cash / Validates HMO Pre-Auth &amp; Prints Receipt
-    Pharm-&gt;&gt;Patient: Dispenses Medications with Spoken Audio Guide
-</code></pre>
+    <!-- Lifelines (x: 85, 240, 395, 550, 705, 860, 1015) -->
+    <g stroke="#cbd5e1" stroke-width="1.6" stroke-dasharray="6,5">
+      <line x1="85" y1="68" x2="85" y2="730"/>
+      <line x1="240" y1="68" x2="240" y2="730"/>
+      <line x1="395" y1="68" x2="395" y2="730"/>
+      <line x1="550" y1="68" x2="550" y2="730"/>
+      <line x1="705" y1="68" x2="705" y2="730"/>
+      <line x1="860" y1="68" x2="860" y2="730"/>
+      <line x1="1015" y1="68" x2="1015" y2="730"/>
+    </g>
+
+    <!-- Top Actor Header Boxes -->
+    <g font-size="12" font-weight="800" fill="#ffffff" text-anchor="middle">
+      <rect x="20" y="16" width="130" height="44" rx="8" fill="#0f172a"/><text x="85" y="43">Patient</text>
+      <rect x="175" y="16" width="130" height="44" rx="8" fill="#1d4ed8"/><text x="240" y="43">Receptionist</text>
+      <rect x="330" y="16" width="130" height="44" rx="8" fill="#be185d"/><text x="395" y="43">Triage Nurse</text>
+      <rect x="485" y="16" width="130" height="44" rx="8" fill="#047857"/><text x="550" y="43">OPD Doctor</text>
+      <rect x="640" y="16" width="130" height="44" rx="8" fill="#6d28d9"/><text x="705" y="43">Lab Scientist</text>
+      <rect x="795" y="16" width="130" height="44" rx="8" fill="#c2410c"/><text x="860" y="43">Pharmacist</text>
+      <rect x="950" y="16" width="130" height="44" rx="8" fill="#0369a1"/><text x="1015" y="43">Billing Cashier</text>
+    </g>
+
+    <!-- Bottom Actor Footer Boxes -->
+    <g font-size="12" font-weight="800" fill="#ffffff" text-anchor="middle">
+      <rect x="20" y="732" width="130" height="40" rx="8" fill="#0f172a"/><text x="85" y="757">Patient</text>
+      <rect x="175" y="732" width="130" height="40" rx="8" fill="#1d4ed8"/><text x="240" y="757">Receptionist</text>
+      <rect x="330" y="732" width="130" height="40" rx="8" fill="#be185d"/><text x="395" y="757">Triage Nurse</text>
+      <rect x="485" y="732" width="130" height="40" rx="8" fill="#047857"/><text x="550" y="757">OPD Doctor</text>
+      <rect x="640" y="732" width="130" height="40" rx="8" fill="#6d28d9"/><text x="705" y="757">Lab Scientist</text>
+      <rect x="795" y="732" width="130" height="40" rx="8" fill="#c2410c"/><text x="860" y="757">Pharmacist</text>
+      <rect x="950" y="732" width="130" height="40" rx="8" fill="#0369a1"/><text x="1015" y="757">Billing Cashier</text>
+    </g>
+
+    <!-- Step 1: Patient -> Rec -->
+    <line x1="85" y1="100" x2="234" y2="100" stroke="#1e3a8a" stroke-width="2" marker-end="url(#seqArrow)"/>
+    <circle cx="102" cy="88" r="9" fill="#1e3a8a"/><text x="102" y="92" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">1</text>
+    <text x="117" y="92" font-size="11.5" font-weight="700" fill="#0f172a">Arrives at Front Desk</text>
+
+    <!-- Step 2: Rec -> Rec (self) -->
+    <path d="M 240 124 L 274 124 L 274 146 L 246 146" fill="none" stroke="#1e3a8a" stroke-width="1.8" marker-end="url(#seqArrow)"/>
+    <circle cx="288" cy="135" r="9" fill="#1d4ed8"/><text x="288" y="139" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">2</text>
+    <text x="303" y="139" font-size="11.5" font-weight="600" fill="#334155">Search Master Patient Index (MPI) or Register New</text>
+
+    <!-- Step 3: Rec -> Nurse -->
+    <line x1="240" y1="176" x2="389" y2="176" stroke="#1e3a8a" stroke-width="2" marker-end="url(#seqArrow)"/>
+    <circle cx="256" cy="164" r="9" fill="#1e3a8a"/><text x="256" y="168" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">3</text>
+    <text x="271" y="168" font-size="11.5" font-weight="700" fill="#0f172a">Check-in → Triage Queue</text>
+
+    <!-- Step 4: Nurse -> Nurse (self) -->
+    <path d="M 395 200 L 429 200 L 429 222 L 401 222" fill="none" stroke="#be185d" stroke-width="1.8" marker-end="url(#seqArrow)"/>
+    <circle cx="443" cy="211" r="9" fill="#be185d"/><text x="443" y="215" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">4</text>
+    <text x="458" y="215" font-size="11.5" font-weight="600" fill="#334155">Takes Vitals (BP, Temp, Pulse, SpO2, Weight)</text>
+
+    <!-- Step 5: Nurse -> Doc -->
+    <line x1="395" y1="252" x2="544" y2="252" stroke="#1e3a8a" stroke-width="2" marker-end="url(#seqArrow)"/>
+    <circle cx="411" cy="240" r="9" fill="#1e3a8a"/><text x="411" y="244" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">5</text>
+    <text x="426" y="244" font-size="11.5" font-weight="700" fill="#0f172a">Vitals Saved → Doctor Queue</text>
+
+    <!-- Step 6: Doc -> Doc (self) -->
+    <path d="M 550 276 L 584 276 L 584 298 L 556 298" fill="none" stroke="#047857" stroke-width="1.8" marker-end="url(#seqArrowGreen)"/>
+    <circle cx="598" cy="287" r="9" fill="#047857"/><text x="598" y="291" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">6</text>
+    <text x="613" y="291" font-size="11.5" font-weight="600" fill="#334155">Voice Dictates SOAP Note via Voicebox AI</text>
+
+    <!-- Step 7: Doc -> Doc (self) -->
+    <path d="M 550 318 L 584 318 L 584 340 L 556 340" fill="none" stroke="#047857" stroke-width="1.8" marker-end="url(#seqArrowGreen)"/>
+    <circle cx="598" cy="329" r="9" fill="#047857"/><text x="598" y="333" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">7</text>
+    <text x="613" y="333" font-size="11.5" font-weight="600" fill="#334155">Auto-derives ICD-10 Diagnosis (e.g., B50.9)</text>
+
+    <!-- Step 8: Doc -> Lab -->
+    <line x1="550" y1="374" x2="699" y2="374" stroke="#1e3a8a" stroke-width="2" marker-end="url(#seqArrow)"/>
+    <circle cx="566" cy="362" r="9" fill="#6d28d9"/><text x="566" y="366" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">8</text>
+    <text x="581" y="366" font-size="11.5" font-weight="700" fill="#0f172a">Lab Order (FBC, MP)</text>
+
+    <!-- Step 9: Doc -> Pharm -->
+    <line x1="550" y1="416" x2="854" y2="416" stroke="#1e3a8a" stroke-width="2" marker-end="url(#seqArrow)"/>
+    <circle cx="566" cy="404" r="9" fill="#c2410c"/><text x="566" y="408" text-anchor="middle" font-size="10" font-weight="800" fill="#fff">9</text>
+    <text x="581" y="408" font-size="11.5" font-weight="700" fill="#0f172a">Prescribes Medications (ACT, Paracetamol)</text>
+
+    <!-- Step 10: Lab -> Lab (self) -->
+    <path d="M 705 442 L 739 442 L 739 464 L 711 464" fill="none" stroke="#6d28d9" stroke-width="1.8" marker-end="url(#seqArrow)"/>
+    <circle cx="753" cy="453" r="9" fill="#6d28d9"/><text x="753" y="457" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">10</text>
+    <text x="768" y="457" font-size="11.5" font-weight="600" fill="#334155">Samples Accessioned &amp; Results Validated</text>
+
+    <!-- Step 11: Lab -->> Doc (dashed return) -->
+    <line x1="705" y1="496" x2="556" y2="496" stroke="#059669" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#seqArrowGreen)"/>
+    <circle cx="570" cy="484" r="9" fill="#059669"/><text x="570" y="488" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">11</text>
+    <text x="585" y="488" font-size="11.5" font-weight="700" fill="#047857">Results Visible in EMR</text>
+
+    <!-- Step 12: Pharm -> Pharm (self) -->
+    <path d="M 860 524 L 894 524 L 894 546 L 866 546" fill="none" stroke="#c2410c" stroke-width="1.8" marker-end="url(#seqArrowAmber)"/>
+    <circle cx="908" cy="535" r="9" fill="#c2410c"/><text x="908" y="539" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">12</text>
+    <text x="923" y="539" font-size="11.5" font-weight="600" fill="#334155">Verifies Safety &amp; FEFO Stock</text>
+
+    <!-- Step 13: Pharm -> Cashier -->
+    <line x1="860" y1="582" x2="1009" y2="582" stroke="#1e3a8a" stroke-width="2" marker-end="url(#seqArrow)"/>
+    <circle cx="876" cy="570" r="9" fill="#0369a1"/><text x="876" y="574" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">13</text>
+    <text x="891" y="574" font-size="11.5" font-weight="700" fill="#0f172a">Bills Sent to Ledger</text>
+
+    <!-- Step 14: Cashier -> Patient -->
+    <line x1="1015" y1="636" x2="91" y2="636" stroke="#0369a1" stroke-width="2" marker-end="url(#seqArrow)"/>
+    <circle cx="400" cy="623" r="9" fill="#0369a1"/><text x="400" y="627" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">14</text>
+    <text x="415" y="627" font-size="11.5" font-weight="700" fill="#0369a1">Collects Cash / POS / Validates HMO Pre-Auth &amp; Prints Receipt</text>
+
+    <!-- Step 15: Pharm -> Patient -->
+    <line x1="860" y1="690" x2="91" y2="690" stroke="#059669" stroke-width="2.2" marker-end="url(#seqArrowGreen)"/>
+    <circle cx="330" cy="677" r="9" fill="#059669"/><text x="330" y="681" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff">15</text>
+    <text x="345" y="681" font-size="11.5" font-weight="700" fill="#047857">Dispenses Medications with Spoken Audio Dosage Guide</text>
+  </svg>
+</div>
 <hr />
 <h1 id="3-core-security-universal-navigation-voicebox-ai-studio">3. Core Security, Universal Navigation &amp; Voicebox AI Studio</h1>
 <h3 id="31-security-role-based-access-control-rbac">3.1 Security &amp; Role-Based Access Control (RBAC)</h3>
@@ -395,24 +548,122 @@ npm run dist:linux
 <li>Click <strong>Save &amp; Finalize OPD Consultation Note</strong>.</li>
 </ol>
 <h3 id="62-eye-clinic-ophthalmology">6.2 Eye Clinic (Ophthalmology)</h3>
-<p>Navigate to <strong>Eye Clinic</strong> (<a href="file:///Users/mac/Downloads/TerkHealth360/frontend/src/pages/EyeClinic.tsx">EyeClinic.tsx</a>):
-- Record <strong>Visual Acuity</strong>: Right Eye (OD) and Left Eye (OS) for uncorrected, pinhole, and best corrected vision.
-- Record <strong>Tonometry (IOP)</strong>: Intraocular pressure in mmHg.
-- Document Slit-Lamp Biomicroscopy and Fundoscopy findings.</p>
+<p>Navigate to <strong>Eye Clinic (Ophthalmology)</strong> from the Clinical sidebar:</p>
+<ul>
+  <li><strong>Visual Acuity (VA)</strong>: Record Right Eye (OD) and Left Eye (OS) for uncorrected, pinhole, and best corrected vision.</li>
+  <li><strong>Tonometry (IOP) &amp; Refraction</strong>: Document intraocular pressure (mmHg) and spectacle lens prescription (Sphere, Cylinder, Axis, PD).</li>
+  <li><strong>Slit-Lamp &amp; Fundoscopy</strong>: Record anterior/posterior segment findings, diagnosis (ICD-10), optical prescriptions, and surgical/follow-up scheduling.</li>
+</ul>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:14px 0 22px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 110" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="eyeArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0369a1"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="22" width="144" height="64" rx="10" fill="#eff6ff" stroke="#0284c7" stroke-width="1.6"/>
+      <text x="80" y="48">Patient Check-In</text><text x="80" y="66" font-weight="500" fill="#475569">&amp; Ocular Triage</text>
+      <line x1="152" y1="54" x2="176" y2="54" stroke="#0369a1" stroke-width="2" marker-end="url(#eyeArr)"/>
+
+      <rect x="180" y="22" width="144" height="64" rx="10" fill="#f0f9ff" stroke="#0369a1" stroke-width="1.6"/>
+      <text x="252" y="48">Visual Acuity</text><text x="252" y="66" font-weight="500" fill="#475569">OD / OS &amp; Pinhole</text>
+      <line x1="324" y1="54" x2="348" y2="54" stroke="#0369a1" stroke-width="2" marker-end="url(#eyeArr)"/>
+
+      <rect x="352" y="22" width="144" height="64" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+      <text x="424" y="48">Tonometry (IOP)</text><text x="424" y="66" font-weight="500" fill="#475569">&amp; Refraction Rx</text>
+      <line x1="496" y1="54" x2="520" y2="54" stroke="#0369a1" stroke-width="2" marker-end="url(#eyeArr)"/>
+
+      <rect x="524" y="22" width="144" height="64" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+      <text x="596" y="48">Slit-Lamp &amp;</text><text x="596" y="66" font-weight="500" fill="#475569">Fundoscopy Exam</text>
+      <line x1="668" y1="54" x2="692" y2="54" stroke="#0369a1" stroke-width="2" marker-end="url(#eyeArr)"/>
+
+      <rect x="696" y="22" width="144" height="64" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="768" y="48">Eye Drops / Lens</text><text x="768" y="66" font-weight="500" fill="#475569">Rx &amp; Procedure</text>
+      <line x1="840" y1="54" x2="864" y2="54" stroke="#0369a1" stroke-width="2" marker-end="url(#eyeArr)"/>
+
+      <rect x="868" y="22" width="144" height="64" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="940" y="48">Billing &amp; Follow-Up</text><text x="940" y="66" font-weight="500" fill="#475569">EMR &amp; Next Visit</text>
+    </g>
+  </svg>
+</div>
+
 <h3 id="63-dental-clinic-odontogram">6.3 Dental Clinic &amp; Odontogram</h3>
-<p>Navigate to <strong>Dental Clinic</strong> (<a href="file:///Users/mac/Downloads/TerkHealth360/frontend/src/pages/DentalClinic.tsx">DentalClinic.tsx</a>):
-- Interactive <strong>FDI Tooth Chart</strong>: Click on specific tooth numbers (e.g., <code>#16</code>, <code>#46</code>) to record caries, root canal treatments, extractions, or periodontal pocket depths.</p>
+<p>Navigate to <strong>Dental Clinic</strong> from the Clinical sidebar:</p>
+<ul>
+  <li><strong>Interactive FDI Tooth Chart</strong>: Click any tooth number (e.g., <code>#16</code>, <code>#46</code>) to chart caries, restorations, root canal therapy (RCT), extractions, crowns, or periodontal pocket depths.</li>
+  <li><strong>Digital Consent &amp; Procedure Billing</strong>: Capture informed dental consent, log ADA/CDT procedure codes (auto-billed to the Cashier ledger), prescribe medications, and schedule follow-up appointments.</li>
+</ul>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:14px 0 22px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 110" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="dentArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="22" width="144" height="64" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.6"/>
+      <text x="80" y="48">Oral Evaluation</text><text x="80" y="66" font-weight="500" fill="#475569">&amp; Dental History</text>
+      <line x1="152" y1="54" x2="176" y2="54" stroke="#0f766e" stroke-width="2" marker-end="url(#dentArr)"/>
+
+      <rect x="180" y="22" width="144" height="64" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>
+      <text x="252" y="48">FDI Odontogram</text><text x="252" y="66" font-weight="500" fill="#475569">Tooth &amp; Gum Chart</text>
+      <line x1="324" y1="54" x2="348" y2="54" stroke="#0f766e" stroke-width="2" marker-end="url(#dentArr)"/>
+
+      <rect x="352" y="22" width="144" height="64" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="424" y="48">OPG / X-Ray &amp;</text><text x="424" y="66" font-weight="500" fill="#475569">Treatment Plan</text>
+      <line x1="496" y1="54" x2="520" y2="54" stroke="#0f766e" stroke-width="2" marker-end="url(#dentArr)"/>
+
+      <rect x="524" y="22" width="144" height="64" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="596" y="48">Patient Consent</text><text x="596" y="66" font-weight="500" fill="#475569">&amp; Procedure Exec</text>
+      <line x1="668" y1="54" x2="692" y2="54" stroke="#0f766e" stroke-width="2" marker-end="url(#dentArr)"/>
+
+      <rect x="696" y="22" width="144" height="64" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.6"/>
+      <text x="768" y="48">CDT Auto-Billing</text><text x="768" y="66" font-weight="500" fill="#475569">&amp; Post-Op Meds</text>
+      <line x1="840" y1="54" x2="864" y2="54" stroke="#0f766e" stroke-width="2" marker-end="url(#dentArr)"/>
+
+      <rect x="868" y="22" width="144" height="64" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="940" y="48">EMR Sync &amp;</text><text x="940" y="66" font-weight="500" fill="#475569">Follow-Up Booking</text>
+    </g>
+  </svg>
+</div>
 <hr />
 <h1 id="7-section-d-pharmacy-inventory-supply-chain-management-scm">7. Section D: Pharmacy &amp; Inventory Supply Chain Management (SCM)</h1>
 <p><strong>Assigned Staff</strong>: Pharmacists, Pharmacy Technicians, Store Keepers.<br />
 <strong>Key Modules</strong>: <code>Pharmacy Dispensary</code>, <code>Inventory SCM</code>, <code>Drug Safety &amp; Allergies</code>, <code>Procurement</code>.</p>
-<pre><code class="language-mermaid">flowchart LR
-    Rx[&quot;Doctor Prescribes Rx in OPD/Ward&quot;] --&gt; Queue[&quot;Pharmacy Dispensary Queue&quot;]
-    Queue --&gt; Safety[&quot;Allergy &amp; Drug Interaction Check&quot;]
-    Safety --&gt; FEFO[&quot;Batch &amp; Expiry Allocation (FEFO)&quot;]
-    FEFO --&gt; Dispense[&quot;Confirm Dispense &amp; Deduct Store Balance&quot;]
-    Dispense --&gt; Audio[&quot;Generate Spoken Patient Dosage Guide&quot;]
-</code></pre>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0;overflow-x:auto;">
+  <svg viewBox="0 0 1020 110" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="rxArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#c2410c"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="22" width="144" height="64" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="80" y="50">Doctor Prescribes</text><text x="80" y="67" font-weight="500" fill="#475569">Rx in OPD / Ward</text>
+      <line x1="152" y1="54" x2="176" y2="54" stroke="#c2410c" stroke-width="2" marker-end="url(#rxArr)"/>
+
+      <rect x="180" y="22" width="144" height="64" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.6"/>
+      <text x="252" y="50">Pharmacy</text><text x="252" y="67" font-weight="500" fill="#475569">Dispensary Queue</text>
+      <line x1="324" y1="54" x2="348" y2="54" stroke="#c2410c" stroke-width="2" marker-end="url(#rxArr)"/>
+
+      <rect x="352" y="22" width="144" height="64" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+      <text x="424" y="50">Allergy &amp; Drug</text><text x="424" y="67" font-weight="500" fill="#475569">Interaction Check</text>
+      <line x1="496" y1="54" x2="520" y2="54" stroke="#c2410c" stroke-width="2" marker-end="url(#rxArr)"/>
+
+      <rect x="524" y="22" width="144" height="64" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="596" y="50">Batch &amp; Expiry</text><text x="596" y="67" font-weight="500" fill="#475569">Allocation (FEFO)</text>
+      <line x1="668" y1="54" x2="692" y2="54" stroke="#c2410c" stroke-width="2" marker-end="url(#rxArr)"/>
+
+      <rect x="696" y="22" width="144" height="64" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="768" y="50">Confirm Dispense</text><text x="768" y="67" font-weight="500" fill="#475569">&amp; Deduct Balance</text>
+      <line x1="840" y1="54" x2="864" y2="54" stroke="#c2410c" stroke-width="2" marker-end="url(#rxArr)"/>
+
+      <rect x="868" y="22" width="144" height="64" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.6"/>
+      <text x="940" y="50">Spoken Patient</text><text x="940" y="67" font-weight="500" fill="#475569">Dosage Audio Guide</text>
+    </g>
+  </svg>
+</div>
 <h3 id="step-by-step-operational-instructions_1">Step-by-Step Operational Instructions:</h3>
 <ol>
 <li><strong>Prescription Verification</strong>:</li>

@@ -23,6 +23,117 @@ router.use(async (_req, _res, next) => {
   next();
 });
 
+/**
+ * PEPFAR / NACA ART Retention Calculation (TX_CURR vs IIT):
+ * - Take each patient's most recent Pharmacy drug pickup date
+ * - Add number of days of drugs dispensed to get Estimated Scheduled Appointment Date
+ *   (falling back to explicit RETURN VISIT DATE / Next Appointment Date if days dispensed is absent)
+ * - Grace period = 28 days after Estimated Scheduled Appointment Date:
+ *   • <= 28 days past scheduled appointment -> ACTIVE (TX_CURR)
+ *   • >= 29 days past scheduled appointment -> IIT (Interruption in Treatment; no longer Active)
+ */
+const ART_RETENTION_CTE = Prisma.sql`
+WITH latest_pharm AS (
+  SELECT DISTINCT ON (e.patient_id)
+    e.patient_id,
+    e.encounter_date,
+    e.form_data->>'Medication duration' AS med_dur1,
+    e.form_data->>'Medication Duration Dispensed' AS med_dur2,
+    e.form_data->>'daysDispensed' AS med_dur3,
+    e.form_data->>'durationDays' AS med_dur4,
+    e.form_data->>'Multi-Month Dispensing (MMD)' AS mmd1,
+    e.form_data->>'Multi-month Dispensing (MMD)' AS mmd2,
+    e.form_data->>'RETURN VISIT DATE' AS ret_date,
+    e.form_data->>'Next Appointment Date' AS next_appt
+  FROM nmrs_encounter_records e
+  JOIN nmrs_form_schemas s ON s.id = e.form_schema_id
+  WHERE e.encounter_type ILIKE '%pharmacy%' OR s.category = 'PHARMACY'
+  ORDER BY e.patient_id, e.encounter_date DESC
+),
+calc AS (
+  SELECT
+    patient_id,
+    encounter_date,
+    CASE
+      WHEN COALESCE(med_dur1, med_dur2, med_dur3, med_dur4) ~ '^[0-9]+(\.[0-9]+)?$'
+        THEN (COALESCE(med_dur1, med_dur2, med_dur3, med_dur4))::numeric
+      WHEN COALESCE(mmd1, mmd2) ~ '[0-9]+'
+        THEN (substring(COALESCE(mmd1, mmd2) from '[0-9]+'))::numeric * 30
+      ELSE NULL
+    END AS days_dispensed,
+    CASE
+      WHEN COALESCE(ret_date, next_appt) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+        THEN (substring(COALESCE(ret_date, next_appt) from '^[0-9]{4}-[0-9]{2}-[0-9]{2}'))::date
+      ELSE NULL
+    END AS explicit_next_date
+  FROM latest_pharm
+),
+resolved AS (
+  SELECT
+    patient_id,
+    encounter_date::date AS pickup_date,
+    days_dispensed,
+    COALESCE(
+      CASE WHEN days_dispensed IS NOT NULL AND days_dispensed > 0
+        THEN (encounter_date::date + (days_dispensed::int || ' days')::interval)::date
+        ELSE NULL
+      END,
+      explicit_next_date,
+      (encounter_date::date + INTERVAL '30 days')::date
+    ) AS est_next_pickup
+  FROM calc
+)
+`;
+
+async function computeArtRetentionSummary(): Promise<{ activeTxCurr: number; iitCount: number; totalWithPickup: number }> {
+  const [row] = await q(Prisma.sql`
+    ${ART_RETENTION_CTE}
+    SELECT
+      COUNT(*) AS "totalWithPickup",
+      COUNT(*) FILTER (WHERE CURRENT_DATE <= (est_next_pickup + INTERVAL '28 days')::date) AS "activeTxCurr",
+      COUNT(*) FILTER (WHERE CURRENT_DATE >= (est_next_pickup + INTERVAL '29 days')::date) AS "iitCount"
+    FROM resolved
+  `);
+  return {
+    activeTxCurr: Number(row?.activeTxCurr || 0),
+    iitCount: Number(row?.iitCount || 0),
+    totalWithPickup: Number(row?.totalWithPickup || 0),
+  };
+}
+
+async function computeArtPatientStatuses(patientIds: string[]): Promise<Record<string, {
+  artStatus: 'ACTIVE' | 'IIT';
+  lastPickupDate: string;
+  daysDispensed: number | null;
+  estimatedNextPickup: string;
+  daysOverdue: number;
+}>> {
+  if (!patientIds.length) return {};
+  const rows = await q(Prisma.sql`
+    ${ART_RETENTION_CTE}
+    SELECT
+      patient_id AS "patientId",
+      pickup_date AS "lastPickupDate",
+      days_dispensed AS "daysDispensed",
+      est_next_pickup AS "estimatedNextPickup",
+      (CURRENT_DATE - est_next_pickup)::int AS "daysOverdue",
+      CASE WHEN CURRENT_DATE <= (est_next_pickup + INTERVAL '28 days')::date THEN 'ACTIVE' ELSE 'IIT' END AS "artStatus"
+    FROM resolved
+    WHERE patient_id IN (${Prisma.join(patientIds)})
+  `);
+  const out: Record<string, any> = {};
+  for (const r of rows) {
+    out[r.patientId] = {
+      artStatus: r.artStatus === 'ACTIVE' ? 'ACTIVE' : 'IIT',
+      lastPickupDate: r.lastPickupDate,
+      daysDispensed: r.daysDispensed != null ? Number(r.daysDispensed) : null,
+      estimatedNextPickup: r.estimatedNextPickup,
+      daysOverdue: Math.max(0, Number(r.daysOverdue || 0)),
+    };
+  }
+  return out;
+}
+
 /** Metrics for one program, used for hub cards and dashboards */
 async function programSummary(id: string) {
   const p = programById(id)!;
@@ -35,7 +146,17 @@ async function programSummary(id: string) {
   const spark = await q(Prisma.sql`SELECT to_char(date_trunc('month', e.encounter_date), 'Mon') AS m, date_trunc('month', e.encounter_date) AS d, COUNT(*) AS v
     ${base} AND e.encounter_date >= date_trunc('month', NOW()) - INTERVAL '5 months' AND e.encounter_date <= NOW()
     GROUP BY 1, 2 ORDER BY 2`);
-  return { ...p, patients: tot?.patients || 0, encounters: tot?.encounters || 0, last30: tot?.last30 || 0, active30: tot?.active30 || 0, forms: fc?.n || 0, sparkline: spark.map((r: any) => ({ m: r.m, v: r.v })) };
+  const artRetention = id === 'hiv-art' ? await computeArtRetentionSummary() : null;
+  return {
+    ...p,
+    patients: tot?.patients || 0,
+    encounters: tot?.encounters || 0,
+    last30: tot?.last30 || 0,
+    active30: artRetention ? artRetention.activeTxCurr : (tot?.active30 || 0),
+    iitCount: artRetention ? artRetention.iitCount : undefined,
+    forms: fc?.n || 0,
+    sparkline: spark.map((r: any) => ({ m: r.m, v: r.v })),
+  };
 }
 
 let programsCache: { at: number; data: any[] } | null = null;
@@ -246,17 +367,114 @@ router.get('/patients/:patientId/longitudinal', async (req, res) => {
       return { id: r.id, date: r.date, formName: r.formName, formCode: r.formCode, formSchemaId: r.formSchemaId, clinicianName: r.clinicianName, syncStatus: r.syncStatus,
         program: pr?.id || 'other', programTitle: pr?.title || 'Other', color: pr?.color || '#64748b', formData: r.formData };
     });
-    const num = (v: any) => (v === undefined || v === null || v === '' || isNaN(Number(v)) ? null : Number(v));
-    const series = (...keys: string[]) => events.map((e: any) => {
-      const k = keys.find((x) => num(e.formData?.[x]) !== null);
-      return { date: e.date, value: k ? num(e.formData[k]) : null };
-    }).filter((x: any) => x.value !== null);
-    const tri = ((await prisma.patient.findUnique({ where: { id: patientId }, include: { triageRecords: { orderBy: { createdAt: 'asc' }, take: 60 } } } as any)) as any)?.triageRecords || [];
-    const vitals = tri.map((t: any) => ({ date: t.createdAt, systolic: num(t.systolic), diastolic: num(t.diastolic), weight: num(t.weight), pulse: num(t.pulseRate), spo2: num(t.spo2) }));
+    const num = (v: any): number | null => {
+      if (v === undefined || v === null || v === '') return null;
+      if (typeof v === 'number' && !isNaN(v)) return v;
+      const s = String(v).trim();
+      if (!s) return null;
+      if (/^(tnd|undetectable|not\s*detected|target\s*not\s*detected|ldl)$/i.test(s)) return 0;
+      const ltMatch = s.match(/^[<>≤≥]\s*(\d+(?:\.\d+)?)/);
+      if (ltMatch) return Number(ltMatch[1]);
+      const n = Number(s);
+      return isNaN(n) ? null : n;
+    };
+    const pickNum = (fd: any, ...keys: string[]): number | null => {
+      if (!fd || typeof fd !== 'object') return null;
+      for (const k of keys) {
+        const val = num(fd[k]);
+        if (val !== null) return val;
+      }
+      return null;
+    };
+    const series = (...keys: string[]) => {
+      const seen = new Set<string>();
+      return events
+        .map((e: any) => ({ date: e.date, value: pickNum(e.formData, ...keys) }))
+        .filter((x: any) => {
+          if (x.value === null) return false;
+          const dayKey = `${new Date(x.date).toISOString().slice(0, 10)}::${x.value}`;
+          if (seen.has(dayKey)) return false;
+          seen.add(dayKey);
+          return true;
+        });
+    };
+
+    const patientRec = (await prisma.patient.findUnique({
+      where: { id: patientId },
+      include: {
+        nmrsMapping: true,
+        triageRecords: { orderBy: { createdAt: 'asc' }, take: 60 },
+      },
+    } as any)) as any;
+
+    const tri = patientRec?.triageRecords || [];
+    const vitalsByDay = new Map<string, { date: any; systolic: number | null; diastolic: number | null; weight: number | null; pulse: number | null; spo2: number | null; temp: number | null }>();
+
+    // 1. Vitals from dedicated hospital TriageRecords
+    tri.forEach((t: any) => {
+      const dayKey = new Date(t.createdAt).toISOString().slice(0, 10);
+      vitalsByDay.set(dayKey, {
+        date: t.createdAt,
+        systolic: num(t.systolic),
+        diastolic: num(t.diastolic),
+        weight: num(t.weight),
+        pulse: num(t.pulseRate),
+        spo2: num(t.spo2),
+        temp: num(t.temperature),
+      });
+    });
+
+    // 2. Vitals captured on Care Cards, ART Commencement, IPT & Clinical Evaluation forms
+    events.forEach((e: any) => {
+      const fd = e.formData;
+      const systolic = pickNum(fd, 'Systolic blood pressure', 'systolic', 'systolic_bp', 'Systolic BP');
+      const diastolic = pickNum(fd, 'Diastolic blood pressure', 'diastolic', 'diastolic_bp', 'Diastolic BP');
+      const weight = pickNum(fd, 'Weight', 'Weight (kg)', 'weight', 'Weight at Start of ART', 'Weight at Start of IPT', 'Weight at start of IPT');
+      const pulse = pickNum(fd, 'Pulse', 'pulse', 'pulseRate', 'Heart Rate');
+      const temp = pickNum(fd, 'Temperature (C)', 'temperature', 'temp');
+      if (systolic === null && diastolic === null && weight === null && pulse === null && temp === null) return;
+      const dayKey = new Date(e.date).toISOString().slice(0, 10);
+      const existing = vitalsByDay.get(dayKey);
+      vitalsByDay.set(dayKey, {
+        date: existing?.date || e.date,
+        systolic: existing?.systolic ?? systolic,
+        diastolic: existing?.diastolic ?? diastolic,
+        weight: existing?.weight ?? weight,
+        pulse: existing?.pulse ?? pulse,
+        spo2: existing?.spo2 ?? null,
+        temp: existing?.temp ?? temp,
+      });
+    });
+
+    const vitals = Array.from(vitalsByDay.values()).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+    const viralLoad = series(
+      'viralLoadValue',
+      'HIV VIRAL LOAD',
+      'HIV Viral Load (Quantitative)',
+      'Alphanumeric Viral Load Result',
+      'Viral Load at 32 to 36 Weeks GA',
+      'Viral Load at any Other Point During PMTCT',
+    );
+    if (viralLoad.length === 0 && patientRec?.nmrsMapping?.lastViralLoad != null) {
+      const vlVal = num(patientRec.nmrsMapping.lastViralLoad);
+      if (vlVal !== null) {
+        viralLoad.push({ date: patientRec.nmrsMapping.lastVlDate || new Date().toISOString(), value: vlVal });
+      }
+    }
+
+    const cd4 = series('cd4Value', 'CD4 COUNT', 'CD4 Absolute Count (cells/µL)', 'CD4 count at start of ART');
+    if (cd4.length === 0 && patientRec?.nmrsMapping?.lastCd4Count != null) {
+      const cd4Val = num(patientRec.nmrsMapping.lastCd4Count);
+      if (cd4Val !== null) {
+        cd4.push({ date: patientRec.nmrsMapping.artStartDate || new Date().toISOString(), value: cd4Val });
+      }
+    }
+
     const strip = events.map(({ formData, ...e }: any) => e);
     const counts: Record<string, number> = {};
     events.forEach((e: any) => { counts[e.program] = (counts[e.program] || 0) + 1; });
-    res.json({ success: true, data: { events: strip.reverse(), vitals, viralLoad: series('viralLoadValue', 'HIV VIRAL LOAD', 'HIV Viral Load (Quantitative)', 'Alphanumeric Viral Load Result'), cd4: series('cd4Value', 'CD4 COUNT', 'CD4 Absolute Count (cells/µL)', 'CD4 LFA RESULT'),
+    res.json({ success: true, data: { events: strip.reverse(), vitals, viralLoad, cd4,
       malariaPositives: events.filter((e: any) => e.formCode === 'NG_MALARIA_OPD_CASE_REGISTER' && String(e.formData?.mrdt_result).toUpperCase() === 'POSITIVE').map((e: any) => ({ date: e.date })),
       vaccinations: events.filter((e: any) => e.formCode === 'NG_EPI_VACCINATION_SESSION').map((e: any) => ({ date: e.date, antigens: e.formData?.antigens_administered || [] })),
       counts } });
@@ -279,12 +497,19 @@ router.get('/:program/dashboard', async (req, res) => {
       JOIN nmrs_form_schemas s ON s.id = e.form_schema_id JOIN patients pt ON pt.id = e.patient_id
       WHERE s.category IN (${catList(p.categories)}) AND s.form_code NOT IN (${junk()}) GROUP BY 1`);
 
-    const kpis: { label: string; value: string | number; hint?: string; tone?: string }[] = [
-      { label: 'Patients served', value: summary.patients, hint: 'unique, all-time' },
-      { label: 'Active (30 days)', value: summary.active30, hint: 'patients with a visit' },
-      { label: 'Encounters (30 days)', value: summary.last30 },
-      { label: 'Forms available', value: summary.forms },
-    ];
+    const kpis: { label: string; value: string | number; hint?: string; tone?: string }[] = p.id === 'hiv-art'
+      ? [
+          { label: 'Patients served', value: summary.patients, hint: 'unique, all-time' },
+          { label: 'Active on ART (TX_CURR)', value: summary.active30, hint: '≤ 28 days past next pickup', tone: 'success' },
+          { label: 'IIT (≥ 29 Days Missed)', value: summary.iitCount ?? 0, hint: 'interruption in treatment', tone: 'danger' },
+          { label: 'Forms available', value: summary.forms },
+        ]
+      : [
+          { label: 'Patients served', value: summary.patients, hint: 'unique, all-time' },
+          { label: 'Active (30 days)', value: summary.active30, hint: 'patients with a visit' },
+          { label: 'Encounters (30 days)', value: summary.last30 },
+          { label: 'Forms available', value: summary.forms },
+        ];
     let extra: any = {};
     const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—');
     const jsonCount = async (code: string, key: string, val: string) => {
@@ -298,7 +523,7 @@ router.get('/:program/dashboard', async (req, res) => {
       const supp = await prisma.nmrsPatientMapping.count({ where: { lastViralLoad: { not: null, lt: 1000 } } });
       const lowCd4 = await prisma.nmrsPatientMapping.count({ where: { lastCd4Count: { lt: 200 } } });
       const reg = await prisma.nmrsPatientMapping.groupBy({ by: ['currentRegimen'], where: { currentRegimen: { not: null } }, _count: { _all: true }, orderBy: { _count: { currentRegimen: 'desc' } }, take: 6 });
-      kpis.push({ label: 'On ART', value: onArt, tone: 'success' }, { label: 'VL suppression', value: pct(supp, vlDone), hint: `${supp}/${vlDone} with VL <1000`, tone: 'success' }, { label: 'CD4 < 200', value: lowCd4, tone: 'danger' });
+      kpis.push({ label: 'Cumulative Regimen Records', value: onArt, hint: 'ever initiated on ART' }, { label: 'VL suppression', value: pct(supp, vlDone), hint: `${supp}/${vlDone} with VL <1000`, tone: 'success' }, { label: 'CD4 < 200', value: lowCd4, tone: 'danger' });
       extra.distribution = { title: 'Regimen mix', data: reg.map((r) => ({ name: r.currentRegimen, value: r._count._all })) };
     } else if (p.id === 'tb-dots') {
       const [scr] = await q(Prisma.sql`SELECT COUNT(DISTINCT e.patient_id) AS n FROM nmrs_encounter_records e JOIN nmrs_form_schemas s ON s.id = e.form_schema_id WHERE s.form_code IN ('TB_SCREENING_FORM','PRESUMPTIVE_TB_REGISTER_FORM')`);
@@ -373,7 +598,17 @@ router.get('/:program/patients', async (req, res) => {
       const order = new Map(ids.map((r: any, i: number) => [r.id, i]));
       rows.sort((a, b) => (order.get(a.id) as number) - (order.get(b.id) as number));
     }
-    const data = (await decoratePatients(rows)).map((x) => ({ ...x, enrolled: !!x.programs[p.id], lastVisit: x.programs[p.id]?.last || null, encounters: x.programs[p.id]?.n || 0 }));
+    const artStatuses = p.id === 'hiv-art' ? await computeArtPatientStatuses(rows.map((r) => r.id)) : {};
+    const data = (await decoratePatients(rows)).map((x) => {
+      const art = artStatuses[x.id];
+      return {
+        ...x,
+        enrolled: !!x.programs[p.id],
+        lastVisit: x.programs[p.id]?.last || null,
+        encounters: x.programs[p.id]?.n || 0,
+        ...(art ? art : {}),
+      };
+    });
     res.json({ success: true, data });
   } catch (e) { fail(res, e); }
 });

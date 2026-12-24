@@ -524,14 +524,8 @@ export const isUserAuditorStaff = (user: any): boolean => {
     return true;
   }
 
-  // 3. Username or Name match (e.g. David Adeleke, Dr. Mrs. Chinyere Okoro)
-  if (username.includes('audit') || username === 'emp-012' || username === 'fin-0002') {
-    return true;
-  }
-  if (fullName.includes('adeleke') || (fullName.includes('david') && fullName.includes('adeleke'))) {
-    return true;
-  }
-  if (fullName.includes('okoro') || fullName.includes('chinyere')) {
+  // 3. Explicit audit username match only (never match common Nigerian names like "Chinyere" or "Okoro")
+  if (username.includes('audit')) {
     return true;
   }
 

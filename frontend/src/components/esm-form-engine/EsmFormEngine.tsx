@@ -79,10 +79,92 @@ export const EsmFormEngine: React.FC<EsmFormEngineProps> = ({
     return fields;
   }, [schema]);
 
+  // Smart schema-aware hydration: maps OpenMRS/imported human-readable keys, concepts, ISO dates & answer labels into schema field IDs
+  const hydrateValuesForSchema = useCallback((rawValues: Record<string, any>) => {
+    const normalized = normalizeLegacyFormData(rawValues || {}, patientContext);
+    const slugify = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const rawEntries = Object.entries(rawValues || {}).filter(([k, v]) => !k.startsWith('_') && v !== null && v !== undefined && v !== '');
+    const bySlug = new Map<string, any>();
+    rawEntries.forEach(([k, v]) => {
+      const sk = slugify(k);
+      if (sk && !bySlug.has(sk)) bySlug.set(sk, v);
+    });
+
+    const formatForField = (field: FormField, rawVal: any) => {
+      const rendering = String(field.questionOptions?.rendering || '').toLowerCase();
+      if (rendering === 'date' || rendering === 'datetime' || field.id.toLowerCase().includes('date')) {
+        if (typeof rawVal === 'string') {
+          const m = rawVal.match(/^(\d{4}-\d{2}-\d{2})/);
+          if (m) return m[1];
+        }
+      }
+      const answers = field.questionOptions?.answers;
+      if (Array.isArray(answers) && answers.length > 0 && typeof rawVal === 'string') {
+        const rv = rawVal.trim().toLowerCase();
+        const hit = answers.find((a: any) =>
+          String(a.concept || '').trim().toLowerCase() === rv ||
+          String(a.label || '').trim().toLowerCase() === rv
+        );
+        if (hit) return hit.concept ?? hit.label ?? rawVal;
+      }
+      return rawVal;
+    };
+
+    allRawFields.forEach((field) => {
+      const existing = normalized[field.id];
+      if (existing !== undefined && existing !== null && existing !== '') {
+        normalized[field.id] = formatForField(field, existing);
+        return;
+      }
+      const candidates = [
+        slugify(field.id),
+        slugify(field.label || ''),
+        slugify(field.questionOptions?.concept || ''),
+      ].filter(Boolean);
+      for (const c of candidates) {
+        if (bySlug.has(c)) {
+          normalized[field.id] = formatForField(field, bySlug.get(c));
+          return;
+        }
+      }
+      // Auto-populate visit_date / encounter_date from _encounterDate when editing historical records
+      if ((field.id === 'visit_date' || field.id === 'encounter_date' || field.id === 'date') && rawValues?._encounterDate) {
+        normalized[field.id] = formatForField(field, rawValues._encounterDate);
+      }
+    });
+
+    return normalized;
+  }, [allRawFields, patientContext]);
+
+  // Compute recorded observation items from initialValues that are NOT already bound to any schema field
+  const unmappedObservations = useMemo(() => {
+    if (!initialValues || Object.keys(initialValues).length === 0) return [];
+    const slugify = (s: string) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const schemaSlugs = new Set<string>();
+    allRawFields.forEach((f) => {
+      schemaSlugs.add(slugify(f.id));
+      if (f.label) schemaSlugs.add(slugify(f.label));
+      if (f.questionOptions?.concept) schemaSlugs.add(slugify(f.questionOptions.concept));
+    });
+    return Object.entries(initialValues)
+      .filter(([k, v]) => {
+        if (k.startsWith('_')) return false;
+        if (v === null || v === undefined || v === '') return false;
+        if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) return false;
+        return !schemaSlugs.has(slugify(k));
+      })
+      .map(([key, val]) => {
+        let display = Array.isArray(val) ? val.join(', ') : (typeof val === 'object' ? JSON.stringify(val) : String(val));
+        const isoMatch = display.match(/^(\d{4}-\d{2}-\d{2})T/);
+        if (isoMatch) display = isoMatch[1];
+        return { key, display };
+      });
+  }, [initialValues, allRawFields]);
+
   // Sync initialValues if changed & evaluate initial calculate expressions
   useEffect(() => {
     if (initialValues && Object.keys(initialValues).length > 0) {
-      const normalized = normalizeLegacyFormData(initialValues, patientContext);
+      const normalized = hydrateValuesForSchema(initialValues);
       allRawFields.forEach((field) => {
         const calcExpr = field.questionOptions?.calculate?.calculateExpression;
         if (calcExpr && (normalized[field.id] === undefined || normalized[field.id] === '')) {
@@ -98,7 +180,7 @@ export const EsmFormEngine: React.FC<EsmFormEngineProps> = ({
       });
       setFormValues((prev) => ({ ...prev, ...normalized }));
     }
-  }, [initialValues, patientContext, allRawFields]);
+  }, [initialValues, patientContext, allRawFields, hydrateValuesForSchema]);
 
   // Handle Field Value Change & Run Calculate Expressions
   const handleFieldChange = useCallback((fieldId: string, value: any) => {
@@ -623,6 +705,56 @@ export const EsmFormEngine: React.FC<EsmFormEngineProps> = ({
                 />
               ))}
             </Tabs>
+          )}
+
+          {unmappedObservations.length > 0 && (
+            <Paper
+              elevation={0}
+              sx={{
+                mb: 2.5,
+                p: 2,
+                borderRadius: 2,
+                bgcolor: '#f8fafc',
+                border: '1px solid #cbd5e1',
+              }}
+            >
+              <Box display="flex" alignItems="center" justifyContent="space-between" mb={1.25}>
+                <Typography variant="subtitle2" fontWeight={800} color="#0f172a">
+                  Recorded Encounter Data ({unmappedObservations.length} documented items)
+                </Typography>
+                <Chip
+                  size="small"
+                  label="Imported / Historical Observations"
+                  sx={{ bgcolor: '#e0f2fe', color: '#0369a1', fontWeight: 700, fontSize: '0.7rem' }}
+                />
+              </Box>
+              <Box
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', md: 'repeat(3, 1fr)' },
+                  gap: 1.25,
+                }}
+              >
+                {unmappedObservations.map((obs) => (
+                  <Box
+                    key={obs.key}
+                    sx={{
+                      p: 1.25,
+                      borderRadius: 1.5,
+                      bgcolor: '#ffffff',
+                      border: '1px solid #e2e8f0',
+                    }}
+                  >
+                    <Typography variant="caption" sx={{ color: '#64748b', fontWeight: 700, display: 'block', lineHeight: 1.2 }}>
+                      {obs.key}
+                    </Typography>
+                    <Typography variant="body2" sx={{ color: '#0f172a', fontWeight: 700, mt: 0.25, wordBreak: 'break-word' }}>
+                      {obs.display}
+                    </Typography>
+                  </Box>
+                ))}
+              </Box>
+            </Paper>
           )}
 
           {currentPage && (

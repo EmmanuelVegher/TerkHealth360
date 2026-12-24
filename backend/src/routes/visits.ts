@@ -1133,21 +1133,66 @@ router.post('/:id/return-to-doctor', authMiddleware, async (req: any, res, next)
 });
 
 /**
- * Automatic End-of-Day Outpatient Visit Close:
- * Closes outpatient visits sitting in MEDICATION_DISPENSED or RESULTS_AVAILABLE
- * for >= 12 hours (or from a previous calendar day) ONLY when zero pending
- * lab orders, radiology orders, or pharmacy prescriptions remain.
+ * Automatic End-of-Day Outpatient Cleanup:
+ * 1. Auto-ends stale Outpatient (OPD / AMBULATORY / EMERGENCY) Encounters from previous
+ *    calendar days (< startOfToday) as FINISHED so doctors' OPD desk stays clean each day,
+ *    even if Lab, Pharmacy, or Radiology orders are still pending in their own departments.
+ *    (Inpatient / Ward / ICU / Maternity admissions are NEVER auto-closed.)
+ * 2. Closes outpatient visits sitting in MEDICATION_DISPENSED or RESULTS_AVAILABLE
+ *    for >= 12 hours (or from a previous calendar day) when zero pending lab/radiology/pharmacy
+ *    orders remain.
  */
-export async function runEndOfDayVisitSweep(): Promise<{ closedCount: number }> {
+export async function runEndOfDayVisitSweep(): Promise<{ closedCount: number; endedOpdEncounters: number }> {
   try {
     const cutoff = new Date(Date.now() - 12 * 60 * 60 * 1000);
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
 
+    // 1. Auto-end prior-day Outpatient (non-INPATIENT) Encounters on the OPD desk
+    //    regardless of pending Pharmacy/Lab/Radiology orders (those orders remain active in their own queues).
+    const staleOpdResult = await prisma.encounter.updateMany({
+      where: {
+        class: { not: 'INPATIENT' },
+        status: { in: ['PLANNED', 'ARRIVED', 'TRIAGED', 'IN_PROGRESS'] },
+        createdAt: { lt: startOfToday },
+      },
+      data: {
+        status: 'FINISHED',
+        end: new Date(),
+      },
+    }).catch(() => ({ count: 0 }));
+
+    const endedOpdEncounters = staleOpdResult.count || 0;
+    if (endedOpdEncounters > 0) {
+      // Clear stale prior-day OPD queue entries (never touch IPD/ward queues)
+      await prisma.patientQueue.updateMany({
+        where: {
+          status: { in: ['WAITING', 'CALLED'] },
+          createdAt: { lt: startOfToday },
+          department: { notIn: ['IPD', 'INPATIENT', 'ICU', 'MATERNITY', 'LABOUR_WARD'] },
+        },
+        data: { status: 'COMPLETED', completedAt: new Date() },
+      }).catch(() => {});
+      console.log(`[Visits] End-of-day sweep auto-ended ${endedOpdEncounters} prior-day OPD encounter(s) (Inpatient wards untouched).`);
+    }
+
+    // 2. Close outpatient visits that have ZERO pending IN-HOUSE lab, radiology, or pharmacy work
+    //    (External-only lab referrals & out-of-stock external prescriptions do NOT hold the hospital visit open;
+    //    Inpatient/Maternity/Labour wards are strictly excluded)
     const candidates = await prisma.visit.findMany({
       where: {
         visitType: { notIn: ['INPATIENT', 'MATERNITY', 'LABOUR_DELIVERY'] },
-        status: { in: ['MEDICATION_DISPENSED', 'RESULTS_AVAILABLE'] },
+        status: {
+          in: [
+            'IN_CONSULTATION',
+            'WAITING_LAB',
+            'DIAGNOSTICS_ORDERED',
+            'WAITING_PHARMACY',
+            'PRESCRIPTION_ISSUED',
+            'MEDICATION_DISPENSED',
+            'RESULTS_AVAILABLE',
+          ],
+        },
         OR: [
           { updatedAt: { lt: cutoff } },
           { createdAt: { lt: startOfToday } },
@@ -1159,7 +1204,8 @@ export async function runEndOfDayVisitSweep(): Promise<{ closedCount: number }> 
 
     let closedCount = 0;
     for (const v of candidates) {
-      const [pendingLabs, pendingRads, pendingMeds] = await Promise.all([
+      const [pendingInHouseLabs, pendingRads, pendingInHouseMeds, pendingUnpaidInvoices] = await Promise.all([
+        // Only count IN-HOUSE hospital LabOrder rows (never external LabReferrals)
         prisma.labOrder.count({
           where: {
             patientId: v.patientId,
@@ -1174,34 +1220,60 @@ export async function runEndOfDayVisitSweep(): Promise<{ closedCount: number }> 
             status: { notIn: ['COMPLETED', 'REPORTED', 'CANCELLED'] },
           },
         }).catch(() => 0),
-        prisma.medicationRequest.count({
+        // Only count IN-HOUSE dispensable pharmacy items (exclude OUT_OF_STOCK_EXTERNAL & external purchase items)
+        prisma.pharmacyPrescriptionItem.count({
+          where: {
+            prescription: {
+              patientId: v.patientId,
+              orderedAt: { gte: v.createdAt },
+              status: { notIn: ['DISPENSED', 'COMPLETED', 'CANCELLED', 'EXTERNAL_PURCHASE'] },
+            },
+            status: { notIn: ['DISPENSED', 'CANCELLED', 'OUT_OF_STOCK_EXTERNAL', 'DISPENSED_EXTERNAL'] },
+            NOT: {
+              OR: [
+                { medication: { itemCode: 'EXT-PURCHASE-MED' } },
+                { clinicalIndication: { startsWith: 'External purchase:', mode: 'insensitive' } },
+              ],
+            },
+          },
+        }).catch(() => 0),
+        // Protect Billing Gate: NEVER auto-close a visit (especially Emergency retrospective billing) while unpaid hospital bills remain!
+        prisma.invoice.count({
           where: {
             patientId: v.patientId,
-            authoredOn: { gte: v.createdAt },
-            status: { in: ['ACTIVE', 'DRAFT'] },
+            createdAt: { gte: v.createdAt },
+            status: { in: ['ISSUED', 'UNPAID', 'PENDING', 'PARTIAL', 'PARTIALLY_PAID'] },
+            total: { gt: 0 },
           },
         }).catch(() => 0),
       ]);
 
-      if (pendingLabs === 0 && pendingRads === 0 && pendingMeds === 0) {
-        await autoAdvanceVisitToStatus(v.id, 'CLOSED', 'System (End-of-Day Auto-Close)').catch(async () => {
-          await prisma.visit.update({ where: { id: v.id }, data: { status: 'CLOSED' } });
-        });
-        await prisma.patientQueue.updateMany({
-          where: { visitId: v.id, status: { in: ['WAITING', 'CALLED'] } },
-          data: { status: 'COMPLETED', completedAt: new Date() },
-        }).catch(() => {});
-        closedCount++;
+      if (pendingInHouseLabs === 0 && pendingRads === 0 && pendingInHouseMeds === 0) {
+        if (pendingUnpaidInvoices > 0) {
+          // Clinical/ancillary work is finished, but unpaid consultation/registration/procedure bills remain — park at Billing Gate!
+          await autoAdvanceVisitToStatus(v.id, 'PAYMENT_PENDING', 'System (Awaiting Post-Treatment Billing Settlement)').catch(async () => {
+            await prisma.visit.update({ where: { id: v.id }, data: { status: 'PAYMENT_PENDING' } });
+          });
+        } else {
+          await autoAdvanceVisitToStatus(v.id, 'CLOSED', 'System (Auto-Closed — All Bills Settled & No Pending In-House Orders)').catch(async () => {
+            await prisma.visit.update({ where: { id: v.id }, data: { status: 'CLOSED' } });
+          });
+          await prisma.patientQueue.updateMany({
+            where: { visitId: v.id, status: { in: ['WAITING', 'CALLED'] } },
+            data: { status: 'COMPLETED', completedAt: new Date() },
+          }).catch(() => {});
+          closedCount++;
+        }
       }
     }
 
     if (closedCount > 0) {
       console.log(`[Visits] End-of-day sweep auto-closed ${closedCount} completed outpatient visit(s).`);
     }
-    return { closedCount };
+    return { closedCount, endedOpdEncounters };
   } catch (err) {
     console.error('[Visits] End-of-day sweep error:', err);
-    return { closedCount: 0 };
+    return { closedCount: 0, endedOpdEncounters: 0 };
   }
 }
 

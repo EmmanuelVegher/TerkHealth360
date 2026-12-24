@@ -21,6 +21,7 @@ import {
 } from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from 'react-query';
 import { api } from '../services/api';
+import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { alpha } from '@mui/material/styles';
@@ -681,6 +682,8 @@ const OPD = () => {
   };
   const [emrSummary, setEmrSummary] = useState<any>(null);
   const [labOrders, setLabOrders]   = useState<any[]>([]);
+  const [extResultTarget, setExtResultTarget] = useState<ExternalLabReferralTarget | null>(null);
+  const [patientAppointments, setPatientAppointments] = useState<any[]>([]);
   const [labCatalog, setLabCatalog] = useState<any[]>([]);
   const [pharmacyCatalog, setPharmacyCatalog] = useState<any[]>([]);
   const [loadingSummary, setLoadingSummary] = useState(false);
@@ -705,6 +708,52 @@ const OPD = () => {
   const [selectedTestId, setSelectedTestId] = useState('');
   const [labPriority, setLabPriority]   = useState('ROUTINE');
   const [orderingLab, setOrderingLab]   = useState(false);
+
+  // ── Follow-Up Appointment Scheduling State (Directly from OPD Workspace) ──
+  const [followUpDialogOpen, setFollowUpDialogOpen] = useState(false);
+  const [followUpDate, setFollowUpDate] = useState(() => {
+    const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  const [followUpTime, setFollowUpTime] = useState('09:00');
+  const [followUpDuration, setFollowUpDuration] = useState(20);
+  const [followUpServiceType, setFollowUpServiceType] = useState('Outpatient Department (OPD)');
+  const [followUpReason, setFollowUpReason] = useState('OPD Follow-Up Review (Lab / Radiology / Medication check)');
+  const [savingFollowUp, setSavingFollowUp] = useState(false);
+
+  const handleScheduleFollowUp = async () => {
+    const patId = selectedEncounter?.subject?.reference
+      ? selectedEncounter.subject.reference.replace('Patient/', '')
+      : ((selectedEncounter as any)?.patient?.id || '');
+    if (!patId || !followUpDate || !followUpTime) {
+      enqueueSnackbar('Please select a valid follow-up date and time.', { variant: 'warning' });
+      return;
+    }
+    setSavingFollowUp(true);
+    try {
+      const startIso = new Date(`${followUpDate}T${followUpTime}:00`).toISOString();
+      const res = await api.post('/appointments', {
+        patientId: patId,
+        staffId: (user as any)?.staff?.id || user?.staffId || undefined,
+        serviceType: followUpServiceType,
+        start: startIso,
+        duration: Number(followUpDuration) || 20,
+        appointmentType: 'RETURNING',
+        visitType: 'SCHEDULED',
+        reasonText: followUpReason || 'OPD Follow-Up Review',
+        comment: `Scheduled from OPD Workspace (${selectedEncounter?.id ? `OPD-${selectedEncounter.id.substring(0, 6).toUpperCase()}` : 'OPD'})`,
+        bypassConflict: true,
+      });
+      const aptNum = res.data?.appointmentNumber || 'Scheduled';
+      enqueueSnackbar(`📅 Follow-up appointment (${aptNum}) booked for ${followUpDate} at ${followUpTime} and synced to Appointments!`, { variant: 'success' });
+      setFollowUpDialogOpen(false);
+      api.get('/appointments', { params: { patientId: patId } }).then(r => setPatientAppointments(Array.isArray(r.data) ? r.data : [])).catch(() => {});
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to schedule follow-up appointment', { variant: 'error' });
+    } finally {
+      setSavingFollowUp(false);
+    }
+  };
 
   // ── Radiology Scan State ──────────────────────────────────────────────────
   const [radOrders, setRadOrders]             = useState<any[]>([]);
@@ -1030,15 +1079,17 @@ const OPD = () => {
   const fetchEmrData = async (patId: string) => {
     setLoadingSummary(true);
     try {
-      const [rs, ro, rref, rads] = await Promise.all([
+      const [rs, ro, rref, rads, rapts] = await Promise.all([
         api.get(`/emr/summary/${patId}`),
         api.get(`/lims/orders`, { params: { patientId: patId } }).catch(() => ({ data: [] })),
         api.get(`/lims/referrals`, { params: { mrn: patId } }).catch(() => ({ data: [] })),
-        api.get(`/radiology/orders`, { params: { patientId: patId } }).catch(() => ({ data: [] }))
+        api.get(`/radiology/orders`, { params: { patientId: patId } }).catch(() => ({ data: [] })),
+        api.get(`/appointments`, { params: { patientId: patId } }).catch(() => ({ data: [] }))
       ]);
       setEmrSummary(rs.data);
       setLabOrders(mergeLabOrdersAndReferrals(ro.data || [], rref.data || []));
       setRadOrders(rads.data || []);
+      setPatientAppointments(Array.isArray(rapts.data) ? rapts.data : []);
     } catch { enqueueSnackbar('Failed to load clinical data', { variant: 'error' }); }
     finally { setLoadingSummary(false); }
   };
@@ -2628,31 +2679,70 @@ const OPD = () => {
         PaperProps={{ sx: { width: { xs: '100%', sm: 580, md: 660 }, boxShadow: '-8px 0 32px rgba(0,0,0,0.12)' } }}
       >
         <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'background.default' }}>
-          {/* Workspace Header */}
-          <Box sx={{ p: 2.5, bgcolor: '#1a202c', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
-              <Avatar sx={{ bgcolor: AI_PRIMARY, width: 42, height: 42, fontWeight: 800 }}>
-                {selectedEncounter?.subject?.display?.substring(0,1) || '?'}
-              </Avatar>
-              <Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <Typography variant="h6" fontWeight={800} color="#fff">
-                    {selectedEncounter?.subject?.display}
+          {/* Workspace Header — Stacked cleanly: Patient Info + Utility Icons on top, Action Buttons below */}
+          <Box sx={{ px: 2.5, py: 2, bgcolor: '#1a202c', color: '#fff' }}>
+            {/* Row 1: Patient Info + Voice / OCR / Close Icons */}
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1.5, mb: 1.5 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
+                <Avatar sx={{ bgcolor: AI_PRIMARY, width: 42, height: 42, fontWeight: 800, flexShrink: 0 }}>
+                  {selectedEncounter?.subject?.display?.substring(0,1) || '?'}
+                </Avatar>
+                <Box sx={{ minWidth: 0 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography variant="h6" fontWeight={800} color="#fff" sx={{ lineHeight: 1.2 }}>
+                      {selectedEncounter?.subject?.display}
+                    </Typography>
+                    <Chip
+                      icon={<AutoAwesome sx={{ fontSize: '12px !important', color: '#63e6be' }} />}
+                      label="OpenMed CDS"
+                      size="small"
+                      sx={{ bgcolor: 'rgba(99, 230, 190, 0.15)', color: '#63e6be', fontWeight: 800, fontSize: '0.65rem', height: 20 }}
+                    />
+                  </Box>
+                  <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.72)', display: 'block', mt: 0.3 }}>
+                    OPD Case: {selectedEncounter?.id ? `OPD-${selectedEncounter.id.substring(0, 6).toUpperCase()}` : 'N/A'} · Type: {selectedEncounter?.class?.code || 'Ambulatory'}
                   </Typography>
-                  <Chip
-                    icon={<AutoAwesome sx={{ fontSize: '12px !important', color: '#63e6be' }} />}
-                    label="OpenMed CDS"
-                    size="small"
-                    sx={{ bgcolor: 'rgba(99, 230, 190, 0.15)', color: '#63e6be', fontWeight: 800, fontSize: '0.65rem', height: 20 }}
-                  />
                 </Box>
-                <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.7)', display: 'block' }}>
-                  OPD Case: {selectedEncounter?.id ? `OPD-${selectedEncounter.id.substring(0, 6).toUpperCase()}` : 'N/A'} · Type: {selectedEncounter?.class?.code || 'Ambulatory'}
-                </Typography>
               </Box>
+
+              <Stack direction="row" spacing={0.8} alignItems="center" sx={{ flexShrink: 0 }}>
+                {/* Voice Mic Action Button */}
+                {voiceSupported && (
+                  <Tooltip title={isListening ? "Stop Voice Transcription" : "Start Voice Consultation Dictation"}>
+                    <IconButton
+                      size="small"
+                      onClick={isListening ? stopVoice : startVoice}
+                      sx={{
+                        color: isListening ? '#fbbf24' : '#fff',
+                        bgcolor: isListening ? 'rgba(251,191,36,0.2)' : 'rgba(255,255,255,0.1)',
+                        border: isListening ? '1.5px solid #fbbf24' : '1px solid rgba(255,255,255,0.2)',
+                      }}
+                    >
+                      {isListening ? <GraphicEq fontSize="small" /> : <Mic fontSize="small" />}
+                    </IconButton>
+                  </Tooltip>
+                )}
+                {/* OCR Document Scan Button */}
+                <Box component="label" htmlFor="ocr-scan-input-drawer">
+                  <IconButton
+                    component="span"
+                    size="small"
+                    disabled={scanLoading}
+                    sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)' }}
+                    title="Scan paper note (OCR)"
+                  >
+                    {scanLoading ? <CircularProgress size={16} sx={{ color: '#fbbf24' }} /> : <DocumentScanner fontSize="small" />}
+                  </IconButton>
+                  <input id="ocr-scan-input-drawer" type="file" accept="image/*" style={{ display: 'none' }} onChange={handleScanUpload} />
+                </Box>
+                <IconButton size="small" onClick={() => setDrawerOpen(false)} sx={{ color: '#fff' }}>
+                  <Close />
+                </IconButton>
+              </Stack>
             </Box>
 
-            <Stack direction="row" spacing={1} alignItems="center">
+            {/* Row 2: Action Buttons cleanly placed below Patient Info */}
+            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ pt: 1.2, borderTop: '1px solid rgba(255,255,255,0.12)' }}>
               {/* Full EMR History Button */}
               <Button
                 size="small"
@@ -2666,14 +2756,36 @@ const OPD = () => {
                   bgcolor: '#7950f2',
                   color: '#fff',
                   fontWeight: 800,
-                  fontSize: '0.75rem',
+                  fontSize: '0.74rem',
                   textTransform: 'none',
                   borderRadius: 2,
+                  px: 1.5,
                   boxShadow: '0 2px 10px rgba(121,80,242,0.3)',
                   '&:hover': { bgcolor: '#6741d9' }
                 }}
               >
                 Full EMR History
+              </Button>
+
+              {/* Schedule Next / Follow-Up Appointment Button */}
+              <Button
+                size="small"
+                variant="contained"
+                startIcon={<EventNote fontSize="small" />}
+                onClick={() => setFollowUpDialogOpen(true)}
+                sx={{
+                  bgcolor: '#0284c7',
+                  color: '#fff',
+                  fontWeight: 800,
+                  fontSize: '0.74rem',
+                  textTransform: 'none',
+                  borderRadius: 2,
+                  px: 1.5,
+                  boxShadow: '0 2px 10px rgba(2,132,199,0.3)',
+                  '&:hover': { bgcolor: '#0369a1' }
+                }}
+              >
+                Next Appointment
               </Button>
 
               {/* Complete Consultation Button */}
@@ -2687,14 +2799,35 @@ const OPD = () => {
                   bgcolor: '#10b981',
                   color: '#fff',
                   fontWeight: 900,
-                  fontSize: '0.78rem',
+                  fontSize: '0.74rem',
                   textTransform: 'none',
                   borderRadius: 2,
+                  px: 1.5,
                   boxShadow: '0 2px 10px rgba(16,185,129,0.3)',
                   '&:hover': { bgcolor: '#059669' }
                 }}
               >
                 {completingConsultation ? 'Completing...' : '🏁 End Consultation'}
+              </Button>
+
+              {/* Doctor-to-Doctor Transfer Button */}
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<SwapHoriz fontSize="small" />}
+                onClick={handleOpenTransfer}
+                sx={{
+                  color: '#fff',
+                  borderColor: 'rgba(255,255,255,0.4)',
+                  fontWeight: 800,
+                  fontSize: '0.74rem',
+                  textTransform: 'none',
+                  borderRadius: 2,
+                  px: 1.5,
+                  '&:hover': { borderColor: '#fff', bgcolor: 'rgba(255,255,255,0.1)' }
+                }}
+              >
+                Transfer Patient
               </Button>
 
               {/* Declare Deceased Button */}
@@ -2707,67 +2840,16 @@ const OPD = () => {
                     color: '#fca5a5',
                     borderColor: 'rgba(239, 68, 68, 0.5)',
                     fontWeight: 800,
-                    fontSize: '0.78rem',
+                    fontSize: '0.74rem',
                     textTransform: 'none',
                     borderRadius: 2,
+                    px: 1.5,
                     '&:hover': { borderColor: '#ef4444', bgcolor: 'rgba(239, 68, 68, 0.15)', color: '#fff' }
                   }}
                 >
                   Declare Deceased
                 </Button>
               )}
-
-              {/* Doctor-to-Doctor Transfer Button */}
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<SwapHoriz fontSize="small" />}
-                onClick={handleOpenTransfer}
-                sx={{
-                  color: '#fff',
-                  borderColor: 'rgba(255,255,255,0.4)',
-                  fontWeight: 800,
-                  fontSize: '0.75rem',
-                  textTransform: 'none',
-                  borderRadius: 2,
-                  '&:hover': { borderColor: '#fff', bgcolor: 'rgba(255,255,255,0.1)' }
-                }}
-              >
-                Transfer Patient
-              </Button>
-
-              {/* Voice Mic Action Button */}
-              {voiceSupported && (
-                <Tooltip title={isListening ? "Stop Voice Transcription" : "Start Voice Consultation Dictation"}>
-                  <IconButton
-                    size="small"
-                    onClick={isListening ? stopVoice : startVoice}
-                    sx={{
-                      color: isListening ? '#fbbf24' : '#fff',
-                      bgcolor: isListening ? 'rgba(251,191,36,0.2)' : 'rgba(255,255,255,0.1)',
-                      border: isListening ? '1.5px solid #fbbf24' : '1px solid rgba(255,255,255,0.2)',
-                    }}
-                  >
-                    {isListening ? <GraphicEq fontSize="small" /> : <Mic fontSize="small" />}
-                  </IconButton>
-                </Tooltip>
-              )}
-              {/* OCR Document Scan Button */}
-              <Box component="label" htmlFor="ocr-scan-input-drawer">
-                <IconButton
-                  component="span"
-                  size="small"
-                  disabled={scanLoading}
-                  sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)' }}
-                  title="Scan paper note (OCR)"
-                >
-                  {scanLoading ? <CircularProgress size={16} sx={{ color: '#fbbf24' }} /> : <DocumentScanner fontSize="small" />}
-                </IconButton>
-                <input id="ocr-scan-input-drawer" type="file" accept="image/*" style={{ display: 'none' }} onChange={handleScanUpload} />
-              </Box>
-              <IconButton onClick={() => setDrawerOpen(false)} sx={{ color: '#fff' }}>
-                <Close />
-              </IconButton>
             </Stack>
           </Box>
 
@@ -2860,6 +2942,124 @@ const OPD = () => {
                           </Stack>
                         ) : (
                           <Alert severity="info" sx={{ borderRadius: 2 }}>No triage vitals recorded for this visit yet.</Alert>
+                        );
+                      })()}
+                    </Box>
+
+                    {/* Compact Patient Appointments & Adherence Card */}
+                    <Box>
+                      {(() => {
+                        const nowMs = Date.now();
+                        const sortedApts = [...patientAppointments].sort(
+                          (a, b) => new Date(b.start || b.createdAt || 0).getTime() - new Date(a.start || a.createdAt || 0).getTime()
+                        );
+                        const upcomingApts = patientAppointments
+                          .filter(a => ['BOOKED', 'PENDING'].includes(String(a.status || '').toUpperCase()) && new Date(a.start).getTime() >= nowMs - 60 * 60 * 1000)
+                          .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+                        const nextApt = upcomingApts[0] || null;
+                        const attendedCount = patientAppointments.filter(a => ['FULFILLED', 'ARRIVED', 'CHECKED_IN', 'COMPLETED'].includes(String(a.status || '').toUpperCase())).length;
+                        const missedCount = patientAppointments.filter(a => {
+                          const st = String(a.status || '').toUpperCase();
+                          if (st === 'NOSHOW' || st === 'NO_SHOW') return true;
+                          return ['BOOKED', 'PENDING'].includes(st) && new Date(a.start).getTime() < nowMs - 24 * 60 * 60 * 1000;
+                        }).length;
+                        const evaluated = attendedCount + missedCount;
+                        const compliancePct = evaluated > 0 ? Math.round((attendedCount / evaluated) * 100) : null;
+
+                        return (
+                          <Card variant="outlined" sx={{ p: 2, borderRadius: 2.5, border: `1px solid ${alpha('#0284c7', 0.2)}` }}>
+                            <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1.2} flexWrap="wrap" gap={1}>
+                              <Stack direction="row" spacing={1} alignItems="center">
+                                <EventNote sx={{ color: '#0284c7', fontSize: 19 }} />
+                                <Typography variant="subtitle2" fontWeight={800} color="#0f172a">
+                                  Patient Appointments &amp; Adherence ({patientAppointments.length})
+                                </Typography>
+                              </Stack>
+                              <Stack direction="row" spacing={0.8} alignItems="center">
+                                {compliancePct !== null ? (
+                                  <Chip
+                                    size="small"
+                                    label={missedCount > 0 ? `Adherence: ${compliancePct}% (${missedCount} Missed)` : `Adherence: ${compliancePct}%`}
+                                    color={compliancePct >= 80 ? 'success' : compliancePct >= 50 ? 'warning' : 'error'}
+                                    sx={{ fontWeight: 800, fontSize: '0.66rem', height: 22 }}
+                                  />
+                                ) : (
+                                  <Chip
+                                    size="small"
+                                    label={patientAppointments.length > 0 ? 'Upcoming Scheduled' : 'No History'}
+                                    color="info"
+                                    variant="outlined"
+                                    sx={{ fontWeight: 700, fontSize: '0.66rem', height: 22 }}
+                                  />
+                                )}
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  startIcon={<Add sx={{ fontSize: 14 }} />}
+                                  onClick={() => setFollowUpDialogOpen(true)}
+                                  sx={{ textTransform: 'none', fontWeight: 800, fontSize: '0.7rem', py: 0.2, px: 1, borderRadius: 1.5 }}
+                                >
+                                  Book Next
+                                </Button>
+                              </Stack>
+                            </Stack>
+
+                            {nextApt && (
+                              <Alert severity="info" icon={<EventNote fontSize="small" />} sx={{ mb: 1.2, py: 0.4, borderRadius: 2 }}>
+                                <Typography variant="caption" fontWeight={800} display="block">
+                                  Next Upcoming: {new Date(nextApt.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · {nextApt.serviceType || 'OPD'}
+                                </Typography>
+                                {nextApt.reasonText && (
+                                  <Typography variant="caption" color="text.secondary">{nextApt.reasonText}</Typography>
+                                )}
+                              </Alert>
+                            )}
+
+                            {sortedApts.length === 0 ? (
+                              <Typography variant="caption" color="text.secondary">
+                                No appointments recorded for this patient yet. Use <strong>Book Next</strong> to schedule a follow-up visit.
+                              </Typography>
+                            ) : (
+                              <Stack spacing={0.8}>
+                                {sortedApts.slice(0, 4).map((apt: any) => {
+                                  const st = String(apt.status || 'BOOKED').toUpperCase();
+                                  const isMissed = st === 'NOSHOW' || st === 'NO_SHOW' || (['BOOKED', 'PENDING'].includes(st) && new Date(apt.start).getTime() < nowMs - 24 * 60 * 60 * 1000);
+                                  const isDone = ['FULFILLED', 'ARRIVED', 'CHECKED_IN', 'COMPLETED'].includes(st);
+                                  return (
+                                    <Box
+                                      key={apt.id}
+                                      sx={{
+                                        px: 1.4,
+                                        py: 0.9,
+                                        borderRadius: 1.8,
+                                        bgcolor: '#f8fafc',
+                                        border: '1px solid #e2e8f0',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        gap: 1,
+                                      }}
+                                    >
+                                      <Box sx={{ minWidth: 0 }}>
+                                        <Typography variant="caption" fontWeight={800} color="text.primary" display="block" noWrap>
+                                          {new Date(apt.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · {apt.serviceType || 'OPD'}
+                                        </Typography>
+                                        <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                                          {apt.appointmentNumber || 'APT'} {apt.reasonText ? `· ${apt.reasonText}` : ''}
+                                        </Typography>
+                                      </Box>
+                                      <Chip
+                                        size="small"
+                                        label={isMissed ? 'MISSED' : st}
+                                        color={isDone ? 'success' : isMissed ? 'error' : st === 'CANCELLED' ? 'default' : 'primary'}
+                                        sx={{ fontWeight: 800, fontSize: '0.62rem', height: 20, flexShrink: 0 }}
+                                      />
+                                    </Box>
+                                  );
+                                })}
+                              </Stack>
+                            )}
+                          </Card>
                         );
                       })()}
                     </Box>
@@ -3809,13 +4009,39 @@ const OPD = () => {
                                   </Box>
                                 </Stack>
 
-                                <Stack direction="row" spacing={1} alignItems="center">
+                                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
                                   {o.isExternalReferral ? (
                                     <Chip label="EXTERNAL LAB" size="small" color="warning" variant="outlined" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
                                   ) : (
                                     <Chip label={o.priority || 'ROUTINE'} size="small" variant="outlined" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
                                   )}
                                   <Chip label={o.status || 'PENDING'} size="small" color={o.status === 'COMPLETED' ? 'success' : 'warning'} sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
+                                  {o.isExternalReferral && o.referralId && (
+                                    <Button
+                                      size="small"
+                                      variant="contained"
+                                      onClick={() => setExtResultTarget({
+                                        referralId: o.referralId,
+                                        orderNumber: o.orderNumber,
+                                        testName: o.items?.[0]?.testName || 'External Lab Test',
+                                        referredTo: o.referredTo,
+                                        patientName: selectedEncounter?.subject?.display || '',
+                                        existingResult: o.resultSummary || '',
+                                      })}
+                                      sx={{
+                                        bgcolor: o.status === 'COMPLETED' ? '#0284c7' : '#047857',
+                                        '&:hover': { bgcolor: o.status === 'COMPLETED' ? '#0369a1' : '#065f46' },
+                                        textTransform: 'none',
+                                        fontWeight: 800,
+                                        fontSize: '0.68rem',
+                                        py: 0.25,
+                                        px: 1.2,
+                                        borderRadius: 1.5,
+                                      }}
+                                    >
+                                      {o.status === 'COMPLETED' ? 'Update Result' : 'Enter External Result'}
+                                    </Button>
+                                  )}
                                 </Stack>
                               </Box>
 
@@ -4717,6 +4943,156 @@ const OPD = () => {
         onClose={() => setEmrHistoryDialogOpen(false)}
         patientId={emrHistoryPatientId}
         patientData={emrHistoryPatientData}
+      />
+
+      {/* ── Schedule Next / Follow-Up Appointment Dialog (Syncs to /appointments) ── */}
+      <Dialog
+        open={followUpDialogOpen}
+        onClose={() => setFollowUpDialogOpen(false)}
+        maxWidth="sm"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 800, bgcolor: '#f0f9ff', borderBottom: '1px solid #bae6fd', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <EventNote color="primary" />
+            <Typography variant="h6" fontWeight={800}>Schedule Follow-Up Appointment</Typography>
+          </Stack>
+          <IconButton size="small" onClick={() => setFollowUpDialogOpen(false)}><Close fontSize="small" /></IconButton>
+        </DialogTitle>
+        <DialogContent dividers sx={{ p: 3 }}>
+          <Stack spacing={2.2}>
+            <Alert severity="info" sx={{ borderRadius: 2 }}>
+              Booking a return visit for <strong>{selectedEncounter?.subject?.display || 'Patient'}</strong>. This appointment will automatically appear on the <strong>Appointments</strong> page (`/appointments`).
+            </Alert>
+
+            <Box>
+              <Typography variant="caption" fontWeight={700} color="text.secondary" display="block" mb={0.8}>
+                Quick Follow-Up Preset:
+              </Typography>
+              <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                {[
+                  { label: 'In 3 Days', days: 3 },
+                  { label: 'In 1 Week', days: 7 },
+                  { label: 'In 2 Weeks', days: 14 },
+                  { label: 'In 1 Month', days: 30 },
+                ].map(p => (
+                  <Chip
+                    key={p.label}
+                    label={p.label}
+                    size="small"
+                    clickable
+                    color="primary"
+                    variant="outlined"
+                    onClick={() => {
+                      const d = new Date(Date.now() + p.days * 24 * 60 * 60 * 1000);
+                      setFollowUpDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+                    }}
+                    sx={{ fontWeight: 700 }}
+                  />
+                ))}
+              </Stack>
+            </Box>
+
+            <Grid container spacing={2}>
+              <Grid item xs={12} sm={6}>
+                <TextField
+                  label="Follow-Up Date *"
+                  type="date"
+                  fullWidth
+                  size="small"
+                  InputLabelProps={{ shrink: true }}
+                  value={followUpDate}
+                  onChange={e => setFollowUpDate(e.target.value)}
+                />
+              </Grid>
+              <Grid item xs={12} sm={6}>
+                <TextField
+                  label="Appointment Time *"
+                  type="time"
+                  fullWidth
+                  size="small"
+                  InputLabelProps={{ shrink: true }}
+                  value={followUpTime}
+                  onChange={e => setFollowUpTime(e.target.value)}
+                />
+              </Grid>
+            </Grid>
+
+            <Grid container spacing={2}>
+              <Grid item xs={12} sm={8}>
+                <TextField
+                  label="Clinic / Department"
+                  select
+                  fullWidth
+                  size="small"
+                  value={followUpServiceType}
+                  onChange={e => setFollowUpServiceType(e.target.value)}
+                >
+                  {[
+                    'Outpatient Department (OPD)',
+                    'General Medicine Clinic',
+                    'Surgical Follow-Up Clinic',
+                    'Antenatal / Maternity Clinic (ANC)',
+                    'Paediatrics Clinic',
+                    'Cardiology / Hypertension Clinic',
+                    'Dental Clinic',
+                    'Eye Clinic (Ophthalmology)',
+                    'Physiotherapy & Rehab',
+                  ].map(dept => (
+                    <MenuItem key={dept} value={dept}>{dept}</MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              <Grid item xs={12} sm={4}>
+                <TextField
+                  label="Duration (mins)"
+                  type="number"
+                  fullWidth
+                  size="small"
+                  value={followUpDuration}
+                  onChange={e => setFollowUpDuration(Number(e.target.value) || 15)}
+                />
+              </Grid>
+            </Grid>
+
+            <TextField
+              label="Reason / Clinical Follow-Up Note"
+              multiline
+              rows={2}
+              fullWidth
+              size="small"
+              value={followUpReason}
+              onChange={e => setFollowUpReason(e.target.value)}
+              placeholder="e.g., Review Chest X-Ray & FBC results, evaluate response to medication..."
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setFollowUpDialogOpen(false)} disabled={savingFollowUp} sx={{ fontWeight: 700, textTransform: 'none' }}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="primary"
+            startIcon={savingFollowUp ? <CircularProgress size={16} color="inherit" /> : <EventNote />}
+            onClick={handleScheduleFollowUp}
+            disabled={savingFollowUp}
+            sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2, px: 2.5 }}
+          >
+            {savingFollowUp ? 'Booking...' : 'Confirm & Save Appointment'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <ExternalLabResultDialog
+        open={Boolean(extResultTarget)}
+        referral={extResultTarget}
+        onClose={() => setExtResultTarget(null)}
+        onSaved={() => {
+          const patId = selectedEncounter?.subject?.reference?.replace('Patient/', '');
+          if (patId) fetchEmrData(patId);
+        }}
       />
     </Box>
   );

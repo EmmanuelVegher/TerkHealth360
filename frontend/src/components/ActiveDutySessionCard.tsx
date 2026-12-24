@@ -372,14 +372,16 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
                 </IconButton>
               </Tooltip>
               <Tooltip title="Refresh Status">
-                <IconButton
-                  size="small"
-                  onClick={() => attendance.refreshStatus()}
-                  disabled={attendance.loading}
-                  sx={{ color: 'rgba(255,255,255,0.6)', p: 0.4, '&:hover': { color: '#fff', bgcolor: 'rgba(255,255,255,0.1)' } }}
-                >
-                  <Refresh sx={{ fontSize: '0.85rem', animation: attendance.loading ? 'spin 1s linear infinite' : 'none' }} />
-                </IconButton>
+                <span>
+                  <IconButton
+                    size="small"
+                    onClick={() => attendance.refreshStatus()}
+                    disabled={attendance.loading}
+                    sx={{ color: 'rgba(255,255,255,0.6)', p: 0.4, '&:hover': { color: '#fff', bgcolor: 'rgba(255,255,255,0.1)' } }}
+                  >
+                    <Refresh sx={{ fontSize: '0.85rem', animation: attendance.loading ? 'spin 1s linear infinite' : 'none' }} />
+                  </IconButton>
+                </span>
               </Tooltip>
             </Box>
           </Box>

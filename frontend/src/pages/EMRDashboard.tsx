@@ -16,7 +16,7 @@ import {
   MedicalServices, Science, Receipt, Launch, MonitorHeart, Air, Scale,
   FitnessCenter, RestartAlt, FilterAlt, Close, CloudSync, SyncAlt, HealthAndSafety,
   Edit, CloudDownload, Assignment, LibraryBooks, Storage, Description, Check, ExpandMore, Sync,
-  FolderShared, PersonalVideo,
+  FolderShared, PersonalVideo, EventNote,
 } from '@mui/icons-material';
 import {
   ResponsiveContainer, AreaChart, Area, LineChart, Line, BarChart, Bar,
@@ -24,6 +24,7 @@ import {
 } from 'recharts';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
+import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
 import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import PatientLongitudinal from './clinics/PatientLongitudinal';
 import { useSnackbar } from 'notistack';
@@ -219,7 +220,10 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
   const [timeline, setTimeline] = useState<any[]>([]);
   const [loadingEMR, setLoadingEMR] = useState(false);
   const [labOrders, setLabOrders] = useState<any[]>([]);
+  const [extResultTarget, setExtResultTarget] = useState<ExternalLabReferralTarget | null>(null);
   const [radOrders, setRadOrders] = useState<any[]>([]);
+  const [patientAppointments, setPatientAppointments] = useState<any[]>([]);
+  const [appointmentClinicFilter, setAppointmentClinicFilter] = useState<string>('ALL');
   const [radViewerOpen, setRadViewerOpen] = useState(false);
   const [selectedRadViewerOrder, setSelectedRadViewerOrder] = useState<any | null>(null);
   const [prescriptions, setPrescriptions] = useState<any[]>([]);
@@ -578,13 +582,14 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
   const loadEMR = async (patId: string, silent = false) => {
     if (!silent) setLoadingEMR(true);
     try {
-      const [resSummary, resTimeline, resLabs, resLabRefs, resRad, resRx, resEnc, resDental, resNmrsSummary, resNmrsSchemas] = await Promise.allSettled([
+      const [resSummary, resTimeline, resLabs, resLabRefs, resRad, resRx, resApts, resEnc, resDental, resNmrsSummary, resNmrsSchemas] = await Promise.allSettled([
         api.get(`/emr/summary/${patId}`),
         api.get(`/emr/timeline/${patId}`),
         api.get(`/lims/orders?patientId=${patId}`),
         api.get(`/lims/referrals?mrn=${patId}`),
         api.get(`/radiology/orders?patientId=${patId}`),
         api.get(`/pharmacy/prescriptions?patientId=${patId}`),
+        api.get(`/appointments?patientId=${patId}`),
         api.get(`/fhir/Encounter?patient=${patId}`),
         api.get(`/dental/encounters?patientId=${patId}`),
         api.get(`/nmrs/patients/${patId}/summary`),
@@ -600,6 +605,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
       }
       if (resRad.status === 'fulfilled') setRadOrders(resRad.value.data || []);
       if (resRx.status === 'fulfilled') setPrescriptions(resRx.value.data || []);
+      if (resApts.status === 'fulfilled') setPatientAppointments(Array.isArray(resApts.value.data) ? resApts.value.data : []);
       if (resEnc.status === 'fulfilled') {
         const raw = resEnc.value.data;
         const list = raw?.entry ? raw.entry.map((e: any) => e.resource) : (Array.isArray(raw) ? raw : []);
@@ -757,6 +763,137 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
   }, [emrData]);
 
   // Unified Prescriptions list (merges Outpatient Pharmacy & Specialty Clinic Medication Requests)
+  // Holistic Appointments List: merges /api/appointments + Specialty Clinics (HIV/ART NMRS, TB, EPI, ANC/Maternity, Dental)
+  const unifiedAppointmentsList = useMemo(() => {
+    const items: any[] = [];
+    const seenKeys = new Set<string>();
+    const allEncounterDatesMs: number[] = [
+      ...(encounters || []).map((e: any) => new Date(e.period?.start || e.start || e.createdAt || 0).getTime()),
+      ...(emrData?.consultationNotes || []).map((c: any) => new Date(c.createdAt || 0).getTime()),
+      ...(nmrsSummary?.encounters || []).map((e: any) => new Date(e.encounterDate || e.createdAt || 0).getTime()),
+      ...(emrData?.ancRecords || []).map((a: any) => new Date(a.visitDate || a.createdAt || 0).getTime()),
+      ...(dentalEncounters || []).map((d: any) => new Date(d.encounterDate || d.createdAt || 0).getTime()),
+    ].filter(ms => !isNaN(ms) && ms > 0);
+
+    const hasAttendedAround = (targetMs: number, createdMs: number) =>
+      allEncounterDatesMs.some(
+        ms => ms > createdMs + 12 * 60 * 60 * 1000 && Math.abs(ms - targetMs) <= 7 * 24 * 60 * 60 * 1000
+      );
+
+    const normalizeClinicSource = (serviceType?: string, aptType?: string) => {
+      const s = `${serviceType || ''} ${aptType || ''}`.toLowerCase();
+      if (s.includes('hiv') || s.includes('art') || s.includes('pepfar') || s.includes('nmrs')) return 'HIV / ART Clinic';
+      if (s.includes('tb') || s.includes('dots') || s.includes('chest')) return 'TB & Chest Clinic';
+      if (s.includes('malaria')) return 'Malaria Clinic';
+      if (s.includes('immun') || s.includes('epi') || s.includes('vaccin')) return 'Immunization (EPI)';
+      if (s.includes('polio') || s.includes('afp')) return 'Polio / AFP';
+      if (s.includes('anc') || s.includes('antenatal') || s.includes('matern') || s.includes('pmtct')) return 'ANC & Maternity';
+      if (s.includes('family planning')) return 'Family Planning';
+      if (s.includes('dental') || s.includes('odonto')) return 'Dental Clinic';
+      if (s.includes('eye') || s.includes('ophthal')) return 'Eye Clinic';
+      if (s.includes('physio') || s.includes('rehab')) return 'Physiotherapy & Rehab';
+      if (s.includes('surg')) return 'Surgical Clinic';
+      return serviceType || 'Outpatient Department (OPD)';
+    };
+
+    const addItem = (item: any) => {
+      const dt = new Date(item.start);
+      if (isNaN(dt.getTime())) return;
+      const ymd = dt.toISOString().slice(0, 10);
+      const key = `${ymd}::${(item.clinicSource || 'opd').toLowerCase()}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      items.push(item);
+    };
+
+    // 1. Primary PostgreSQL /api/appointments records
+    (patientAppointments || []).forEach((apt: any) => {
+      const clinicSource = normalizeClinicSource(apt.serviceType, apt.appointmentType);
+      addItem({
+        ...apt,
+        clinicSource,
+        isSpecialtySynced: clinicSource !== 'Outpatient Department (OPD)',
+      });
+    });
+
+    // 2. Specialty Clinics / NMRS Encounters (HIV/ART, TB, Malaria, EPI, MCH, etc.)
+    const nextDateFieldKeys = [
+      'nextAppointmentDate', 'next_appointment_date', 'nextVisitDate', 'next_visit_date',
+      'returnDate', 'return_date', 'followUpDate', 'follow_up_date', 'nextRefillDate', 'next_refill_date',
+    ];
+    (nmrsSummary?.encounters || []).forEach((ne: any) => {
+      const fd = ne?.formData && typeof ne.formData === 'object' ? ne.formData : {};
+      let rawNextDate: any = ne.nextAppointmentDate || ne.nextVisitDate || null;
+      if (!rawNextDate) {
+        for (const k of nextDateFieldKeys) {
+          if (fd[k]) { rawNextDate = fd[k]; break; }
+        }
+      }
+      if (!rawNextDate) return;
+      const parsed = new Date(rawNextDate);
+      if (isNaN(parsed.getTime())) return;
+      const encMs = new Date(ne.encounterDate || ne.createdAt || 0).getTime();
+      const attended = hasAttendedAround(parsed.getTime(), encMs);
+      const clinicName = ne.formName || ne.encounterType || 'Specialty Clinic (NMRS)';
+      const clinicSource = normalizeClinicSource(clinicName, 'SPECIALIST');
+      addItem({
+        id: `nmrs-apt-${ne.id}`,
+        appointmentNumber: `SPC-${String(ne.id || '').slice(0, 6).toUpperCase()}`,
+        start: parsed.toISOString(),
+        serviceType: clinicSource,
+        clinicSource,
+        appointmentType: 'SPECIALIST',
+        reasonText: `Follow-up from ${clinicName}`,
+        status: attended ? 'ATTENDED' : 'BOOKED',
+        isSpecialtySynced: true,
+      });
+    });
+
+    // 3. ANC & Maternity Records (nextVisitDate)
+    (emrData?.ancRecords || []).forEach((anc: any) => {
+      const rawNext = anc.nextVisitDate || anc.nextAppointment || anc.followUpDate;
+      if (!rawNext) return;
+      const parsed = new Date(rawNext);
+      if (isNaN(parsed.getTime())) return;
+      const encMs = new Date(anc.visitDate || anc.createdAt || 0).getTime();
+      const attended = hasAttendedAround(parsed.getTime(), encMs);
+      addItem({
+        id: `anc-apt-${anc.id}`,
+        appointmentNumber: `ANC-${String(anc.id || '').slice(0, 6).toUpperCase()}`,
+        start: parsed.toISOString(),
+        serviceType: 'ANC & Maternity',
+        clinicSource: 'ANC & Maternity',
+        appointmentType: 'ANC_FOLLOW_UP',
+        reasonText: 'Scheduled Antenatal / Maternity Follow-Up',
+        status: attended ? 'ATTENDED' : 'BOOKED',
+        isSpecialtySynced: true,
+      });
+    });
+
+    // 4. Dental Clinic Encounters (nextVisitDate / followUpDate)
+    (dentalEncounters || []).forEach((dent: any) => {
+      const rawNext = dent.nextVisitDate || dent.followUpDate || dent.nextAppointmentDate;
+      if (!rawNext) return;
+      const parsed = new Date(rawNext);
+      if (isNaN(parsed.getTime())) return;
+      const encMs = new Date(dent.encounterDate || dent.createdAt || 0).getTime();
+      const attended = hasAttendedAround(parsed.getTime(), encMs);
+      addItem({
+        id: `dent-apt-${dent.id}`,
+        appointmentNumber: `DNT-${String(dent.id || '').slice(0, 6).toUpperCase()}`,
+        start: parsed.toISOString(),
+        serviceType: 'Dental Clinic',
+        clinicSource: 'Dental Clinic',
+        appointmentType: 'SPECIALIST',
+        reasonText: dent.treatmentPlan || 'Scheduled Dental Follow-Up',
+        status: attended ? 'ATTENDED' : 'BOOKED',
+        isSpecialtySynced: true,
+      });
+    });
+
+    return items;
+  }, [patientAppointments, nmrsSummary?.encounters, emrData?.ancRecords, emrData?.consultationNotes, dentalEncounters, encounters]);
+
   const unifiedPrescriptionsList = useMemo(() => {
     const list: any[] = [];
     const seenKeys = new Set<string>();
@@ -1476,6 +1613,11 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                   label={`🇳🇬 Specialty Clinics & Public Health (${nmrsSummary?.encounters?.length || 0})`}
                   sx={{ color: '#059669', '&.Mui-selected': { color: '#047857', fontWeight: 900 } }}
                 />
+                <Tab
+                  icon={<EventNote fontSize="small" />}
+                  iconPosition="start"
+                  label={`Appointments & Compliance (${unifiedAppointmentsList.length})`}
+                />
               </Tabs>
             </Box>
 
@@ -2161,12 +2303,40 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                               </Typography>
                             </Box>
 
-                            <Chip
-                              label={order.status || 'COMPLETED'}
-                              color={order.status === 'COMPLETED' ? 'success' : order.status === 'IN_PROGRESS' ? 'primary' : 'warning'}
-                              size="small"
-                              sx={{ fontWeight: 800, fontSize: '0.7rem' }}
-                            />
+                            <Stack direction="row" spacing={1} alignItems="center">
+                              <Chip
+                                label={order.status || 'COMPLETED'}
+                                color={order.status === 'COMPLETED' ? 'success' : order.status === 'IN_PROGRESS' ? 'primary' : 'warning'}
+                                size="small"
+                                sx={{ fontWeight: 800, fontSize: '0.7rem' }}
+                              />
+                              {order.isExternalReferral && order.referralId && (
+                                <Button
+                                  size="small"
+                                  variant="contained"
+                                  onClick={() => setExtResultTarget({
+                                    referralId: order.referralId,
+                                    orderNumber: order.orderNumber,
+                                    testName: order.items?.[0]?.testName || 'External Lab Test',
+                                    referredTo: order.referredTo,
+                                    patientName: selectedPat ? `${selectedPat.firstName} ${selectedPat.lastName}` : '',
+                                    existingResult: order.resultSummary || '',
+                                  })}
+                                  sx={{
+                                    bgcolor: order.status === 'COMPLETED' ? '#0284c7' : '#047857',
+                                    '&:hover': { bgcolor: order.status === 'COMPLETED' ? '#0369a1' : '#065f46' },
+                                    textTransform: 'none',
+                                    fontWeight: 800,
+                                    fontSize: '0.7rem',
+                                    py: 0.3,
+                                    px: 1.25,
+                                    borderRadius: 1.5,
+                                  }}
+                                >
+                                  {order.status === 'COMPLETED' ? 'Update Result' : 'Enter External Result'}
+                                </Button>
+                              )}
+                            </Stack>
                           </Box>
 
                           {/* Lab Test Items & Investigation Findings Table */}
@@ -3654,6 +3824,224 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                   </Dialog>
                 </Stack>
               )}
+
+              {/* ── TAB 10: APPOINTMENTS & COMPLIANCE ANALYTICS (HOLISTIC: OPD + ALL SPECIALTY CLINICS) ── */}
+              {activeTab === 10 && (() => {
+                const nowMs = Date.now();
+                const allClinicSources = Array.from(new Set(unifiedAppointmentsList.map(a => a.clinicSource || 'OPD'))).sort();
+                const filteredApts = appointmentClinicFilter === 'ALL'
+                  ? unifiedAppointmentsList
+                  : unifiedAppointmentsList.filter(a => (a.clinicSource || 'OPD') === appointmentClinicFilter);
+
+                const sortedApts = [...filteredApts].sort(
+                  (a, b) => new Date(b.start || b.createdAt || 0).getTime() - new Date(a.start || a.createdAt || 0).getTime()
+                );
+
+                const classifyApt = (a: any): 'ATTENDED' | 'MISSED' | 'CANCELLED' | 'UPCOMING' => {
+                  const st = String(a.status || 'BOOKED').toUpperCase();
+                  if (['FULFILLED', 'ARRIVED', 'CHECKED_IN', 'COMPLETED', 'ATTENDED'].includes(st)) return 'ATTENDED';
+                  if (st === 'CANCELLED') return 'CANCELLED';
+                  if (st === 'NOSHOW' || st === 'NO_SHOW' || st === 'MISSED') return 'MISSED';
+                  if (new Date(a.start).getTime() < nowMs - 24 * 60 * 60 * 1000) return 'MISSED';
+                  return 'UPCOMING';
+                };
+
+                const attendedCount = filteredApts.filter(a => classifyApt(a) === 'ATTENDED').length;
+                const missedCount = filteredApts.filter(a => classifyApt(a) === 'MISSED').length;
+                const cancelledCount = filteredApts.filter(a => classifyApt(a) === 'CANCELLED').length;
+                const upcomingCount = filteredApts.filter(a => classifyApt(a) === 'UPCOMING').length;
+                const evaluatedCount = attendedCount + missedCount;
+                const compliancePct = evaluatedCount > 0 ? Math.round((attendedCount / evaluatedCount) * 100) : null;
+
+                const adherenceTier =
+                  compliancePct === null
+                    ? { label: upcomingCount > 0 ? 'Upcoming Only (Pending)' : 'No Evaluated Visits Yet', color: 'info' as const }
+                    : compliancePct >= 80
+                    ? { label: 'High Adherence (≥80%)', color: 'success' as const }
+                    : compliancePct >= 50
+                    ? { label: 'Moderate Adherence (50–79%)', color: 'warning' as const }
+                    : { label: 'At-Risk Defaulter (<50%)', color: 'error' as const };
+
+                // Monthly compliance trend data (strictly from real PostgreSQL + Specialty Clinic appointments)
+                const monthBuckets = new Map<string, { month: string; sortKey: string; Attended: number; Missed: number; Upcoming: number; Cancelled: number }>();
+                filteredApts.forEach((a: any) => {
+                  const dt = new Date(a.start || a.createdAt || Date.now());
+                  if (isNaN(dt.getTime())) return;
+                  const sortKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+                  const monthLabel = dt.toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+                  if (!monthBuckets.has(sortKey)) {
+                    monthBuckets.set(sortKey, { month: monthLabel, sortKey, Attended: 0, Missed: 0, Upcoming: 0, Cancelled: 0 });
+                  }
+                  const bucket = monthBuckets.get(sortKey)!;
+                  const cls = classifyApt(a);
+                  if (cls === 'ATTENDED') bucket.Attended += 1;
+                  else if (cls === 'MISSED') bucket.Missed += 1;
+                  else if (cls === 'CANCELLED') bucket.Cancelled += 1;
+                  else bucket.Upcoming += 1;
+                });
+                const trendChartData = Array.from(monthBuckets.values()).sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+                return (
+                  <Stack spacing={3}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
+                      <Box>
+                        <Typography variant="subtitle1" fontWeight={800} color="#0f172a">
+                          📅 Holistic Appointment History &amp; Compliance Analytics
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          Unified across OPD, HIV/ART (NMRS), TB/DOTS, Immunization, ANC/Maternity, Family Planning &amp; Dental Clinics
+                        </Typography>
+                      </Box>
+                      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                        <FormControl size="small" sx={{ minWidth: 190 }}>
+                          <InputLabel>Filter by Clinic</InputLabel>
+                          <Select
+                            value={appointmentClinicFilter}
+                            label="Filter by Clinic"
+                            onChange={e => setAppointmentClinicFilter(e.target.value)}
+                          >
+                            <MenuItem value="ALL">All Clinics ({unifiedAppointmentsList.length})</MenuItem>
+                            {allClinicSources.map(src => (
+                              <MenuItem key={src} value={src}>
+                                {src} ({unifiedAppointmentsList.filter(a => (a.clinicSource || 'OPD') === src).length})
+                              </MenuItem>
+                            ))}
+                          </Select>
+                        </FormControl>
+                        <Chip label={adherenceTier.label} color={adherenceTier.color} size="small" sx={{ fontWeight: 800 }} />
+                      </Stack>
+                    </Box>
+
+                    {/* 4 Compliance KPI Cards */}
+                    <Grid container spacing={2}>
+                      {[
+                        { label: 'Total Appointments', value: filteredApts.length, sub: `${upcomingCount} upcoming · ${cancelledCount} cancelled`, color: '#1e3a8a' },
+                        { label: 'Attended / Fulfilled', value: attendedCount, sub: 'Kept scheduled visits', color: '#16a34a' },
+                        { label: 'Missed / No-Show', value: missedCount, sub: 'Past-due or flagged No-Show', color: '#dc2626' },
+                        { label: 'Compliance Rate', value: compliancePct !== null ? `${compliancePct}%` : '—', sub: evaluatedCount > 0 ? `${attendedCount} of ${evaluatedCount} evaluated` : 'Awaiting first due visit', color: compliancePct === null ? '#0284c7' : compliancePct >= 80 ? '#16a34a' : compliancePct >= 50 ? '#d97706' : '#dc2626' },
+                      ].map(kpi => (
+                        <Grid item xs={12} sm={6} md={3} key={kpi.label}>
+                          <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5, borderTop: `4px solid ${kpi.color}` }}>
+                            <Typography variant="caption" fontWeight={700} color="text.secondary" display="block">
+                              {kpi.label}
+                            </Typography>
+                            <Typography variant="h4" fontWeight={900} sx={{ color: kpi.color, my: 0.3 }}>
+                              {kpi.value}
+                            </Typography>
+                            <Typography variant="caption" color="text.secondary">
+                              {kpi.sub}
+                            </Typography>
+                          </Paper>
+                        </Grid>
+                      ))}
+                    </Grid>
+
+                    {/* Appointment Compliance Trend Chart */}
+                    <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
+                      <Typography variant="subtitle2" fontWeight={800} mb={0.5}>
+                        📊 Appointment Compliance Trend (Attended vs. Missed &amp; Upcoming)
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" display="block" mb={2}>
+                        Monthly breakdown of patient appointment adherence across OPD and all Specialty Clinics
+                      </Typography>
+                      {trendChartData.length > 0 ? (
+                        <Box sx={{ width: '100%', height: 240 }}>
+                          <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={trendChartData} margin={{ top: 8, right: 16, left: -12, bottom: 0 }}>
+                              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                              <XAxis dataKey="month" tick={{ fontSize: 12 }} />
+                              <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+                              <RechartsTooltip />
+                              <Legend wrapperStyle={{ fontSize: 12 }} />
+                              <Bar dataKey="Attended" fill="#16a34a" radius={[4, 4, 0, 0]} />
+                              <Bar dataKey="Upcoming" fill="#0284c7" radius={[4, 4, 0, 0]} />
+                              <Bar dataKey="Missed" fill="#dc2626" radius={[4, 4, 0, 0]} />
+                              <Bar dataKey="Cancelled" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                            </BarChart>
+                          </ResponsiveContainer>
+                        </Box>
+                      ) : (
+                        <Alert severity="info" sx={{ borderRadius: 2 }}>
+                          No appointments recorded for this patient yet—the compliance trend chart will populate automatically as OPD or Specialty Clinic appointments are scheduled and attended.
+                        </Alert>
+                      )}
+                    </Paper>
+
+                    {/* Complete Appointment History Table */}
+                    <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'hidden' }}>
+                      <Box sx={{ p: 2, bgcolor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                        <Typography variant="subtitle2" fontWeight={800}>
+                          Complete Holistic Appointment Register ({sortedApts.length})
+                        </Typography>
+                      </Box>
+                      {sortedApts.length > 0 ? (
+                        <TableContainer>
+                          <Table size="small">
+                            <TableHead sx={{ bgcolor: '#f1f5f9' }}>
+                              <TableRow>
+                                <TableCell sx={{ fontWeight: 800 }}>Appointment #</TableCell>
+                                <TableCell sx={{ fontWeight: 800 }}>Date &amp; Time</TableCell>
+                                <TableCell sx={{ fontWeight: 800 }}>Clinic / Specialty Source</TableCell>
+                                <TableCell sx={{ fontWeight: 800 }}>Type</TableCell>
+                                <TableCell sx={{ fontWeight: 800 }}>Reason / Follow-Up Note</TableCell>
+                                <TableCell sx={{ fontWeight: 800 }}>Compliance Status</TableCell>
+                              </TableRow>
+                            </TableHead>
+                            <TableBody>
+                              {sortedApts.map((apt: any) => {
+                                const cls = classifyApt(apt);
+                                const rawSt = String(apt.status || 'BOOKED').toUpperCase();
+                                return (
+                                  <TableRow key={apt.id} hover>
+                                    <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '0.78rem' }}>
+                                      {apt.appointmentNumber || String(apt.id || '').slice(0, 8).toUpperCase()}
+                                    </TableCell>
+                                    <TableCell sx={{ fontWeight: 700, fontSize: '0.8rem' }}>
+                                      {new Date(apt.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                                    </TableCell>
+                                    <TableCell>
+                                      <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap">
+                                        <Typography variant="body2" fontWeight={700} fontSize="0.8rem">
+                                          {apt.serviceType || 'Outpatient Department (OPD)'}
+                                        </Typography>
+                                        {apt.isSpecialtySynced && (
+                                          <Chip label="Specialty Clinic" size="small" color="secondary" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.62rem', height: 18 }} />
+                                        )}
+                                      </Stack>
+                                    </TableCell>
+                                    <TableCell>
+                                      <Chip label={apt.appointmentType || 'RETURNING'} size="small" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.68rem' }} />
+                                    </TableCell>
+                                    <TableCell sx={{ maxWidth: 280 }}>
+                                      <Typography variant="caption" color="text.secondary">
+                                        {apt.reasonText || apt.comment || 'Follow-up consultation'}
+                                      </Typography>
+                                    </TableCell>
+                                    <TableCell>
+                                      <Chip
+                                        size="small"
+                                        label={cls === 'MISSED' && rawSt !== 'NOSHOW' ? 'MISSED (OVERDUE)' : rawSt}
+                                        color={cls === 'ATTENDED' ? 'success' : cls === 'MISSED' ? 'error' : cls === 'CANCELLED' ? 'default' : 'primary'}
+                                        sx={{ fontWeight: 800, fontSize: '0.68rem' }}
+                                      />
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              })}
+                            </TableBody>
+                          </Table>
+                        </TableContainer>
+                      ) : (
+                        <Box sx={{ p: 3 }}>
+                          <Alert severity="info" sx={{ borderRadius: 2 }}>
+                            No appointments found for this filter.
+                          </Alert>
+                        </Box>
+                      )}
+                    </Paper>
+                  </Stack>
+                );
+              })()}
             </Box>
           </Card>
         </Stack>
@@ -3872,6 +4260,15 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
           </Button>
         </DialogActions>
       </Dialog>
+
+      <ExternalLabResultDialog
+        open={Boolean(extResultTarget)}
+        referral={extResultTarget}
+        onClose={() => setExtResultTarget(null)}
+        onSaved={() => {
+          if (selectedPat?.id) loadEMR(selectedPat.id, true);
+        }}
+      />
     </Box>
   );
 };

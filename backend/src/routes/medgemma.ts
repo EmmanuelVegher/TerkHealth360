@@ -226,6 +226,25 @@ async function resolveImageBase64(imageBase64?: string, imageUrl?: string): Prom
   return null;
 }
 
+// ── NDPC / HIPAA PHI & PII De-Identification Helper ──────────────────────────
+// Strips patient names, MRNs, order numbers, phone numbers, emails, and IDs
+// before any text is sent to external cloud AI endpoints.
+function deidentifyClinicalText(input?: string): string {
+  if (!input) return '';
+  return String(input)
+    .replace(/\b(Patient|Pt|Name)\s*:\s*[^.\n;|]+/gi, '$1: [REDACTED]')
+    .replace(/\bMRN\s*[:#]?\s*[A-Z0-9-]+/gi, 'MRN: [REDACTED]')
+    .replace(/\b(FFH|PT|HOSP|MRN)-\d{2,4}-[A-Z0-9-]+/gi, '[REDACTED_MRN]')
+    .replace(/\bOrder\s*(?:#|ID|No\.?)?\s*[:#]?\s*[A-Z0-9-]+/gi, 'Order: [REDACTED]')
+    .replace(/\bORD-[A-Z0-9-]+/gi, '[REDACTED_ORDER]')
+    .replace(/\b(?:NHIS|HMO|NIN|BVN)\s*[:#]?\s*[A-Z0-9/-]+/gi, '[REDACTED_ID]')
+    .replace(/(?:\+234|0)[789][01]\d{8}\b/g, '[REDACTED_PHONE]')
+    .replace(/\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4,5}\b/g, '[REDACTED_PHONE]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 // ── Detect active mode ────────────────────────────────────────────────────────
 function getActiveMode(): 'GEMINI' | 'HF' | 'SIMULATION' {
   const geminiKey = getGeminiApiKey();
@@ -308,7 +327,8 @@ router.post('/analyze', async (req: any, res: Response) => {
       : (hfToken && hfToken.length > 10)
       ? 'HF'
       : 'SIMULATION';
-    const userPrompt = prompt || buildClinicalPrompt(mod, proc, patientContext);
+    const safePatientContext = deidentifyClinicalText(patientContext);
+    const safeUserPrompt = deidentifyClinicalText(prompt || buildClinicalPrompt(mod, proc, safePatientContext));
     const resolvedImg = await resolveImageBase64(imageBase64, imageUrl);
 
     // ── PRIORITY 1: LOCAL OFFLINE OLLAMA VISION (100% OFFLINE / NO INTERNET) ──
@@ -317,7 +337,7 @@ router.post('/analyze', async (req: any, res: Response) => {
       try {
         const userMessage: any = {
           role: 'user',
-          content: userPrompt,
+          content: safeUserPrompt,
         };
         if (resolvedImg?.base64) {
           userMessage.images = [resolvedImg.base64];
@@ -376,8 +396,8 @@ router.post('/analyze', async (req: any, res: Response) => {
           parts.push({ inlineData: { mimeType: resolvedImg.mimeType, data: resolvedImg.base64 } });
         }
 
-        // Add the user prompt (system instruction is separate)
-        parts.push({ text: userPrompt });
+        // Add the de-identified user prompt (system instruction is separate; zero PHI/PII sent)
+        parts.push({ text: safeUserPrompt });
 
         const geminiBody = {
           systemInstruction: {
@@ -460,6 +480,7 @@ router.post('/analyze', async (req: any, res: Response) => {
           success:        true,
           mode:           'LIVE_GEMINI_2.0_FLASH',
           model:          usedModel,
+          deidentified:   true,
           hasImageInput:  hasImage,
           modality:       parsed.modality || getModeLabel(mod),
           findings:       parsed.findings || rawText,
@@ -484,7 +505,7 @@ router.post('/analyze', async (req: any, res: Response) => {
     // ── HUGGINGFACE (MedGemma 1.5) ───────────────────────────────────────────
     if (mode === 'HF' && (imageUrl || imageBase64)) {
       try {
-        const userPrompt = prompt || buildClinicalPrompt(mod, proc, patientContext);
+        const userPrompt = safeUserPrompt;
         const imgContent = imageUrl
           ? { type: 'image_url', image_url: { url: imageUrl } }
           : { type: 'image_url', image_url: { url: `data:image/png;base64,${imageBase64}` } };

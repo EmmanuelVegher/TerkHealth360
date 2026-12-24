@@ -95,85 +95,269 @@ router.get('/live', async (req: Request, res: Response) => {
   const notifications: any[] = [];
   const now = new Date();
 
-  try {
-    const recentPatients = await prisma.patient.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-    }).catch(() => []);
+  const authUser = (req as any).user || {};
+  const userId: string = authUser.id || authUser.userId || '';
+  const rawRole = String(authUser.role || '').toUpperCase();
+  let designation = String(authUser.designation || '').toLowerCase();
+  let department = String(authUser.department || '').toLowerCase();
 
-    recentPatients.forEach(p => {
-      notifications.push({
-        id: `patient-${p.id}`,
-        text: `New patient registered: ${p.firstName} ${p.lastName}`,
-        createdAt: p.createdAt,
-        type: 'patient',
-        color: '#3b5bdb',
+  // Enrich designation/department from DB staff profile if not present on token
+  if (userId && (!designation || !department)) {
+    try {
+      const staffRec = await prisma.staff.findFirst({
+        where: { userId },
+        select: { designation: true, department: true },
       });
-    });
-  } catch {}
-
-  try {
-    const recentAppointments = await prisma.appointment.findMany({
-      include: { patient: true },
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-    }).catch(() => []);
-
-    recentAppointments.forEach(a => {
-      notifications.push({
-        id: `appointment-${a.id}`,
-        text: `OPD appointment #${(a as any).appointmentNumber || a.id.slice(0, 6).toUpperCase()} ${String(a.status || '').toLowerCase()}`,
-        createdAt: a.createdAt,
-        type: 'appointment',
-        color: (a.status as string) === 'CONFIRMED' || (a.status as string) === 'CHECKED_IN' || a.status === 'BOOKED' ? '#0ca678' : '#f59f00',
-      });
-    });
-  } catch {}
-
-  try {
-    const recentInvoices = await prisma.invoice.findMany({
-      include: { patient: true },
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-    }).catch(() => []);
-
-    recentInvoices.forEach(inv => {
-      const patientName = inv.patient ? `${inv.patient.firstName || ''} ${inv.patient.lastName || ''}`.trim() : 'Walk-in Patient';
-      notifications.push({
-        id: `invoice-${inv.id}`,
-        text: `Invoice #${inv.id.slice(0, 6).toUpperCase()} generated for ${patientName} (₦${inv.total || 0})`,
-        createdAt: inv.createdAt,
-        type: 'invoice',
-        color: inv.status === 'PAID' ? '#0ca678' : '#e03131',
-      });
-    });
-  } catch {}
-
-  // If no DB notifications exist yet, provide standard system status events
-  if (notifications.length === 0) {
-    notifications.push(
-      {
-        id: 'sys-1',
-        text: 'Hospital Management System live & operational',
-        createdAt: new Date(now.getTime() - 2 * 60000).toISOString(),
-        type: 'system',
-        color: '#0ca678',
-      },
-      {
-        id: 'sys-2',
-        text: 'Automated database synchronization active',
-        createdAt: new Date(now.getTime() - 15 * 60000).toISOString(),
-        type: 'system',
-        color: '#3b5bdb',
-      },
-      {
-        id: 'sys-3',
-        text: 'Financial Ledger & Statutory reporting ready',
-        createdAt: new Date(now.getTime() - 45 * 60000).toISOString(),
-        type: 'finance',
-        color: '#7048e8',
+      if (staffRec) {
+        if (!designation) designation = String(staffRec.designation || '').toLowerCase();
+        if (!department) department = String(staffRec.department || '').toLowerCase();
       }
+    } catch { /* ignore */ }
+  }
+
+  const isExecutive =
+    ['SUPER_ADMIN', 'ADMIN', 'BISHOP', 'MEDICAL_DIRECTOR'].includes(rawRole) ||
+    designation.includes('hospital administrator') ||
+    designation.includes('super admin') ||
+    designation.includes('bishop');
+
+  const isCashierOrFinance =
+    !isExecutive && (
+      ['CASHIER', 'BILLING', 'ACCOUNTANT', 'FINANCE', 'AUDITOR', 'INTERNAL_AUDITOR'].includes(rawRole) ||
+      designation.includes('cashier') ||
+      designation.includes('billing') ||
+      designation.includes('accountant') ||
+      designation.includes('finance') ||
+      designation.includes('audit')
     );
+
+  const isFrontDeskOrRecords =
+    !isExecutive && !isCashierOrFinance && (
+      ['RECEPTIONIST', 'FRONT_DESK', 'FRONTDESK', 'RECORDS', 'RECORD_OFFICER', 'HIM'].includes(rawRole) ||
+      designation.includes('record') ||
+      designation.includes('reception') ||
+      designation.includes('front desk') ||
+      designation.includes('health information')
+    );
+
+  const isPharmacist =
+    !isExecutive && (
+      rawRole === 'PHARMACIST' ||
+      rawRole.includes('PHARM') ||
+      designation.includes('pharmac') ||
+      department.includes('pharmac')
+    );
+
+  const isLabStaff =
+    !isExecutive && (
+      ['LAB_TECH', 'LAB_SCIENTIST', 'PATHOLOGIST'].includes(rawRole) ||
+      rawRole.includes('LAB') ||
+      designation.includes('lab') ||
+      designation.includes('patholog') ||
+      department.includes('lab')
+    );
+
+  const isRadiologist =
+    !isExecutive && (
+      ['RADIOLOGIST', 'RADIOGRAPHER'].includes(rawRole) ||
+      rawRole.includes('RAD') ||
+      designation.includes('radiolog') ||
+      designation.includes('radiograph') ||
+      designation.includes('sonograph') ||
+      department.includes('radiolog')
+    );
+
+  const isClinician =
+    !isExecutive && !isPharmacist && !isLabStaff && !isRadiologist && !isCashierOrFinance && !isFrontDeskOrRecords && (
+      ['DOCTOR', 'NURSE', 'MIDWIFE', 'CLINICIAN', 'CONSULTANT'].includes(rawRole) ||
+      designation.includes('doctor') ||
+      designation.includes('nurse') ||
+      designation.includes('physician') ||
+      designation.includes('surgeon') ||
+      designation.includes('midwife')
+    );
+
+  // 1. Personal Unread Direct Messages (scoped strictly to the logged-in user)
+  if (userId) {
+    try {
+      const myDms = chatStore.getDirectMessagesSummary(userId) || [];
+      myDms
+        .filter((m: any) => m.recipientId === userId && m.senderId !== userId && !m.read)
+        .slice(-4)
+        .forEach((m: any) => {
+          notifications.push({
+            id: `dm-${m.id}`,
+            text: `Message from ${m.senderName || 'Colleague'}: ${String(m.content || m.message || '').slice(0, 60)}`,
+            createdAt: m.timestamp || m.createdAt || now.toISOString(),
+            type: 'message',
+            color: '#0f766e',
+          });
+        });
+    } catch {}
+  }
+
+  // 2. Patient Registrations (Executive & Front Desk / Records ONLY)
+  if (isExecutive || isFrontDeskOrRecords) {
+    try {
+      const recentPatients = await prisma.patient.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      }).catch(() => []);
+
+      recentPatients.forEach(p => {
+        notifications.push({
+          id: `patient-${p.id}`,
+          text: `New patient registered: ${p.firstName} ${p.lastName}`,
+          createdAt: p.createdAt,
+          type: 'patient',
+          color: '#3b5bdb',
+        });
+      });
+    } catch {}
+  }
+
+  // 3. OPD Appointments (Executive, Front Desk / Records, and Clinicians ONLY)
+  if (isExecutive || isFrontDeskOrRecords || isClinician) {
+    try {
+      const recentAppointments = await prisma.appointment.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      }).catch(() => []);
+
+      recentAppointments.forEach(a => {
+        notifications.push({
+          id: `appointment-${a.id}`,
+          text: `OPD appointment #${(a as any).appointmentNumber || a.id.slice(0, 6).toUpperCase()} ${String(a.status || '').toLowerCase()}`,
+          createdAt: a.createdAt,
+          type: 'appointment',
+          color: (a.status as string) === 'CONFIRMED' || (a.status as string) === 'CHECKED_IN' || a.status === 'BOOKED' ? '#0ca678' : '#f59f00',
+        });
+      });
+    } catch {}
+  }
+
+  // 4. Cashier / Billing Invoices (Executive & Cashier / Finance / Audit ONLY — NEVER shown to Records, Pharmacy, Lab, Radiology, Doctors, Nurses)
+  if (isExecutive || isCashierOrFinance) {
+    try {
+      const recentInvoices = await prisma.invoice.findMany({
+        include: { patient: true },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+      }).catch(() => []);
+
+      recentInvoices.forEach(inv => {
+        const patientName = inv.patient ? `${inv.patient.firstName || ''} ${inv.patient.lastName || ''}`.trim() : 'Walk-in Patient';
+        notifications.push({
+          id: `invoice-${inv.id}`,
+          text: `Invoice #${inv.id.slice(0, 6).toUpperCase()} (${inv.status}) for ${patientName} (₦${Number(inv.total || 0).toLocaleString()})`,
+          createdAt: inv.createdAt,
+          type: 'invoice',
+          color: inv.status === 'PAID' ? '#0ca678' : '#e03131',
+        });
+      });
+    } catch {}
+  }
+
+  // 5. Pharmacy Prescriptions & Low Stock Alerts (Pharmacist & Executive ONLY)
+  if (isPharmacist || isExecutive) {
+    try {
+      const [recentRx, lowStock] = await Promise.all([
+        prisma.pharmacyPrescription.findMany({
+          where: { status: { notIn: ['EXTERNAL_PURCHASE', 'CANCELLED'] } },
+          include: { patient: { select: { firstName: true, lastName: true } } },
+          orderBy: { orderedAt: 'desc' },
+          take: 5,
+        }).catch(() => []),
+        isPharmacist
+          ? prisma.pharmacyInventoryItem.findMany({
+              where: { isActive: true, stockLeft: { lte: 10 }, itemCode: { not: 'EXT-PURCHASE-MED' } },
+              orderBy: { stockLeft: 'asc' },
+              take: 3,
+            }).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+      recentRx.forEach((rx: any) => {
+        const pName = rx.patient ? `${rx.patient.firstName || ''} ${rx.patient.lastName || ''}`.trim() : 'Patient';
+        notifications.push({
+          id: `rx-${rx.id}`,
+          text: `Prescription ${rx.prescriptionNumber} for ${pName} (${rx.status})`,
+          createdAt: rx.orderedAt || rx.createdAt,
+          type: 'pharmacy',
+          color: rx.status === 'DISPENSED' ? '#0ca678' : '#2563eb',
+        });
+      });
+
+      lowStock.forEach((item: any) => {
+        notifications.push({
+          id: `lowstock-${item.id}`,
+          text: `Low stock alert: ${item.genericName} (${item.stockLeft} left)`,
+          createdAt: item.updatedAt || now,
+          type: 'inventory',
+          color: '#d97706',
+        });
+      });
+    } catch {}
+  }
+
+  // 6. Laboratory Orders & External Referrals (Lab Staff & Clinicians ONLY)
+  if (isLabStaff || isClinician) {
+    try {
+      const labOrders = await prisma.labOrder.findMany({
+        where: isClinician ? { status: { in: ['COMPLETED', 'VERIFIED'] } } : undefined,
+        include: { patient: { select: { firstName: true, lastName: true } } },
+        orderBy: { orderedAt: 'desc' },
+        take: 5,
+      }).catch(() => []);
+
+      labOrders.forEach((lo: any) => {
+        const pName = lo.patient ? `${lo.patient.firstName || ''} ${lo.patient.lastName || ''}`.trim() : 'Patient';
+        notifications.push({
+          id: `lab-${lo.id}`,
+          text: `Lab Order ${lo.orderNumber} for ${pName} (${lo.status})`,
+          createdAt: lo.orderedAt || lo.createdAt,
+          type: 'lab',
+          color: lo.status === 'COMPLETED' || lo.status === 'VERIFIED' ? '#0ca678' : '#0284c7',
+        });
+      });
+    } catch {}
+  }
+
+  // 7. Radiology Orders & Reports (Radiology Staff & Clinicians ONLY)
+  if (isRadiologist || isClinician) {
+    try {
+      const radOrders = await prisma.radiologyOrder.findMany({
+        where: isClinician ? { status: { in: ['COMPLETED', 'REPORTED'] } } : undefined,
+        include: {
+          patient: { select: { firstName: true, lastName: true } },
+          catalogItem: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      }).catch(() => []);
+
+      radOrders.forEach((ro: any) => {
+        const pName = ro.patient ? `${ro.patient.firstName || ''} ${ro.patient.lastName || ''}`.trim() : 'Patient';
+        notifications.push({
+          id: `rad-${ro.id}`,
+          text: `Radiology ${ro.catalogItem?.name || ro.orderNumber} for ${pName} (${ro.status})`,
+          createdAt: ro.createdAt,
+          type: 'radiology',
+          color: ro.status === 'COMPLETED' || ro.status === 'REPORTED' ? '#0ca678' : '#7c3aed',
+        });
+      });
+    } catch {}
+  }
+
+  // If no role-specific notifications exist yet, show a clean minimal status item
+  if (notifications.length === 0) {
+    notifications.push({
+      id: 'sys-quiet',
+      text: 'All caught up — no new notifications for your department',
+      createdAt: now.toISOString(),
+      type: 'system',
+      color: '#0ca678',
+    });
   }
 
   notifications.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());

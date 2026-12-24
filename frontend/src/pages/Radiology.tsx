@@ -556,9 +556,10 @@ export default function Radiology() {
           imageBase64: capturedBase64 || undefined,
           modality: mod,
           procedure: procName,
+          // De-identified clinical context only (no patient name, MRN, phone, or order ID sent to AI)
           patientContext: clinicalHistory
-            ? `Patient: ${patName}. ${clinicalHistory}`
-            : `Patient: ${patName}. Order: ${targetOrder.orderNumber}.`,
+            ? `Clinical indication: ${clinicalHistory}`
+            : `Study: ${procName} (${mod})`,
           // Tell Gemini to describe what it ACTUALLY SEES in the image, not just rely on order name
           prompt: capturedBase64
             ? `You are analyzing an actual medical image that has been uploaded to this PACS viewer. The system order says "${procName}" for modality "${mod}", but your analysis must be based on what you can visually observe in the image itself, not on the order label.\n\nCarefully examine the uploaded image and provide:\n\nFINDINGS:\n[Describe exactly what anatomical structures are visible, their appearance, any abnormalities]\n\nIMPRESSION:\n[Concise summary of what this image shows and the likely clinical significance]\n\nRECOMMENDATIONS:\n[Suggested clinical follow-up based on your visual findings]\n\nBe specific about what body part and imaging modality you can actually see in the image.`
@@ -1801,7 +1802,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
 
       setSelectedSeries(finalScanUrl);
 
-      await axios.post(`${API}/pacs/studies`, {
+      const res = await axios.post(`${API}/pacs/studies`, {
         orderId: selectedAcqOrder.id,
         modality: mod,
         seriesCount: acqSeriesCount,
@@ -1810,9 +1811,19 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
         radiationDose: acqRadiationDose
       }, { headers: getHeaders() });
 
+      const newStudy = res.data;
+      const attachStudy = (prev: RadiologyOrder | null) =>
+        prev && prev.id === selectedAcqOrder.id
+          ? { ...prev, status: 'IMAGE_ACQUIRED', pacsStudies: [...(prev.pacsStudies || []), newStudy] }
+          : prev;
+
+      setSelectedXrOrder(attachStudy);
+      setSelectedUsOrder(attachStudy);
+      setSelectedOrder(attachStudy);
+
       enqueueSnackbar(`✅ ${mod} Image Scan Acquisition Complete! Transmitted to PACS.`, { variant: 'success' });
       setAcqModalOpen(false);
-      fetchData();
+      await fetchData();
     } catch (err) {
       console.error(err);
       enqueueSnackbar('Scan acquisition failed', { variant: 'error' });
@@ -3139,7 +3150,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
       return mod.includes('US') || mod.includes('DOPPLER') || mod.includes('ECHO') || name.includes('ultrasound') || name.includes('scan') || name.includes('doppler');
     });
 
-    const activeUsOrder = selectedUsOrder || usOrders[0] || null;
+    const activeUsOrder = (selectedUsOrder ? usOrders.find(o => o.id === selectedUsOrder.id) || selectedUsOrder : null) || usOrders[0] || null;
 
     const isUsOrderPaid = !activeUsOrder || !!(activeUsOrder.insuranceStatus && (
       activeUsOrder.insuranceStatus.includes('PAID') ||
@@ -3393,19 +3404,45 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                       <Typography variant="caption" color="#94a3b8" display="block" mb={2}>
                         Upload or capture this patient's ultrasound scan to view and report on it.
                       </Typography>
-                      {activeUsOrder && (
+                      <Stack direction="row" spacing={1.25} justifyContent="center" flexWrap="wrap" useFlexGap>
                         <Button
                           variant="contained"
                           size="small"
                           color="success"
-                          disabled={!isUsOrderPaid}
-                          startIcon={<Sensors />}
-                          onClick={() => handleOpenAcquisitionModal(activeUsOrder)}
+                          disabled={Boolean(activeUsOrder && !isUsOrderPaid)}
+                          startIcon={<UploadFile />}
+                          onClick={() => {
+                            if (!activeUsOrder) {
+                              enqueueSnackbar('Select or place an Ultrasound order first, then upload the scan image.', { variant: 'info' });
+                              setNewOrderOpen(true);
+                              return;
+                            }
+                            handleOpenAcquisitionModal(activeUsOrder);
+                            setAcqMode('FILE_UPLOAD');
+                          }}
                           sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
                         >
-                          {isUsOrderPaid ? 'Upload / Acquire Ultrasound Scan' : 'Awaiting Cashier Payment'}
+                          {activeUsOrder && !isUsOrderPaid ? 'Awaiting Cashier Payment' : 'Upload Ultrasound Image'}
                         </Button>
-                      )}
+                        <Button
+                          variant="outlined"
+                          size="small"
+                          disabled={Boolean(activeUsOrder && !isUsOrderPaid)}
+                          startIcon={<Sensors />}
+                          onClick={() => {
+                            if (!activeUsOrder) {
+                              enqueueSnackbar('Select or place an Ultrasound order first to connect to a live scanning machine.', { variant: 'info' });
+                              setNewOrderOpen(true);
+                              return;
+                            }
+                            handleOpenAcquisitionModal(activeUsOrder);
+                            setAcqMode('DICOM_NETWORK');
+                          }}
+                          sx={{ color: '#38bdf8', borderColor: '#38bdf8', textTransform: 'none', fontWeight: 700, borderRadius: 2, '&:hover': { borderColor: '#7dd3fc', bgcolor: 'rgba(56, 189, 248, 0.12)' } }}
+                        >
+                          Connect Live Scanning Machine
+                        </Button>
+                      </Stack>
                     </Box>
                   )}
 
@@ -3470,22 +3507,46 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                   <Button
                     size="small"
                     variant="outlined"
-                    startIcon={<CameraAlt />}
-                    disabled={!isUsOrderPaid}
+                    startIcon={<Sensors />}
+                    disabled={Boolean(activeUsOrder && !isUsOrderPaid)}
                     onClick={() => {
-                      if (!isUsOrderPaid) {
+                      if (activeUsOrder && !isUsOrderPaid) {
                         enqueueSnackbar('Payment required before acquiring ultrasound scan.', { variant: 'warning' });
                         return;
                       }
                       if (activeUsOrder) {
                         handleOpenAcquisitionModal(activeUsOrder);
+                        setAcqMode('DICOM_NETWORK');
                       } else {
-                        enqueueSnackbar('Select an active ultrasound order first', { variant: 'warning' });
+                        enqueueSnackbar('Place or select an active ultrasound order first', { variant: 'info' });
+                        setNewOrderOpen(true);
                       }
                     }}
                     sx={{ color: '#38bdf8', borderColor: '#0284c7', textTransform: 'none', fontWeight: 700 }}
                   >
-                    Capture Still
+                    Live Machine / Capture
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<UploadFile />}
+                    disabled={Boolean(activeUsOrder && !isUsOrderPaid)}
+                    onClick={() => {
+                      if (activeUsOrder && !isUsOrderPaid) {
+                        enqueueSnackbar('Payment required before uploading ultrasound scan.', { variant: 'warning' });
+                        return;
+                      }
+                      if (activeUsOrder) {
+                        handleOpenAcquisitionModal(activeUsOrder);
+                        setAcqMode('FILE_UPLOAD');
+                      } else {
+                        enqueueSnackbar('Place or select an active ultrasound order first', { variant: 'info' });
+                        setNewOrderOpen(true);
+                      }
+                    }}
+                    sx={{ color: '#4ade80', borderColor: '#16a34a', textTransform: 'none', fontWeight: 700 }}
+                  >
+                    Upload Scan Image
                   </Button>
                   <Button
                     size="small"
@@ -3638,7 +3699,10 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                                   body: JSON.stringify({
                                     modality: mod,
                                     procedure: procName,
-                                    patientContext: `Patient: ${patName}. Order: ${activeUsOrder.orderNumber}.`,
+                                    // De-identified clinical context only (no patient name, MRN, or order ID)
+                                    patientContext: activeUsOrder.clinicalHistory
+                                      ? `Clinical indication: ${activeUsOrder.clinicalHistory}`
+                                      : `Ultrasound study: ${procName}`,
                                     imageBase64: imageBase64 || undefined,
                                     // Vision prompt — tells AI to analyze what it ACTUALLY sees, not the order label
                                     prompt: imageBase64
@@ -3863,7 +3927,7 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
       return mod.includes('X-RAY') || mod === 'CR' || mod === 'DR' || name.includes('x-ray') || name.includes('chest') || name.includes('spine') || name.includes('radiograph');
     });
 
-    const activeXrOrder = selectedXrOrder || xrOrders[0] || null;
+    const activeXrOrder = (selectedXrOrder ? xrOrders.find(o => o.id === selectedXrOrder.id) || selectedXrOrder : null) || xrOrders[0] || null;
 
     const isXrOrderPaid = !activeXrOrder || !!(activeXrOrder.insuranceStatus && (
       activeXrOrder.insuranceStatus.includes('PAID') ||
@@ -4347,7 +4411,10 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
                                   body: JSON.stringify({
                                     modality: mod,
                                     procedure: procName,
-                                    patientContext: `Patient: ${patName}. Order: ${activeXrOrder.orderNumber}.`,
+                                    // De-identified clinical context only (no patient name, MRN, or order ID)
+                                    patientContext: activeXrOrder.clinicalHistory
+                                      ? `Clinical indication: ${activeXrOrder.clinicalHistory}`
+                                      : `Digital radiograph study: ${procName}`,
                                     imageBase64: imageBase64 || undefined,
                                     // Vision prompt — tells AI to analyze what it ACTUALLY sees, not the order label
                                     prompt: imageBase64

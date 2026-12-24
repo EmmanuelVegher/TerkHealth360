@@ -17,9 +17,10 @@ export async function hydrateHRStateFromDb(): Promise<void> {
   if (hrStateHydrated) return;
   if (!hrStateHydrationPromise) {
     hrStateHydrationPromise = (async () => {
-      const [savedAttendance, savedRoster] = await Promise.all([
+      const [savedAttendance, savedRoster, savedTimesheets] = await Promise.all([
         loadPersistedArray(HR_STATE_KEYS.ATTENDANCE_LOGS),
         loadPersistedArray(HR_STATE_KEYS.ROSTER_SHIFTS),
+        loadPersistedArray(HR_STATE_KEYS.TIMESHEETS),
         hydrateBillingShiftsFromDb(),
       ]);
       if (savedAttendance && savedAttendance.length > 0) {
@@ -27,6 +28,9 @@ export async function hydrateHRStateFromDb(): Promise<void> {
       }
       if (savedRoster && savedRoster.length > 0) {
         rosterShifts.splice(0, rosterShifts.length, ...savedRoster);
+      }
+      if (savedTimesheets && savedTimesheets.length > 0) {
+        timesheets.splice(0, timesheets.length, ...savedTimesheets);
       }
       hrStateHydrated = true;
     })().finally(() => {
@@ -42,6 +46,10 @@ function persistAttendanceLogs(): void {
 
 function persistRosterShifts(): void {
   savePersistedArray(HR_STATE_KEYS.ROSTER_SHIFTS, rosterShifts).catch(() => {});
+}
+
+function persistTimesheets(): void {
+  savePersistedArray(HR_STATE_KEYS.TIMESHEETS, timesheets).catch(() => {});
 }
 
 router.use(async (_req, _res, next) => {
@@ -1186,6 +1194,18 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
       const index = list.findIndex(e => e.id === s.employeeId);
       const m = meta[s.employeeId];
 
+      const roleStr = `${s.designation || ''} ${m?.designation || ''}`.toLowerCase();
+      const defaultHierarchyLevel =
+        roleStr.includes('bishop') || roleStr.includes('patron') ? 1 :
+        roleStr.includes('administrator') || roleStr.includes('admin') || roleStr.includes('medical director') || roleStr.includes('cmd') ? 2 :
+        (m?.unitLeadershipRole === 'UNIT_LEAD' || roleStr.includes('director') || roleStr.includes('chief') || roleStr.includes('head')) ? 3 :
+        (m?.unitLeadershipRole === 'DEPUTY_LEAD' || roleStr.includes('senior') || roleStr.includes('lead') || roleStr.includes('supervisor') || roleStr.includes('consultant')) ? 4 : 5;
+      const defaultApprovalTier =
+        defaultHierarchyLevel === 1 ? 'TIER_5_BOARD' :
+        defaultHierarchyLevel === 2 ? 'TIER_4_EXECUTIVE' :
+        defaultHierarchyLevel === 3 ? 'TIER_3_ADMIN' :
+        defaultHierarchyLevel === 4 ? 'TIER_2_FINANCE' : 'TIER_1_CLINICAL';
+
       const mappedEmp = {
         id: s.employeeId,
         firstName: s.firstName,
@@ -1194,6 +1214,7 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
         phone: m?.phone || '080-0000-0000',
         role: s.designation || 'Staff',
         department: s.department || '',
+        unit: m?.unit || list[index]?.unit || s.department || 'General Operations',
         status: m?.status || (s.isActive ? 'ACTIVE' : 'INACTIVE'),
         salaryGrade: m?.salaryGrade || 'L8-Step 1',
         baseSalary: m?.baseSalary || 120000,
@@ -1207,6 +1228,14 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
         taxId: m?.taxId || list[index]?.taxId || 'TIN-BEN-2026-9941',
         designation: m?.designation || s.designation || list[index]?.designation || list[index]?.role || 'Staff',
         unitLeadershipRole: m?.unitLeadershipRole || list[index]?.unitLeadershipRole || 'NONE',
+        supervisorId: m?.supervisorId !== undefined ? m.supervisorId : (list[index]?.supervisorId ?? null),
+        supervisorName: m?.supervisorName !== undefined ? m.supervisorName : (list[index]?.supervisorName ?? null),
+        supervisorRole: m?.supervisorRole !== undefined ? m.supervisorRole : (list[index]?.supervisorRole ?? null),
+        supervisorEmail: m?.supervisorEmail !== undefined ? m.supervisorEmail : (list[index]?.supervisorEmail ?? null),
+        secondarySupervisorId: m?.secondarySupervisorId !== undefined ? m.secondarySupervisorId : (list[index]?.secondarySupervisorId ?? null),
+        secondarySupervisorName: m?.secondarySupervisorName !== undefined ? m.secondarySupervisorName : (list[index]?.secondarySupervisorName ?? null),
+        hierarchyLevel: m?.hierarchyLevel !== undefined ? Number(m.hierarchyLevel) : (list[index]?.hierarchyLevel ?? defaultHierarchyLevel),
+        approvalTier: m?.approvalTier || list[index]?.approvalTier || defaultApprovalTier,
         profilePicture: s.user?.profilePicture || undefined,
         queries: m?.queries || []
       };
@@ -1958,7 +1987,23 @@ export const isClockInLate = (clockInStr?: string, shiftStr?: string): boolean =
 };
 
 router.get('/attendance', (req: Request, res: Response) => {
-  const { date, dept, search } = req.query;
+  const { date, dept, search, all, month } = req.query;
+
+  // Support fetching full monthly / all attendance history for Timesheets
+  if (all === 'true' || month) {
+    let allLogs = attendanceLogs.map(a => {
+      const copy = { ...a };
+      if (copy.clockIn && copy.clockIn !== '—' && copy.clockOut && copy.clockOut !== '—') {
+        copy.hours = computeAttendanceHours(copy);
+      }
+      return copy;
+    });
+    if (month && typeof month === 'string') {
+      allLogs = allLogs.filter(a => String(a.date || '').startsWith(month));
+    }
+    return res.json({ success: true, data: allLogs, total: allLogs.length });
+  }
+
   const targetDate = (date as string) || new Date().toISOString().slice(0, 10);
   let logsForDate = attendanceLogs.filter(a => a.date === targetDate);
 
@@ -2617,20 +2662,51 @@ router.post('/attendance/clock-out', async (req: Request, res: Response) => {
       attendanceLogs.unshift(todayLog);
     }
 
-    // Auto-close open shift if exists
-    let closedShift: any = null;
-    const activeShift = cashierShifts.find(s => 
-      (s.cashierId === empId || (emp && s.cashierId === emp.id) || (resolvedName && s.cashierName?.toLowerCase().includes(resolvedName.toLowerCase())) || (isMary && (s.cashierId === 'cashier' || s.cashierName?.toLowerCase().includes('mary')))) &&
-      s.status === 'OPEN'
-    );
+    // Sync all open shift balances BEFORE closing so expectedClosingBalance & totalInflow are accurate
+    syncShiftBalances();
 
-    if (activeShift) {
-      activeShift.status = 'CLOSED';
-      activeShift.closedAt = nowIso;
-      activeShift.actualClosingBalance = activeShift.expectedClosingBalance || 0;
-      activeShift.isReconciled = true;
-      closedShift = activeShift;
-      syncShiftBalances();
+    // Auto-close all open shifts belonging to this staff member (both Duty Roster shift and Cashier Till shift)
+    let closedShift: any = null;
+    const resolvedBaseName = String(resolvedName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+    const matchingOpenShifts = cashierShifts.filter(s => {
+      if (s.status !== 'OPEN') return false;
+      const sName = String(s.cashierName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+      return (
+        s.cashierId === empId ||
+        s.userId === empId ||
+        (emp && (s.cashierId === emp.id || s.userId === emp.id || s.cashierId === emp.staffId)) ||
+        (resolvedBaseName && sName && sName === resolvedBaseName) ||
+        (isMary && (s.cashierId === 'cashier' || sName.includes('mary')))
+      );
+    });
+
+    if (matchingOpenShifts.length > 0) {
+      // Carry forward the highest till collection totals across linked shifts if staff had both a roster shift and a till shift
+      const primaryFinancialShift = matchingOpenShifts.reduce((best, cur) =>
+        (Number(cur.expectedClosingBalance || cur.totalInflow || 0) > Number(best.expectedClosingBalance || best.totalInflow || 0)) ? cur : best,
+        matchingOpenShifts[0]
+      );
+      const syncedOpening = Number(primaryFinancialShift.openingBalance || 0);
+      const syncedExpected = Number(primaryFinancialShift.expectedClosingBalance || primaryFinancialShift.totalInflow || 0);
+
+      for (const openShift of matchingOpenShifts) {
+        if (syncedOpening > 0 && !openShift.openingBalance) openShift.openingBalance = syncedOpening;
+        if (syncedExpected > 0 && !openShift.expectedClosingBalance) {
+          openShift.expectedClosingBalance = syncedExpected;
+          openShift.totalInflow = primaryFinancialShift.totalInflow || syncedExpected;
+          openShift.cashCollected = primaryFinancialShift.cashCollected || 0;
+          openShift.posCollected = primaryFinancialShift.posCollected || 0;
+          openShift.transferCollected = primaryFinancialShift.transferCollected || 0;
+        }
+        openShift.status = 'CLOSED';
+        openShift.closedAt = nowIso;
+        openShift.actualClosingBalance = openShift.actualClosingBalance != null
+          ? Number(openShift.actualClosingBalance)
+          : Number(openShift.expectedClosingBalance || openShift.totalInflow || 0);
+        openShift.variance = Number(openShift.actualClosingBalance) - Number(openShift.expectedClosingBalance || 0);
+        openShift.isReconciled = true;
+      }
+      closedShift = primaryFinancialShift;
       persistCashierShifts();
     }
 
@@ -4404,15 +4480,60 @@ let timesheets: any[] = [
   }
 ];
 
+const TS_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+function getTimesheetPeriodBounds(monthName?: string, yearVal?: string | number) {
+  const mIdx = Math.max(0, TS_MONTHS.findIndex(m => m.toLowerCase() === String(monthName || '').toLowerCase()));
+  const yNum = Number(yearVal) || new Date().getFullYear();
+  const start = new Date(yNum, mIdx, 1, 0, 0, 0, 0);
+  const end = new Date(yNum, mIdx + 1, 0, 23, 59, 59, 999);
+  return { start, end };
+}
+
 router.get('/timesheets', (req: Request, res: Response) => {
   timesheets.forEach(ts => {
-    const isCashier = ts.designation?.toLowerCase().includes('cashier') || ts.projectName?.includes('Revenue');
-    ts.grid = generateMonthlyTimesheetGrid(ts.month || 'September', Number(ts.year) || 2026, ts.projectName, [1], isCashier ? 'cashier' : 'clinical', ts.empId);
-    ts.hoursWorked = ts.grid.totalHoursWorked;
-    ts.expectedHours = ts.grid.expectedShiftHours || ts.grid.totalExpectedHours;
-    ts.compliancePercentage = ts.grid.compliancePercentage;
+    const isFrozen = Boolean(ts.grid?.frozenSnapshot) || (
+      ['SUBMITTED', 'PENDING_ADMIN_APPROVAL', 'APPROVED'].includes(String(ts.status || '').toUpperCase()) &&
+      Array.isArray(ts.grid?.days) &&
+      ts.grid.days.length > 0
+    );
+    if (!isFrozen) {
+      const isCashier = ts.designation?.toLowerCase().includes('cashier') || ts.projectName?.includes('Revenue');
+      ts.grid = generateMonthlyTimesheetGrid(ts.month || 'September', Number(ts.year) || 2026, ts.projectName, [1], isCashier ? 'cashier' : 'clinical', ts.empId);
+      ts.hoursWorked = ts.grid.totalHoursWorked;
+      ts.expectedHours = ts.grid.expectedShiftHours || ts.grid.totalExpectedHours;
+      ts.compliancePercentage = ts.grid.compliancePercentage;
+    }
   });
   res.json({ success: true, data: timesheets, total: timesheets.length });
+});
+
+// Archived & Certified Timesheets query (accessible by Finance/Accountant, HR, and Admin for any date range)
+router.get('/timesheets/archive', (req: Request, res: Response) => {
+  const { startDate, endDate, department, search, empId } = req.query as Record<string, string | undefined>;
+  const startBound = startDate ? new Date(`${startDate}T00:00:00`) : null;
+  const endBound = endDate ? new Date(`${endDate}T23:59:59.999`) : null;
+
+  const archived = timesheets
+    .filter(ts => ts.status === 'APPROVED' || ts.archived === true)
+    .filter(ts => {
+      if (empId && String(ts.empId || '').toLowerCase() !== empId.toLowerCase()) return false;
+      if (department && department !== 'ALL' && String(ts.department || '').toLowerCase() !== department.toLowerCase()) return false;
+      if (search && search.trim()) {
+        const q = search.trim().toLowerCase();
+        const hay = `${ts.name || ''} ${ts.empId || ''} ${ts.designation || ''} ${ts.department || ''} ${ts.archiveRef || ''} ${ts.month || ''} ${ts.year || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (startBound || endBound) {
+        const { start, end } = getTimesheetPeriodBounds(ts.month, ts.year);
+        if (startBound && !isNaN(startBound.getTime()) && end < startBound) return false;
+        if (endBound && !isNaN(endBound.getTime()) && start > endBound) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => new Date(b.archivedAt || b.submittedAt || 0).getTime() - new Date(a.archivedAt || a.submittedAt || 0).getTime());
+
+  res.json({ success: true, data: archived, total: archived.length });
 });
 
 router.get('/timesheets/:id', (req: Request, res: Response) => {
@@ -4474,6 +4595,7 @@ router.post('/timesheets', async (req: Request, res: Response) => {
       comments: 'Submitted timesheet for full calendar month duty cycle.'
     };
     timesheets.unshift(timesheet);
+    persistTimesheets();
     res.status(201).json({ success: true, data: timesheet });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to create timesheet' });
@@ -4966,9 +5088,13 @@ router.post('/signatures/me', async (req: Request, res: Response) => {
 // Tier 1: Staff Sign & Submit to Supervisor
 router.patch('/timesheets/:id/submit', async (req: Request, res: Response) => {
   try {
-    const { signatureData, staffName, supervisorName, adminName, comments, empId, month, year, projectName, department, designation } = req.body;
+    const { signatureData, staffName, supervisorName, adminName, comments, empId, month, year, projectName, department, designation, grid: submittedGrid, hoursWorked, expectedHours, compliancePercentage } = req.body;
     let ts = timesheets.find(t => t.id === req.params.id || (empId && t.empId === empId && t.month === month && Number(t.year) === Number(year)));
     
+    const frozenGrid = submittedGrid && Array.isArray(submittedGrid.days) && submittedGrid.days.length > 0
+      ? { ...submittedGrid, frozenSnapshot: true, submittedSnapshotAt: new Date().toISOString() }
+      : null;
+
     if (!ts) {
       const emp = employees.find(e => e.id === empId);
       const mName = month || 'September';
@@ -4976,7 +5102,7 @@ router.patch('/timesheets/:id/submit', async (req: Request, res: Response) => {
       const pName = projectName || 'Revenue & Cash Desk Operations';
       const sName = staffName || (emp ? `${emp.firstName} ${emp.lastName}` : 'Mary Okon');
       const isCashier = designation?.toLowerCase().includes('cashier') || emp?.role?.toLowerCase().includes('cashier');
-      const grid = generateMonthlyTimesheetGrid(mName, yNum, pName, [1], isCashier ? 'cashier' : 'clinical', empId || emp?.id);
+      const grid = frozenGrid || generateMonthlyTimesheetGrid(mName, yNum, pName, [1], isCashier ? 'cashier' : 'clinical', empId || emp?.id);
 
       ts = {
         id: req.params.id && req.params.id.startsWith('TSH-') ? req.params.id : `TSH-${String(timesheets.length + 1).padStart(3, '0')}`,
@@ -4992,9 +5118,9 @@ router.patch('/timesheets/:id/submit', async (req: Request, res: Response) => {
         monthStr: `${mName} ${yNum}`,
         periodType: grid.totalDays === 31 ? 'FULL_MONTH_1_TO_31' : 'FULL_MONTH_1_TO_30',
         grid,
-        hoursWorked: grid.totalHoursWorked,
-        expectedHours: grid.expectedShiftHours,
-        compliancePercentage: grid.compliancePercentage,
+        hoursWorked: hoursWorked !== undefined ? Number(hoursWorked) : grid.totalHoursWorked,
+        expectedHours: expectedHours !== undefined ? Number(expectedHours) : (grid.expectedShiftHours || grid.totalExpectedHours),
+        compliancePercentage: compliancePercentage !== undefined ? Number(compliancePercentage) : grid.compliancePercentage,
         submittedAt: new Date().toISOString().slice(0, 10),
         status: 'SUBMITTED',
         staffSignature: {
@@ -5042,11 +5168,18 @@ router.patch('/timesheets/:id/submit', async (req: Request, res: Response) => {
           signed: false
         };
       }
+      if (frozenGrid) {
+        ts.grid = frozenGrid;
+        ts.hoursWorked = hoursWorked !== undefined ? Number(hoursWorked) : frozenGrid.totalHoursWorked;
+        ts.expectedHours = expectedHours !== undefined ? Number(expectedHours) : (frozenGrid.expectedShiftHours || frozenGrid.totalExpectedHours);
+        ts.compliancePercentage = compliancePercentage !== undefined ? Number(compliancePercentage) : frozenGrid.compliancePercentage;
+      }
       if (comments) ts.comments = comments;
       ts.status = 'SUBMITTED';
       ts.returnInfo = null;
       ts.submittedAt = new Date().toISOString().slice(0, 10);
     }
+    persistTimesheets();
     await logAudit({ userId: (req as any).user?.id, action: 'SUBMIT_TIMESHEET', resourceType: 'Timesheet', resourceId: ts.id });
     res.json({ success: true, data: ts });
   } catch (err) {
@@ -5090,6 +5223,7 @@ router.patch('/timesheets/:id/supervisor-sign', async (req: Request, res: Respon
     }
     ts.status = 'PENDING_ADMIN_APPROVAL';
     if (comments) ts.comments = comments;
+    persistTimesheets();
     await logAudit({ userId: (req as any).user?.id, action: 'SUPERVISOR_SIGN_TIMESHEET', resourceType: 'Timesheet', resourceId: ts.id });
     res.json({ success: true, data: ts });
   } catch (err) {
@@ -5120,7 +5254,11 @@ router.patch('/timesheets/:id/admin-sign', async (req: Request, res: Response) =
       signatureData: signatureData
     };
     ts.status = 'APPROVED';
+    ts.archived = true;
+    ts.archivedAt = new Date().toISOString();
+    ts.archiveRef = ts.archiveRef || `ARC-${ts.year || new Date().getFullYear()}-${ts.id}`;
     if (comments) ts.comments = comments;
+    persistTimesheets();
     await logAudit({ userId: (req as any).user?.id, action: 'ADMIN_SIGN_TIMESHEET', resourceType: 'Timesheet', resourceId: ts.id });
     res.json({ success: true, data: ts });
   } catch (err) {
@@ -5966,16 +6104,17 @@ function buildOrganogramTree(staffList: any[]) {
   return { rootNodes, allNodes: Object.values(staffMap) };
 }
 
-// 1. Get staff supervisor mapping list
+// 1. Get staff supervisor mapping list (backed by live PostgreSQL staff + persisted metadata)
 router.get('/supervisors/mapping', async (req: Request, res: Response) => {
   try {
-    const list = employees.map(emp => {
+    const liveEmployees = await getLiveEmployeesList();
+    const list = liveEmployees.map(emp => {
       const empFullName = `${emp.firstName} ${emp.lastName}`.trim();
-      const directReports = employees.filter(e => 
+      const directReports = liveEmployees.filter(e => 
         e.supervisorId === emp.id || 
         (e.supervisorName && e.supervisorName.toLowerCase() === empFullName.toLowerCase())
       );
-      const secondaryReports = employees.filter(e => 
+      const secondaryReports = liveEmployees.filter(e => 
         e.secondarySupervisorId === emp.id || 
         (e.secondarySupervisorName && e.secondarySupervisorName.toLowerCase() === empFullName.toLowerCase())
       );
@@ -6014,27 +6153,18 @@ router.get('/supervisors/mapping', async (req: Request, res: Response) => {
       };
     });
 
-    const supervisorsList = employees.filter(e => {
-      return (
-        e.hierarchyLevel <= 4 ||
-        e.role?.toLowerCase().includes('director') ||
-        e.role?.toLowerCase().includes('lead') ||
-        e.role?.toLowerCase().includes('supervisor') ||
-        e.role?.toLowerCase().includes('head') ||
-        e.role?.toLowerCase().includes('administrator') ||
-        e.role?.toLowerCase().includes('matron') ||
-        e.role?.toLowerCase().includes('officer') ||
-        e.role?.toLowerCase().includes('patron') ||
-        e.role?.toLowerCase().includes('bishop')
-      );
-    }).map(s => ({
-      id: s.id,
-      name: `${s.firstName} ${s.lastName}`.trim(),
-      role: s.role,
-      department: s.department,
-      email: s.email,
-      hierarchyLevel: s.hierarchyLevel
-    }));
+    // Any active onboarded staff can be selected as a supervisor (ordered by hierarchy level, leaders first)
+    const supervisorsList = [...liveEmployees]
+      .sort((a, b) => (a.hierarchyLevel || 5) - (b.hierarchyLevel || 5))
+      .map(s => ({
+        id: s.id,
+        name: `${s.firstName} ${s.lastName}`.trim(),
+        role: s.designation || s.role,
+        department: s.department,
+        email: s.email,
+        hierarchyLevel: s.hierarchyLevel,
+        unitLeadershipRole: s.unitLeadershipRole || 'NONE'
+      }));
 
     res.json({
       success: true,
@@ -6043,7 +6173,7 @@ router.get('/supervisors/mapping', async (req: Request, res: Response) => {
         supervisors: supervisorsList,
         totalStaff: list.length,
         mappedStaffCount: list.filter(s => s.supervisorId).length,
-        unmappedStaffCount: list.filter(s => !s.supervisorId && s.hierarchyLevel > 1).length
+        unmappedStaffCount: list.filter(s => !s.supervisorId && (s.hierarchyLevel || 5) > 1).length
       }
     });
   } catch (err: any) {
@@ -6051,7 +6181,7 @@ router.get('/supervisors/mapping', async (req: Request, res: Response) => {
   }
 });
 
-// 2. Update individual staff supervisor mapping
+// 2. Update individual staff supervisor mapping (persisted to employees_metadata.json + in-memory sync)
 router.put('/supervisors/mapping/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -6063,51 +6193,74 @@ router.put('/supervisors/mapping/:id', async (req: Request, res: Response) => {
       hierarchyLevel
     } = req.body;
 
-    const index = employees.findIndex(e => e.id === id);
-    if (index === -1) {
+    const liveEmployees = await getLiveEmployeesList();
+    const targetEmp = liveEmployees.find(e => e.id === id);
+    if (!targetEmp) {
       return res.status(404).json({ success: false, message: `Staff with ID ${id} not found` });
     }
 
-    let supervisorName = employees[index].supervisorName;
-    let supervisorRole = employees[index].supervisorRole;
-    let supervisorEmail = employees[index].supervisorEmail;
+    let supervisorName = targetEmp.supervisorName ?? null;
+    let supervisorRole = targetEmp.supervisorRole ?? null;
+    let supervisorEmail = targetEmp.supervisorEmail ?? null;
 
     if (supervisorId) {
-      const sup = employees.find(e => e.id === supervisorId);
+      const sup = liveEmployees.find(e => e.id === supervisorId);
       if (sup) {
         supervisorName = `${sup.firstName} ${sup.lastName}`.trim();
-        supervisorRole = sup.role;
+        supervisorRole = sup.designation || sup.role;
         supervisorEmail = sup.email;
       }
-    } else if (supervisorId === null) {
+    } else if (supervisorId === null || supervisorId === '') {
       supervisorName = null;
       supervisorRole = null;
       supervisorEmail = null;
     }
 
-    let secondarySupervisorName = employees[index].secondarySupervisorName;
+    let secondarySupervisorName = targetEmp.secondarySupervisorName ?? null;
     if (secondarySupervisorId) {
-      const secSup = employees.find(e => e.id === secondarySupervisorId);
+      const secSup = liveEmployees.find(e => e.id === secondarySupervisorId);
       if (secSup) {
         secondarySupervisorName = `${secSup.firstName} ${secSup.lastName}`.trim();
       }
-    } else if (secondarySupervisorId === null) {
+    } else if (secondarySupervisorId === null || secondarySupervisorId === '') {
       secondarySupervisorName = null;
     }
 
-    employees[index] = {
-      ...employees[index],
-      supervisorId: supervisorId !== undefined ? supervisorId : employees[index].supervisorId,
+    const updatedEmp = {
+      ...targetEmp,
+      supervisorId: supervisorId !== undefined ? (supervisorId || null) : targetEmp.supervisorId,
       supervisorName,
       supervisorRole,
       supervisorEmail,
-      secondarySupervisorId: secondarySupervisorId !== undefined ? secondarySupervisorId : employees[index].secondarySupervisorId,
+      secondarySupervisorId: secondarySupervisorId !== undefined ? (secondarySupervisorId || null) : targetEmp.secondarySupervisorId,
       secondarySupervisorName,
-      unit: unit !== undefined ? unit : employees[index].unit,
-      approvalTier: approvalTier !== undefined ? approvalTier : employees[index].approvalTier,
-      hierarchyLevel: hierarchyLevel !== undefined ? Number(hierarchyLevel) : employees[index].hierarchyLevel,
+      unit: unit !== undefined ? unit : targetEmp.unit,
+      approvalTier: approvalTier !== undefined ? approvalTier : targetEmp.approvalTier,
+      hierarchyLevel: hierarchyLevel !== undefined ? Number(hierarchyLevel) : targetEmp.hierarchyLevel,
       updatedAt: new Date().toISOString()
     };
+
+    // Persist mapping to metadata store so it survives backend restarts
+    const meta = loadEmployeeMetadata();
+    meta[id] = {
+      ...(meta[id] || {}),
+      id,
+      supervisorId: updatedEmp.supervisorId,
+      supervisorName: updatedEmp.supervisorName,
+      supervisorRole: updatedEmp.supervisorRole,
+      supervisorEmail: updatedEmp.supervisorEmail,
+      secondarySupervisorId: updatedEmp.secondarySupervisorId,
+      secondarySupervisorName: updatedEmp.secondarySupervisorName,
+      unit: updatedEmp.unit,
+      approvalTier: updatedEmp.approvalTier,
+      hierarchyLevel: updatedEmp.hierarchyLevel,
+    };
+    saveEmployeeMetadata(meta);
+
+    const inMemIdx = employees.findIndex(e => e.id === id);
+    if (inMemIdx !== -1) {
+      employees[inMemIdx] = updatedEmp;
+    }
 
     await logAudit({
       userId: (req as any).user?.id,
@@ -6116,23 +6269,23 @@ router.put('/supervisors/mapping/:id', async (req: Request, res: Response) => {
       resourceId: id,
       changes: {
         staffId: id,
-        staffName: `${employees[index].firstName} ${employees[index].lastName}`,
-        newSupervisorId: supervisorId,
+        staffName: `${updatedEmp.firstName} ${updatedEmp.lastName}`,
+        newSupervisorId: updatedEmp.supervisorId,
         newSupervisorName: supervisorName
       }
     });
 
     res.json({
       success: true,
-      message: `Supervisor mapping updated for ${employees[index].firstName} ${employees[index].lastName}`,
-      data: employees[index]
+      message: `Supervisor mapping updated for ${updatedEmp.firstName} ${updatedEmp.lastName}`,
+      data: updatedEmp
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message || 'Failed to update supervisor mapping' });
   }
 });
 
-// 3. Bulk map staff or departments to a supervisor
+// 3. Bulk map staff or departments to a supervisor (persisted)
 router.post('/supervisors/bulk-map', async (req: Request, res: Response) => {
   try {
     const { employeeIds, department, supervisorId, approvalTier } = req.body;
@@ -6141,7 +6294,8 @@ router.post('/supervisors/bulk-map', async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: 'Supervisor ID is required for mapping' });
     }
 
-    const sup = employees.find(e => e.id === supervisorId);
+    const liveEmployees = await getLiveEmployeesList();
+    const sup = liveEmployees.find(e => e.id === supervisorId);
     if (!sup) {
       return res.status(404).json({ success: false, message: 'Selected supervisor not found' });
     }
@@ -6152,26 +6306,40 @@ router.post('/supervisors/bulk-map', async (req: Request, res: Response) => {
     if (Array.isArray(employeeIds) && employeeIds.length > 0) {
       targetIds = employeeIds;
     } else if (department) {
-      targetIds = employees.filter(e => e.department === department && e.id !== supervisorId).map(e => e.id);
+      targetIds = liveEmployees.filter(e => e.department === department && e.id !== supervisorId).map(e => e.id);
     } else {
       return res.status(400).json({ success: false, message: 'Must provide either employeeIds array or department name' });
     }
 
+    const meta = loadEmployeeMetadata();
     let updatedCount = 0;
-    employees.forEach((emp, idx) => {
+    liveEmployees.forEach((emp) => {
       if (targetIds.includes(emp.id) && emp.id !== supervisorId) {
-        employees[idx] = {
-          ...employees[idx],
+        meta[emp.id] = {
+          ...(meta[emp.id] || {}),
+          id: emp.id,
           supervisorId: sup.id,
           supervisorName: supName,
-          supervisorRole: sup.role,
+          supervisorRole: sup.designation || sup.role,
           supervisorEmail: sup.email,
-          approvalTier: approvalTier || employees[idx].approvalTier,
-          updatedAt: new Date().toISOString()
+          approvalTier: approvalTier || emp.approvalTier,
         };
+        const inMemIdx = employees.findIndex(e => e.id === emp.id);
+        if (inMemIdx !== -1) {
+          employees[inMemIdx] = {
+            ...employees[inMemIdx],
+            supervisorId: sup.id,
+            supervisorName: supName,
+            supervisorRole: sup.designation || sup.role,
+            supervisorEmail: sup.email,
+            approvalTier: approvalTier || employees[inMemIdx].approvalTier,
+            updatedAt: new Date().toISOString()
+          };
+        }
         updatedCount++;
       }
     });
+    saveEmployeeMetadata(meta);
 
     await logAudit({
       userId: (req as any).user?.id,
@@ -6191,14 +6359,15 @@ router.post('/supervisors/bulk-map', async (req: Request, res: Response) => {
   }
 });
 
-// 4. Get full Organogram hierarchy tree
+// 4. Get full Organogram hierarchy tree (backed by live PostgreSQL staff + persisted metadata)
 router.get('/organogram', async (req: Request, res: Response) => {
   try {
-    const { rootNodes, allNodes } = buildOrganogramTree(employees);
+    const liveEmployees = await getLiveEmployeesList();
+    const { rootNodes, allNodes } = buildOrganogramTree(liveEmployees);
 
     // Summary statistics
-    const departments = Array.from(new Set(employees.map(e => e.department))).filter(Boolean);
-    const totalStaff = employees.length;
+    const departments = Array.from(new Set(liveEmployees.map(e => e.department))).filter(Boolean);
+    const totalStaff = liveEmployees.length;
     const directSupervisorsCount = allNodes.filter(n => n.directReportsCount > 0).length;
 
     res.json({
@@ -6265,6 +6434,7 @@ export function resetHRMemoryState(options?: { clearPersisted?: boolean }) {
     hrStateHydrated = false;
     clearPersistedKey(HR_STATE_KEYS.ATTENDANCE_LOGS).catch(() => {});
     clearPersistedKey(HR_STATE_KEYS.ROSTER_SHIFTS).catch(() => {});
+    clearPersistedKey(HR_STATE_KEYS.TIMESHEETS).catch(() => {});
     try {
       saveEmployeeMetadata({});
     } catch (e) {

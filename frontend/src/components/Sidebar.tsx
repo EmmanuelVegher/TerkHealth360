@@ -339,12 +339,12 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
           path: '/clinics',
           moduleKey: 'CLINICS',
           allowedDesignations: [
-            'Doctor', 'Nurse', 'Hospital Administrator', 'Admin', 'Super Admin', 'Clinician', 'Medical Officer',
-            'Consultant', 'Physician', 'Surgeon', /* 'Record Officer', */ 'Secretary',
-            'Staff', /* 'Health Information Management', 'HIM', */ 'Public Health Officer', 'Auditor'
+            'Doctor', 'Nurse', /* 'Hospital Administrator', 'Admin', */ 'Super Admin', 'Clinician', 'Medical Officer',
+            'Consultant', 'Physician', 'Surgeon', /* 'Record Officer', */ /* 'Secretary', */
+            /* 'Staff', 'Health Information Management', 'HIM', */ 'Public Health Officer' /* , 'Auditor' */
           ],
           children: [
-            { text: 'HIV / ART Clinic (PEPFAR/NMRS)', icon: <Coronavirus />, path: '/clinics/hiv-art' },
+            { text: 'ART Clinic', icon: <Coronavirus />, path: '/clinics/hiv-art' },
             { text: 'TB & Chest Clinic (DOTS)', icon: <Masks />, path: '/clinics/tb-dots' },
             { text: 'Malaria Clinic (NMEP)', icon: <BugReport />, path: '/clinics/malaria' },
             { text: 'Immunization (EPI)', icon: <Vaccines />, path: '/clinics/immunization' },
@@ -909,7 +909,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
         { text: 'Roles & RBAC', icon: <Shield />,              path: '/roles',        permission: 'role:read', allowedDesignations: ['Admin'] },
         // { text: 'Departments',  icon: <Business />,            path: '/departments',  permission: 'department:read', allowedDesignations: ['Admin'] },
         { text: 'Audit Logs',   icon: <HistoryEdu />,          path: '/audit-logs',   permission: 'audit:read', allowedDesignations: ['Admin'] },
-        { text: 'Document DMS',  icon: <FolderZip />,           path: '/dms',          moduleKey: 'DMS', permission: 'patient:read', allowedDesignations: ['Record Officer', 'Secretary', 'Admin'] },
+        { text: 'Document DMS',  icon: <FolderZip />,           path: '/dms',          moduleKey: 'DMS', permission: 'system:config', allowedDesignations: ['Super Admin'] },
         {
           text: 'Security IAM',
           icon: <Shield />,
@@ -1214,6 +1214,11 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
     const isSuperAdminUser = user.role === 'SUPER_ADMIN' || user.roles?.includes('SUPER_ADMIN') || user.role?.toUpperCase() === 'SUPER_ADMIN';
     if (isSuperAdminUser) return true;
 
+    // Document DMS (/dms) is strictly restricted to Super Admin only
+    if (item.path === '/dms' || item.path?.startsWith('/dms') || item.text === 'Document DMS') {
+      return false;
+    }
+
     // 2. Hospital Administrator (ADMIN) role:
     // Strictly show Dashboard, Staff Management, Finance Management, Reports & Analytics, and Messages (and all their subpages)
     const isHospitalAdminUser = user.role === 'ADMIN' || user.roles?.includes('ADMIN') || (userDesignation || '').toLowerCase().includes('admin');
@@ -1221,9 +1226,10 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       // Workforce & Roster is commented out / hidden for the admin role
       if (
         item.path === '/' ||
+        /* Specialty Disease Clinics & sub-pages are strictly for the clinical team — commented out for Hospital Administrator
         item.path === '/clinics' ||
         item.path?.startsWith('/clinics') ||
-        item.text === 'Specialty Disease Clinics' ||
+        item.text === 'Specialty Disease Clinics' || */
         /* item.path === '/timesheets' ||
         item.path?.startsWith('/timesheets') ||
         item.text === 'Workforce & Roster' || */
@@ -1263,6 +1269,25 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       return true;
     }
 
+    // Front Desk / Receptionist / Record Officer / HIM roles must NOT see Staff Management (/staff, /hr)
+    const isFrontDeskOrRecordsRole =
+      ['RECEPTIONIST', 'FRONT_DESK', 'FRONTDESK', 'RECORDS', 'RECORD_OFFICER', 'HIM'].includes((userRole || '').toUpperCase()) ||
+      (userDesignation || '').toLowerCase().includes('record') ||
+      (userDesignation || '').toLowerCase().includes('front desk') ||
+      (userDesignation || '').toLowerCase().includes('frontdesk') ||
+      (userDesignation || '').toLowerCase().includes('reception') ||
+      (userDesignation || '').toLowerCase().includes('health information');
+
+    if (isFrontDeskOrRecordsRole && (
+      item.path === '/staff' ||
+      item.path?.startsWith('/staff') ||
+      item.path === '/hr' ||
+      item.path?.startsWith('/hr') ||
+      item.text === 'Staff Management'
+    )) {
+      return false;
+    }
+
     // 3. Supervisors with subordinates mapped in /staff/hierarchy can access Staff Management (Appraisals & Hierarchy)
     const isSupervisorRoleOrDesignation =
       (userRole || '').toLowerCase().includes('supervisor') ||
@@ -1278,7 +1303,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       (userDesignation || '').toLowerCase().includes('consultant') ||
       (userDesignation || '').toLowerCase().includes('chair');
 
-    const isSupervisorUser = hasSubordinates || isSupervisorRoleOrDesignation;
+    const isSupervisorUser = !isFrontDeskOrRecordsRole && (hasSubordinates || isSupervisorRoleOrDesignation);
     if (isSupervisorUser && (
       item.path === '/staff' ||
       item.path?.startsWith('/staff') ||
@@ -1421,6 +1446,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
     }
 
     // Strict restriction for Pharmacy roles: only Dashboard, Pharmacy Dispensary, and Pharmacy Inventory allowed
+    // Audit Logs (/audit-logs) is commented out / blocked for Pharmacy roles
     if (isPurePharmacyStaff) {
       if (
         item.path === '/' ||
@@ -1432,6 +1458,8 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
         item.path?.startsWith('/timesheets') ||
         item.path === '/messages' ||
         item.path?.startsWith('/messages') ||
+        /* item.path === '/audit-logs' ||
+        item.path?.startsWith('/audit-logs') || */
         item.path === '/reports' ||
         item.path?.startsWith('/reports')
       ) {

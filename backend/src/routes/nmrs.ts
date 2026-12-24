@@ -9,6 +9,7 @@ import { enrichAllPatientsCohort } from '../services/nmrs/patientEnricher.js';
 import { NmrsDataBridge } from '../services/nmrs/nmrsDataBridge.js';
 import { NmrsMySqlConnector } from '../services/nmrs/nmrsMySqlConnector.js';
 import { ClinicalIntegrationService } from '../services/clinicalIntegrationService.js';
+import { syncImportedPatientOutcomes } from '../utils/patientOutcomeSync.js';
 
 const router = Router();
 
@@ -1009,6 +1010,7 @@ async function runPullAllPatientsJob(job: PullJobState) {
     // 3. Batch enrich cohort patients with bio data and longitudinal encounters if missing
     job.phase = 'Enriching cohort bio data';
     const batchEnrichResult = await enrichAllPatientsCohort(250);
+    await syncImportedPatientOutcomes().catch((err) => console.warn('[NMRS] Outcome sync warning:', err?.message || err));
 
     const totalNowMapped = await prisma.nmrsPatientMapping.count();
 
