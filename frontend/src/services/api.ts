@@ -9,12 +9,22 @@ export const isElectron = typeof window !== 'undefined' && (
 
 // Single source of truth for the API base URL:
 // - Electron desktop app: connects to local backend on port 3000
-// - Web browser on any laptop/tablet on LAN: connects directly to the host laptop serving the app
+// - Firebase Hosting online portal (ffhospital.web.app): connects to Render cloud backend (Neon DB)
+// - Web browser on any laptop/tablet on hospital LAN: connects directly to the host server serving the app
+const CLOUD_API_URL = import.meta.env.VITE_CLOUD_API_URL || 'https://smart-hospital-backend-rm0h.onrender.com/api';
+
 export const getApiBaseUrl = (): string => {
   if (isElectron) {
     return 'http://localhost:3000/api';
   }
   if (typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http')) {
+    const host = window.location.hostname.toLowerCase();
+    if (host.endsWith('.web.app') || host.endsWith('.firebaseapp.com')) {
+      return CLOUD_API_URL;
+    }
+    if (import.meta.env.VITE_API_URL && import.meta.env.VITE_API_URL.startsWith('http')) {
+      return import.meta.env.VITE_API_URL;
+    }
     return `${window.location.origin}/api`;
   }
   return '/api';
