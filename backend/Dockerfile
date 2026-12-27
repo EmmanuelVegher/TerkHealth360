@@ -28,13 +28,14 @@ RUN npm prune --production
 # Production Stage
 FROM node:20-alpine AS runner
 
-# Install OpenSSL required by Prisma engine at runtime
-RUN apk add --no-cache openssl libc6-compat
+# Install OpenSSL required by Prisma engine at runtime + tzdata for Nigeria (WAT / Africa/Lagos) timezone
+RUN apk add --no-cache openssl libc6-compat tzdata
 
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV TZ=Africa/Lagos
 
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist

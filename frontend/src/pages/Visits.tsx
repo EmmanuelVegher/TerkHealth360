@@ -82,7 +82,7 @@ interface VisitItem {
 
 interface PatientOption { id: string; mrn: string; firstName: string; lastName: string; gender?: string; }
 interface WardItem { id: string; name: string; type: string; wardCategory?: string; beds: { id: string; number: string; status: string }[] }
-interface ConsultationServiceOption { id: string; code: string; name: string; category: string; price: number; duration: number }
+interface ConsultationServiceOption { id: string; code: string; name: string; category: string; price: number; duration: number; source?: 'consultation' | 'charge_master' }
 
 const VISIT_TYPES = [
   { value: 'OUTPATIENT', label: 'Outpatient (OPD)' },
@@ -164,6 +164,7 @@ const Visits = () => {
   const [wards, setWards] = useState<WardItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [consultationServices, setConsultationServices] = useState<ConsultationServiceOption[]>([]);
+  const [chargeMasterServices, setChargeMasterServices] = useState<ConsultationServiceOption[]>([]);
 
   // Check-In dialog
   const [openCheckin, setOpenCheckin] = useState(false);
@@ -283,7 +284,25 @@ const Visits = () => {
   useEffect(() => {
     api.get('/visits/wards').then(r => setWards(r.data)).catch(console.error);
     api.get('/workflow/consultation-services?activeOnly=true')
-      .then(r => setConsultationServices(r.data?.data || []))
+      .then(r => setConsultationServices((r.data?.data || []).map((s: any) => ({ ...s, price: Number(s.price || 0), source: 'consultation' as const }))))
+      .catch(console.error);
+    api.get('/billing/charge-master')
+      .then(r => {
+        const items = r.data?.data || r.data || [];
+        setChargeMasterServices(
+          items
+            .filter((item: any) => item.status !== 'Inactive' && item.isActive !== false)
+            .map((item: any) => ({
+              id: `cm_${item.id || item.code}`,
+              code: item.code || '',
+              name: item.name || item.serviceName || '',
+              category: item.category || '',
+              price: Number(item.basePrice ?? item.price ?? 0),
+              duration: 20,
+              source: 'charge_master' as const,
+            }))
+        );
+      })
       .catch(console.error);
     api.get('/patients/mpi', { params: { limit: 15 } })
       .then(res => {
@@ -327,7 +346,28 @@ const Visits = () => {
     finally { setLoadingSearch(false); }
   };
 
-  const selectedService = consultationServices.find(s => s.id === selectedServiceId);
+  const filteredServiceOptions = (() => {
+    if (visitType === 'RADIOLOGY_ONLY') {
+      return chargeMasterServices.filter(s => String(s.category || '').toLowerCase() === 'radiology');
+    }
+    if (visitType === 'LAB_ONLY') {
+      return chargeMasterServices.filter(s => String(s.category || '').toLowerCase() === 'laboratory');
+    }
+    if (visitType === 'ANC') {
+      return consultationServices.filter(s => {
+        const cat = String(s.category || '').toUpperCase();
+        const name = String(s.name || '').toLowerCase();
+        return cat === 'ANC' || name.includes('antenatal') || name.includes('gynecolog') || name.includes('obstetric');
+      });
+    }
+    // OUTPATIENT and other clinic visit types: show General & Specialist consultations only
+    return consultationServices.filter(s => {
+      const cat = String(s.category || '').toUpperCase();
+      return !['MATERNITY', 'EMERGENCY', 'ANC'].includes(cat);
+    });
+  })();
+
+  const selectedService = filteredServiceOptions.find(s => s.id === selectedServiceId) || consultationServices.find(s => s.id === selectedServiceId);
   const isPhysioCheckin = visitType === 'PHYSIO' || 
     (selectedService && (
       (selectedService.name || '').toLowerCase().includes('physio') ||
@@ -402,10 +442,18 @@ const Visits = () => {
         }).catch(err => console.warn('Wallet topup warning:', err));
       }
 
+      const chosenOption = filteredServiceOptions.find(s => s.id === selectedServiceId);
+      const isChargeMasterChoice = chosenOption?.source === 'charge_master';
+
       await api.post('/visits', {
         patientId: selectedPatient.id,
         visitType,
-        consultationServiceId: (isPhysioCheckin && physioWallet?.sessionsRemaining > 0) ? null : (selectedServiceId || null),
+        consultationServiceId: (isPhysioCheckin && physioWallet?.sessionsRemaining > 0)
+          ? null
+          : (!isChargeMasterChoice ? (selectedServiceId || null) : null),
+        customServiceName: isChargeMasterChoice ? chosenOption?.name : null,
+        customServiceCode: isChargeMasterChoice ? chosenOption?.code : null,
+        customServicePrice: isChargeMasterChoice ? chosenOption?.price : null,
         chiefComplaint: chiefComplaint || (isPhysioCheckin ? 'Rehabilitation & Physio Session Visit' : null),
         priority: triagePriority,
         priorityReason: priorityReason || null,
@@ -934,9 +982,14 @@ const Visits = () => {
                 <Select value={visitType} label="Visit Category" onChange={e => {
                   const vt = e.target.value;
                   setVisitType(vt);
+                  setSelectedServiceId('');
                   if (vt === 'LABOUR_DELIVERY') setTriagePriority(2);
-                  if (['MATERNITY', 'LABOUR_DELIVERY', 'EMERGENCY', 'INPATIENT', 'PAEDIATRIC'].includes(vt)) {
-                    setSelectedServiceId('');
+                  if (vt === 'ANC') {
+                    const ancSvc = consultationServices.find(s =>
+                      String(s.category || '').toUpperCase() === 'ANC' ||
+                      String(s.name || '').toLowerCase().includes('antenatal')
+                    );
+                    if (ancSvc) setSelectedServiceId(ancSvc.id);
                   }
                 }}>
                   {VISIT_TYPES.map(vt => <MenuItem key={vt.value} value={vt.value}>{vt.label}</MenuItem>)}
@@ -1053,14 +1106,42 @@ const Visits = () => {
                 </Box>
               )}
 
-              {/* Consultation Service Item - Only for Outpatient / Clinic Visit Types */}
+              {/* Service Item - Automatically Filtered by Visit Category */}
               {!['MATERNITY', 'LABOUR_DELIVERY', 'EMERGENCY', 'INPATIENT', 'PAEDIATRIC'].includes(visitType) && !isPhysioCheckin ? (
                 <>
                   <FormControl fullWidth>
-                    <InputLabel>Consultation Service Item</InputLabel>
-                    <Select value={selectedServiceId} label="Consultation Service Item" onChange={e => setSelectedServiceId(e.target.value)}>
-                      <MenuItem value=""><em>None / Free Consultation</em></MenuItem>
-                      {consultationServices.map(svc => (
+                    <InputLabel>
+                      {visitType === 'RADIOLOGY_ONLY'
+                        ? 'Radiology / Imaging Service Item'
+                        : visitType === 'LAB_ONLY'
+                          ? 'Laboratory Test / Service Item'
+                          : visitType === 'ANC'
+                            ? 'Antenatal Service Item'
+                            : 'Consultation Service Item'}
+                    </InputLabel>
+                    <Select
+                      value={selectedServiceId}
+                      label={
+                        visitType === 'RADIOLOGY_ONLY'
+                          ? 'Radiology / Imaging Service Item'
+                          : visitType === 'LAB_ONLY'
+                            ? 'Laboratory Test / Service Item'
+                            : visitType === 'ANC'
+                              ? 'Antenatal Service Item'
+                              : 'Consultation Service Item'
+                      }
+                      onChange={e => setSelectedServiceId(e.target.value)}
+                    >
+                      <MenuItem value="">
+                        <em>
+                          {visitType === 'RADIOLOGY_ONLY'
+                            ? 'Select later in Radiology / Walk-In'
+                            : visitType === 'LAB_ONLY'
+                              ? 'Select later in Laboratory / Walk-In'
+                              : 'None / Free Consultation'}
+                        </em>
+                      </MenuItem>
+                      {filteredServiceOptions.map(svc => (
                         <MenuItem key={svc.id} value={svc.id}>
                           <Box sx={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
                             <span>{svc.name}</span>
@@ -1073,7 +1154,8 @@ const Visits = () => {
 
                   {selectedService && (
                     <Alert severity="info" sx={{ borderRadius: '12px', fontWeight: 600 }}>
-                      <strong>{selectedService.name}</strong> — ₦{selectedService.price.toLocaleString()} ({selectedService.duration} min duration).
+                      <strong>{selectedService.name}</strong> — ₦{selectedService.price.toLocaleString()}
+                      {selectedService.source === 'consultation' ? ` (${selectedService.duration} min duration)` : ` (${selectedService.category})`}.
                     </Alert>
                   )}
                 </>

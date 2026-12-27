@@ -37,6 +37,9 @@ const createVisitSchema = z.object({
   patientId: z.string(),
   visitType: z.enum(['OUTPATIENT', 'EMERGENCY', 'ANC', 'MATERNITY', 'LAB_ONLY', 'RADIOLOGY_ONLY', 'PHYSIO', 'INPATIENT', 'LABOUR_DELIVERY', 'PAEDIATRIC']),
   consultationServiceId: z.string().optional().nullable(),
+  customServiceName: z.string().optional().nullable(),
+  customServiceCode: z.string().optional().nullable(),
+  customServicePrice: z.number().nonnegative().optional().nullable(),
   chiefComplaint: z.string().optional().nullable(),
   priority: z.number().optional().nullable(),
   priorityReason: z.string().optional().nullable(),
@@ -190,7 +193,7 @@ router.get('/', authMiddleware, async (req, res, next) => {
 // Create Visit check-in
 router.post('/', authMiddleware, async (req: any, res, next) => {
   try {
-    const { patientId, visitType, consultationServiceId, chiefComplaint, priority, priorityReason } = createVisitSchema.parse(req.body);
+    const { patientId, visitType, consultationServiceId, customServiceName, customServiceCode, customServicePrice, chiefComplaint, priority, priorityReason } = createVisitSchema.parse(req.body);
 
     const patient = await prisma.patient.findUnique({ where: { id: patientId } });
     if (!patient) {
@@ -204,14 +207,20 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
     // Respect the visitType selected at check-in (do not silently flip OPD visits to EMERGENCY on weekends/after-hours)
     const finalVisitType = visitType;
 
+    // Validate consultationServiceId exists before passing FK to Visit
+    let selectedSvc: any = null;
+    if (consultationServiceId) {
+      selectedSvc = await prisma.consultationService.findUnique({ where: { id: consultationServiceId } });
+    }
+
     const visit = await prisma.visit.create({
       data: {
         visitNumber: visitNum,
         patientId,
         visitType: finalVisitType,
         status: 'REGISTERED',
-        chiefComplaint: chiefComplaint || null,
-        consultationServiceId: consultationServiceId || null,
+        chiefComplaint: chiefComplaint || customServiceName || null,
+        consultationServiceId: selectedSvc ? selectedSvc.id : null,
         createdBy: req.user.username,
       },
     });
@@ -225,24 +234,24 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
         where: { visitId: visit.id },
         data: {
           priority: Number(priority),
-          priorityReason: priorityReason || chiefComplaint || null,
+          priorityReason: priorityReason || chiefComplaint || customServiceName || null,
         }
       });
     }
 
-    // Consultation Service Billing Integration
+    // Consultation / Diagnostic Service Billing Integration
     let servicePrice = 0;
-    let selectedSvc: any = null;
     let serviceName = 'General Outpatient Consultation';
     let serviceCode = 'OPD-GENERAL';
 
-    if (consultationServiceId) {
-      selectedSvc = await prisma.consultationService.findUnique({ where: { id: consultationServiceId } });
-      if (selectedSvc) {
-        servicePrice = Number(selectedSvc.price);
-        serviceName = selectedSvc.name;
-        serviceCode = selectedSvc.code;
-      }
+    if (selectedSvc) {
+      servicePrice = Number(selectedSvc.price);
+      serviceName = selectedSvc.name;
+      serviceCode = selectedSvc.code;
+    } else if (customServiceName && customServicePrice && customServicePrice > 0) {
+      servicePrice = Number(customServicePrice);
+      serviceName = customServiceName;
+      serviceCode = customServiceCode || finalVisitType;
     }
 
     // Default billing for check-ins with billing gates if no specific service selected

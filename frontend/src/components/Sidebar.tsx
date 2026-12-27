@@ -1091,7 +1091,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
   // differs from what's listed, e.g. "Senior Consultant" maps to Doctor)
   const ROLE_DESIGNATION_MAP: Record<string, string[]> = {
     DOCTOR:        ['Doctor', 'Senior Consultant', 'Chief Consultant', 'Chief Consultant Physician', 'Consultant', 'Medical Officer', 'Physician', 'Chief Medical Officer', 'CMO', 'GP', 'General Practitioner', 'Specialist', 'Surgeon', 'Intern', 'Attending Physician', 'Resident', 'Clinician'],
-    NURSE:         ['Nurse', 'Senior Nurse', 'Staff Nurse', 'Nursing Officer', 'Head Nurse', 'Midwife'],
+    NURSE:         ['Nurse', 'Senior Nurse', 'Staff Nurse', 'Nursing Officer', 'Head Nurse', 'Midwife', 'Matron', 'Student Nurse', 'Student Nurse (Clinical Posting)', 'Student Midwife', 'Student Midwife (Clinical Posting)', 'Intern Nurse (NMCN)'],
     PHARMACIST:    PHARMACY_DESIGNATIONS,
     PHARMACY_TECHNICIAN: PHARMACY_DESIGNATIONS,
     PHARMACY_TECHNICIANS: PHARMACY_DESIGNATIONS,
@@ -1168,8 +1168,13 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       result.push(...mapped);
     });
 
-    const doctorKeywords = ['doctor', 'physician', 'consultant', 'surgeon', 'medical officer', 'clinician', 'gp', 'specialist', 'intern', 'resident', 'cmo'];
-    if (doctorKeywords.some(kw => norm.includes(kw))) {
+    if (userRole === 'NURSE' || norm.includes('nurse') || norm.includes('midwif') || norm.includes('matron')) {
+      result.push(...ROLE_DESIGNATION_MAP['NURSE']);
+    }
+
+    const isNonDoctorTrainee = norm.includes('nurse') || norm.includes('midwif') || norm.includes('pharmac') || norm.includes('lab') || norm.includes('siwes');
+    const doctorKeywords = ['doctor', 'physician', 'consultant', 'surgeon', 'medical officer', 'clinician', 'gp', 'specialist', 'resident', 'cmo'];
+    if (!isNonDoctorTrainee && (doctorKeywords.some(kw => norm.includes(kw)) || norm.includes('house officer'))) {
       result.push(...ROLE_DESIGNATION_MAP['DOCTOR']);
     }
 
@@ -1551,15 +1556,19 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
 
     // Check allowedDesignations first if explicitly defined
     if (item.allowedDesignations) {
-      const hasDoctorAllowed = item.allowedDesignations.some(d => doctorTitles.includes(d));
+      const isDesignationAllowed = item.allowedDesignations.some((d: string) => effective.includes(d));
+      // Explicit match (e.g. Nurse / Student Nurse for Nursing Workspace) always takes precedence
+      if (isDesignationAllowed && (userRole === 'NURSE' || !isDoctorUser || item.allowedDesignations.some(d => doctorTitles.includes(d)))) {
+        return true;
+      }
 
-      // If user is a Doctor/Clinician and item specifies allowedDesignations without including Doctor/Clinician,
-      // hide non-clinical modules (e.g. Nursing Workspace, Document DMS)
+      const hasDoctorAllowed = item.allowedDesignations.some(d => doctorTitles.includes(d));
+      // If user is strictly a Doctor/Clinician and item specifies allowedDesignations without including Doctor/Clinician,
+      // hide non-doctor modules (e.g. Nursing Workspace, Document DMS)
       if (isDoctorUser && !hasDoctorAllowed) {
         return false;
       }
 
-      const isDesignationAllowed = item.allowedDesignations.some((d: string) => effective.includes(d));
       if (isDesignationAllowed) return true;
 
       return false;
