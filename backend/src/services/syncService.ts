@@ -665,6 +665,14 @@ export async function pullCloudExecutiveApprovals(): Promise<{
           console.warn('[SyncService] Failed to reload HR state after cloud pull:', e);
         }
       }
+      if (keysUpdated.includes('BILLING_CASHIER_SHIFTS')) {
+        try {
+          const { reloadBillingShiftsFromDb } = await import('../routes/billing.js');
+          await reloadBillingShiftsFromDb();
+        } catch (e) {
+          console.warn('[SyncService] Failed to reload Billing shifts after cloud pull:', e);
+        }
+      }
       if (financeChanged) {
         try {
           const { hydrateFinanceVouchersFromDb } = await import('../routes/finance.js');
@@ -778,11 +786,94 @@ export async function setupListenNotify(): Promise<void> {
   }
 }
 
-export async function startSyncService(): Promise<void> {
-  if (isListening || _timer) return;
+let _cloudWatcherTimer: ReturnType<typeof setInterval> | null = null;
+const _lastSeenCloudConfigTs = new Map<string, number>();
 
-  const mode = SYNC_ONLINE ? `ONLINE (Real-time LISTEN/NOTIFY + Bi-Directional ${CLOUD_SYNC_MODE})` : 'OFFLINE (queuing only)';
+// ── Cloud Instance Live Cache Watcher (for Render / CLOUD-only deployments) ──
+// When running on Render (SYNC_ONLINE=false or activeLayer=CLOUD), the local
+// hospital server pushes new clock-ins, roster shifts, timesheets, and vouchers
+// directly into Neon's system_config. This lightweight 15s check detects newer
+// updatedAt timestamps and refreshes Node.js in-memory caches immediately.
+async function checkCloudConfigFreshness(): Promise<void> {
+  try {
+    const activeLayer = getLayer();
+    const pool = activeLayer === 'CLOUD'
+      ? cloudPool
+      : getPoolForLayer(activeLayer === 'OFFLINE' ? 'CLOUD' : (activeLayer as Exclude<DbLayer, 'OFFLINE'>));
+    const { rows } = await pool.query<{ key: string; updatedAt: Date }>(`
+      SELECT "key", "updatedAt"
+      FROM "system_config"
+      WHERE "key" IN (
+        'HR_ATTENDANCE_LOGS',
+        'HR_ROSTER_SHIFTS',
+        'HR_TIMESHEETS',
+        'HR_LEAVE_REQUESTS',
+        'HR_EMPLOYEES_METADATA',
+        'BILLING_CASHIER_SHIFTS',
+        'FINANCE_PAYMENT_VOUCHERS'
+      )
+    `);
+
+    const changedKeys: string[] = [];
+    for (const r of rows) {
+      const ts = new Date(r.updatedAt).getTime();
+      const prev = _lastSeenCloudConfigTs.get(r.key);
+      if (prev === undefined) {
+        _lastSeenCloudConfigTs.set(r.key, ts);
+      } else if (ts > prev) {
+        _lastSeenCloudConfigTs.set(r.key, ts);
+        changedKeys.push(r.key);
+      }
+    }
+
+    if (changedKeys.length === 0) return;
+
+    console.log(`[SyncService] ↻ Cloud DB state updated externally: [${changedKeys.join(', ')}]. Refreshing in-memory caches…`);
+
+    if (changedKeys.some((k) => k.startsWith('HR_') || k === 'BILLING_CASHIER_SHIFTS')) {
+      try {
+        const { reloadHRStateFromDb } = await import('../routes/hr.js');
+        await reloadHRStateFromDb();
+      } catch (e) {
+        console.warn('[SyncService] Cloud cache watcher failed to reload HR state:', e);
+      }
+    }
+    if (changedKeys.includes('BILLING_CASHIER_SHIFTS')) {
+      try {
+        const { reloadBillingShiftsFromDb } = await import('../routes/billing.js');
+        await reloadBillingShiftsFromDb();
+      } catch (e) {
+        console.warn('[SyncService] Cloud cache watcher failed to reload Billing shifts:', e);
+      }
+    }
+    if (changedKeys.includes('FINANCE_PAYMENT_VOUCHERS')) {
+      try {
+        const { hydrateFinanceVouchersFromDb } = await import('../routes/finance.js');
+        await hydrateFinanceVouchersFromDb(true);
+      } catch (e) {
+        console.warn('[SyncService] Cloud cache watcher failed to reload Finance vouchers:', e);
+      }
+    }
+  } catch (_) {
+    // Non-fatal transient query error
+  }
+}
+
+export async function startSyncService(): Promise<void> {
+  if (isListening || _timer || _cloudWatcherTimer) return;
+
+  const mode = SYNC_ONLINE ? `ONLINE (Real-time LISTEN/NOTIFY + Bi-Directional ${CLOUD_SYNC_MODE})` : 'CLOUD/OFFLINE (Live DB Cache Watcher active)';
   console.log(`[SyncService] Started — mode=${mode}`);
+
+  // When running on Render (SYNC_ONLINE=false) or direct CLOUD mode, watch Neon
+  // system_config timestamps every 15s so local clock-ins/updates appear live online.
+  if (!SYNC_ONLINE || getLayer() === 'CLOUD') {
+    void checkCloudConfigFreshness();
+    _cloudWatcherTimer = setInterval(() => {
+      void checkCloudConfigFreshness();
+    }, 15_000);
+    if (!SYNC_ONLINE) return;
+  }
 
   // Sync existing local data to cloud first
   if (SYNC_ONLINE) await initialCloudSync();
@@ -830,6 +921,10 @@ export function stopSyncService(): void {
   if (_pullTimer) {
     clearInterval(_pullTimer);
     _pullTimer = null;
+  }
+  if (_cloudWatcherTimer) {
+    clearInterval(_cloudWatcherTimer);
+    _cloudWatcherTimer = null;
   }
   if (listenClient) {
     try {

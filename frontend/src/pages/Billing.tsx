@@ -354,6 +354,22 @@ const Billing = () => {
   const [ageingData, setAgeingData] = useState<any>({});
   const [payerPerformance, setPayerPerformance] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+
+  // Filter shifts so only genuine Cashier / Billing / Revenue Till sessions appear in the Active Till selector
+  // (excludes non-cashier clinical & front-desk duty sessions like Doctor, Nurse, FrontDesk, Lab, Radiology, Pharmacy)
+  const isCashierTillShift = useCallback((s: any): boolean => {
+    if (!s || s.status !== 'OPEN') return false;
+    const drawer = String(s.cashDrawer || '').trim();
+    const hasRealDrawer = drawer !== '' && drawer !== '—' && drawer !== '-' && drawer.toLowerCase() !== 'n/a';
+    if (hasRealDrawer) return true;
+
+    const hay = `${s.cashierName || ''} ${s.role || ''} ${s.location || ''} ${s.department || ''} ${s.shiftType || ''}`.toLowerCase();
+    const isNonCashierClinical = /(nurse|doctor|frontdesk|front desk|record|lab|radiolog|pharmac|mortuary|physio)/.test(hay);
+    if (isNonCashierClinical && !/(cashier|billing|revenue|till|cash desk|bursar|accountant)/.test(hay)) {
+      return false;
+    }
+    return /(cashier|billing|revenue|finance|account|bursar|cash desk|till|admin)/.test(hay);
+  }, []);
   const [kpiReceiptSearch, setKpiReceiptSearch] = useState('');
   const [showExecutiveKPIs, setShowExecutiveKPIs] = useState(false);
 
@@ -710,8 +726,8 @@ const Billing = () => {
         setConfiguredCashierShifts(tmplRes.data.data);
       }
 
-      // Auto select active shift if none selected or if selected is closed
-      const openShifts: any[] = deduplicatedShifts.filter((s: any) => s.status === 'OPEN');
+      // Auto select active cashier till shift if none selected or if selected is closed
+      const openShifts: any[] = deduplicatedShifts.filter((s: any) => isCashierTillShift(s));
       setActiveShiftId(prev => {
         if (prev && openShifts.some((s: any) => s.id === prev)) return prev;
         return (openShifts[0] as any)?.id || '';
@@ -867,7 +883,7 @@ const Billing = () => {
   const payTotal = payMethods.reduce((s, m) => s + (m.amount || 0), 0);
   const handlePayment = async () => {
     if (!selectedInvoice || payTotal <= 0) return;
-    const openShifts = shifts.filter(s => s.status === 'OPEN');
+    const openShifts = shifts.filter(s => isCashierTillShift(s));
     const effectiveShiftId = paymentShiftId || activeShiftId || openShifts[0]?.id;
     if (openShifts.length === 0 || !effectiveShiftId) {
       enqueueSnackbar('You must open an active cashier shift before accepting any payment.', { variant: 'warning' });
@@ -1386,7 +1402,7 @@ const Billing = () => {
   const posPaymentsTotal = payments.filter((p: any) => p.methods?.some((m: any) => m.method === 'DEBIT_CARD' || m.method === 'POS')).reduce((s: number, p: any) => s + (p.methods.find((m: any) => m.method === 'DEBIT_CARD' || m.method === 'POS')?.amount || 0), 0);
   const transferPaymentsTotal = payments.filter((p: any) => p.methods?.some((m: any) => m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER')).reduce((s: number, p: any) => s + (p.methods.find((m: any) => m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER')?.amount || 0), 0);
   const digitalPaymentsTotal = posPaymentsTotal + transferPaymentsTotal;
-  const activeOpenShiftsCount = shifts.filter((s: any) => s.status === 'OPEN').length;
+  const activeOpenShiftsCount = shifts.filter((s: any) => isCashierTillShift(s)).length;
 
   // ══════════════════════════════════════════════════════════════════════════
   // PAGE METRICS & HEADER TAILORING
@@ -1540,7 +1556,7 @@ const Billing = () => {
 
     // 5. Revenue KPIs
     if (path === '/billing/billing/kpis') {
-      const activeTillCount = shifts.filter(s => s.status === 'OPEN').length;
+      const activeTillCount = shifts.filter(s => isCashierTillShift(s)).length;
       return {
         title: 'Billing & Cashier Desk · Revenue KPIs',
         subtitle: 'Cashier Shift Collections · Realized Revenue · Outstanding Patient Balances · Reconciliation',
@@ -1785,7 +1801,7 @@ const Billing = () => {
           <Box>
             {/* Active Cashier Till Session Banner */}
             {(() => {
-              const openShifts = shifts.filter(s => s.status === 'OPEN');
+              const openShifts = shifts.filter(s => isCashierTillShift(s));
               const currentShift = openShifts.find(s => s.id === activeShiftId) || openShifts[0];
               return (
                 <Paper elevation={0} sx={{ p: 2, mb: 3, bgcolor: currentShift ? '#f0fdf4' : '#fffbeb', border: currentShift ? '1px solid #bbf7d0' : '1px solid #fde68a', borderRadius: 2.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
@@ -5169,14 +5185,14 @@ const Billing = () => {
                       Processing Cashier Shift & Drawer Till
                     </Typography>
                   </Stack>
-                  {shifts.filter(s => s.status === 'OPEN').length > 0 ? (
+                  {shifts.filter(s => isCashierTillShift(s)).length > 0 ? (
                     <Chip label="TILL ACTIVE" color="success" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 20 }} />
                   ) : (
                     <Chip label="NO OPEN SHIFT" color="error" size="small" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 20 }} />
                   )}
                 </Stack>
 
-                {shifts.filter(s => s.status === 'OPEN').length === 0 ? (
+                {shifts.filter(s => isCashierTillShift(s)).length === 0 ? (
                   <Alert severity="warning" sx={{ py: 0.5, fontSize: '0.8rem' }} action={
                     <Button size="small" color="inherit" onClick={() => { setPaymentDialogOpen(false); setShiftDialogOpen(true); }}>Open Shift</Button>
                   }>
@@ -5195,7 +5211,7 @@ const Billing = () => {
                     }}
                     helperText="Funds received will be credited directly to this cashier's shift & expected till closing"
                   >
-                    {shifts.filter(s => s.status === 'OPEN').map(s => (
+                    {shifts.filter(s => isCashierTillShift(s)).map(s => (
                       <MenuItem key={s.id} value={s.id}>
                         {s.cashDrawer} ({s.location} · {s.cashierName}) — Till Float + Collections: {formatNGN(s.expectedClosingBalance || 0)}
                       </MenuItem>
@@ -5304,7 +5320,7 @@ const Billing = () => {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setPaymentDialogOpen(false)}>Cancel</Button>
-          {shifts.filter(s => s.status === 'OPEN').length === 0 ? (
+          {shifts.filter(s => isCashierTillShift(s)).length === 0 ? (
             <Button variant="contained" color="warning" onClick={() => { setPaymentDialogOpen(false); setShiftDialogOpen(true); }}>
               Open Shift First to Accept Payment
             </Button>
