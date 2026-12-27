@@ -381,36 +381,42 @@ export function useAttendanceStatus(): AttendanceStatusData {
     if (s?.shiftType || s?.shift || localClock?.shiftName) {
       return s?.shiftType || s?.shift || localClock?.shiftName;
     }
-    const desig = (user?.designation || user?.role || '').toLowerCase();
-    if (desig.includes('physician') || desig.includes('doctor') || desig.includes('consultant') || desig.includes('surgeon')) {
-      return 'Consultant Clinical Duty & Ward Rounds (08:00 – 16:00)';
+    if (!isClockedIn && ((!serverState.activeShift && !serverState.scheduledShift) || serverState.shiftAccess?.reason === 'NO_ASSIGNED_SHIFT')) {
+      return 'No Shift Scheduled Today';
+    }
+    const desig = `${user?.designation || ''} ${user?.role || ''} ${user?.firstName || ''} ${user?.lastName || ''}`.toLowerCase();
+    if (desig.includes('student nurse') || (user as any)?.employmentType === 'STUDENT_CLINICAL_POSTING') {
+      return 'Student Nurse Clinical Posting Shift';
+    }
+    if (desig.includes('nurse') || desig.includes('matron') || desig.includes('midwif')) {
+      return 'Nursing Ward Morning Shift (07:00 – 15:00)';
     }
     if (desig.includes('pharmac')) {
       return 'Pharmacy Dispensary Shift (08:00 – 16:00)';
     }
-    if (desig.includes('nurse') || desig.includes('matron')) {
-      return 'Nursing Ward Morning Shift (07:00 – 15:00)';
-    }
     if (desig.includes('lab') || desig.includes('patholog')) {
       return 'Laboratory & Diagnostics Shift (08:00 – 16:00)';
     }
+    if (desig.includes('physician') || desig.includes('doctor') || desig.includes('consultant') || desig.includes('surgeon')) {
+      return 'Consultant Clinical Duty & Ward Rounds (08:00 – 16:00)';
+    }
     return 'Standard Day Shift (07:00 – 15:00)';
-  }, [serverState, localClock, user]);
+  }, [serverState, localClock, user, isClockedIn]);
 
   const dutyStation = useMemo(() => {
     const s = serverState.activeShift || serverState.scheduledShift || serverState.activeLog || serverState.todayLog;
     if (s?.location || s?.department || localClock?.location) {
       return s?.location || s?.department || localClock?.location;
     }
-    const desig = (user?.designation || user?.role || '').toLowerCase();
-    if (desig.includes('physician') || desig.includes('doctor') || desig.includes('consultant') || desig.includes('surgeon')) {
-      return 'Consultant Suite & Clinical Wards';
+    if (!isClockedIn && ((!serverState.activeShift && !serverState.scheduledShift) || serverState.shiftAccess?.reason === 'NO_ASSIGNED_SHIFT')) {
+      return (user as any)?.department || 'Awaiting Duty Roster Assignment';
+    }
+    const desig = `${user?.designation || ''} ${user?.role || ''} ${user?.firstName || ''} ${user?.lastName || ''}`.toLowerCase();
+    if (desig.includes('nurse') || desig.includes('matron') || desig.includes('midwif') || (user as any)?.employmentType === 'STUDENT_CLINICAL_POSTING') {
+      return 'General Inpatient Nursing Station';
     }
     if (desig.includes('pharmac')) {
       return 'Main Pharmacy Dispensary Unit';
-    }
-    if (desig.includes('nurse') || desig.includes('matron')) {
-      return 'General Inpatient Nursing Station';
     }
     if (desig.includes('lab') || desig.includes('patholog')) {
       return 'Central Laboratory & Diagnostics';
@@ -418,8 +424,11 @@ export function useAttendanceStatus(): AttendanceStatusData {
     if (desig.includes('cashier') || desig.includes('billing')) {
       return 'Main Outpatient Cash Desk #01';
     }
+    if (desig.includes('physician') || desig.includes('doctor') || desig.includes('consultant') || desig.includes('surgeon')) {
+      return 'Consultant Suite & Clinical Wards';
+    }
     return 'Clinical Operations & Consultation';
-  }, [serverState, localClock, user]);
+  }, [serverState, localClock, user, isClockedIn]);
 
   // Live Timing calculations (elapsed, remaining, progress, overtime)
   const timing = useMemo(() => {

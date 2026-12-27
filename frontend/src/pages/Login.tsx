@@ -107,7 +107,7 @@ const Login = () => {
   const [serverStatus, setServerStatus] = useState<'checking' | 'online' | 'starting' | 'unreachable'>('checking');
 
   // Dynamic Hospital Identity & Slides
-  const [hospitalName, setHospitalName] = useState(() => localStorage.getItem('app_hospital_name') || "God's Love Health Care and Maternity");
+  const [hospitalName, setHospitalName] = useState(() => localStorage.getItem('app_hospital_name') || 'Faith Foundation Mission Hospital, Nsukka');
   const [hospitalSubtitle, setHospitalSubtitle] = useState(() => localStorage.getItem('app_hospital_subtitle') || 'Mission Hospital · Jehovah Rapha');
   const [hospitalMission, setHospitalMission] = useState(() => localStorage.getItem('app_hospital_mission') || 'Empowering clinical excellence through integrated medical records and compassionate care.');
   const [slides, setSlides] = useState<any[]>(HOSPITAL_SLIDES);

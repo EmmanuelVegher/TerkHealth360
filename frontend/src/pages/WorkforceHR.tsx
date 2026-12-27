@@ -725,6 +725,50 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     };
   };
 
+  const applyEmploymentTypeDefaults = (
+    nextType: string,
+    currentRole: string,
+    setRole: (r: string) => void,
+    setDesig: (d: string) => void,
+    setExclude: (v: boolean) => void
+  ) => {
+    const isNonPerm = nextType !== 'PERMANENT';
+    setExclude(isNonPerm);
+
+    if (nextType === 'STUDENT_CLINICAL_POSTING') {
+      setRole('Nurse');
+      setDesig('Student Nurse (Clinical Posting)');
+    } else if (nextType === 'VISITING_CONSULTANT') {
+      setRole('Doctor');
+      setDesig('Visiting Consultant');
+    } else if (nextType === 'NYSC_CORPS') {
+      const r = currentRole.toLowerCase();
+      if (r.includes('nurse')) setDesig('NYSC Nurse');
+      else if (r.includes('pharmac')) setDesig('NYSC Pharmacist');
+      else if (r.includes('lab')) setDesig('NYSC Medical Laboratory Scientist');
+      else if (r.includes('doctor')) setDesig('NYSC Medical Officer');
+      else setDesig('NYSC Corps Member');
+    } else if (nextType === 'SIWES_INTERN') {
+      const r = currentRole.toLowerCase();
+      if (r.includes('nurse')) setDesig('Intern Nurse (NMCN)');
+      else if (r.includes('pharmac')) setDesig('SIWES / Pharmacy Student');
+      else if (r.includes('lab')) setDesig('SIWES / Medical Lab Student');
+      else setDesig('SIWES / Clinical Intern');
+    } else if (nextType === 'ADHOC_LOCUM') {
+      const r = currentRole.toLowerCase();
+      if (r.includes('nurse')) setDesig('Locum / Adhoc Nurse');
+      else if (r.includes('pharmac')) setDesig('Locum Pharmacist');
+      else if (r.includes('lab')) setDesig('Locum Lab Scientist');
+      else if (r.includes('doctor')) setDesig('Locum Medical Officer');
+      else setDesig('Adhoc / Locum Staff');
+    } else if (nextType === 'PERMANENT') {
+      const defaults = PORTFOLIO_MAP[currentRole];
+      if (defaults && defaults.length > 0) {
+        setDesig(defaults[0]);
+      }
+    }
+  };
+
   const getPostingFieldMeta = (empType: string) => {
     switch (empType) {
       case 'VISITING_CONSULTANT':
@@ -3830,11 +3874,13 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                         onChange={(e) => {
                           const next = e.target.value;
                           setOnboardEmploymentType(next);
-                          if (['STUDENT_CLINICAL_POSTING', 'NYSC_CORPS', 'SIWES_INTERN', 'VISITING_CONSULTANT', 'ADHOC_LOCUM'].includes(next)) {
-                            setOnboardExcludePayroll(true);
-                          } else if (next === 'PERMANENT') {
-                            setOnboardExcludePayroll(false);
-                          }
+                          applyEmploymentTypeDefaults(
+                            next,
+                            onboardRole,
+                            setOnboardRole,
+                            setOnboardDesignation,
+                            setOnboardExcludePayroll
+                          );
                         }}
                       >
                         <MenuItem value="PERMANENT">Permanent Hospital Staff</MenuItem>
@@ -5511,11 +5557,13 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                           onChange={(e) => {
                             const next = e.target.value;
                             setEditEmploymentType(next);
-                            if (['STUDENT_CLINICAL_POSTING', 'NYSC_CORPS', 'SIWES_INTERN', 'VISITING_CONSULTANT', 'ADHOC_LOCUM'].includes(next)) {
-                              setEditExcludePayroll(true);
-                            } else if (next === 'PERMANENT') {
-                              setEditExcludePayroll(false);
-                            }
+                            applyEmploymentTypeDefaults(
+                              next,
+                              editRole,
+                              setEditRole,
+                              setEditDesignation,
+                              setEditExcludePayroll
+                            );
                           }}
                         >
                           <MenuItem value="PERMANENT">Permanent Hospital Staff</MenuItem>

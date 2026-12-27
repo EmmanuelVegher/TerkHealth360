@@ -135,6 +135,10 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Senior Medical Officer (SMO)',
     'Medical Officer (MO)',
     'House Officer (Junior Resident)',
+    'Visiting Consultant',
+    'Locum Medical Officer',
+    'NYSC Medical Officer',
+    'Medical Student (Clinical Posting)',
   ],
   'Nurse': [
     'Director of Nursing Services (DNS)',
@@ -151,6 +155,11 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Perioperative Specialist Nurse',
     'Intensive Care (ICU) Specialist Nurse',
     'Emergency & Critical Care Specialist Nurse',
+    'Student Nurse (Clinical Posting)',
+    'Student Midwife (Clinical Posting)',
+    'Intern Nurse (NMCN)',
+    'NYSC Nurse',
+    'Locum / Adhoc Nurse',
   ],
   'Pharmacist': [
     'Director of Pharmacy Services (DPS)',
@@ -162,6 +171,9 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Pharmacist Grade I',
     'Pharmacist Grade II',
     'Intern Pharmacist',
+    'NYSC Pharmacist',
+    'Locum Pharmacist',
+    'SIWES / Pharmacy Student',
   ],
   'Pharmacy Technician': [
     'Chief Pharmacy Technician',
@@ -182,6 +194,9 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Medical Laboratory Scientist I',
     'Medical Laboratory Scientist II',
     'Intern Medical Laboratory Scientist',
+    'NYSC Medical Laboratory Scientist',
+    'Locum Lab Scientist',
+    'SIWES / Medical Lab Student',
   ],
   'Lab Technician': [
     'Chief Medical Laboratory Technician',

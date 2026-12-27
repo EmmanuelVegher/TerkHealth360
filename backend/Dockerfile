@@ -18,9 +18,10 @@ COPY tsconfig.json ./
 COPY src ./src/
 
 # Generate Prisma Client and build TypeScript
+RUN npx prisma generate
 RUN npm run build
 
-# Remove devDependencies to shrink image
+# Remove devDependencies to shrink image (preserves generated .prisma client)
 RUN npm prune --production
 
 # ─────────────────────────────────────────────────────────────
@@ -42,5 +43,5 @@ COPY --from=builder /app/prisma ./prisma
 
 EXPOSE 3000
 
-# Push DB schema to Neon on boot then start server
-CMD ["sh", "-c", "npx prisma db push --skip-generate && node dist/server.js"]
+# Start server directly (schema & runtime columns are verified automatically on boot)
+CMD ["node", "dist/server.js"]
