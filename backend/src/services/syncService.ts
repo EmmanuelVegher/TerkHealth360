@@ -13,16 +13,58 @@
 
 import pg from 'pg';
 const { Pool } = pg;
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { getLayer, getPoolForLayer, connectionEvents, type DbLayer } from './connectionManager.js';
 import { logFailoverEvent } from '../utils/failoverLog.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
+const __syncFilename = fileURLToPath(import.meta.url);
+const __syncDirname = path.dirname(__syncFilename);
+
 // ── Configuration ─────────────────────────────────────────────────────────
-const SYNC_ONLINE      = process.env.SYNC_ONLINE !== 'false';
-const SYNC_INTERVAL_MS = parseInt(process.env.SYNC_INTERVAL_MS || '5000', 10);
-const MAX_ATTEMPTS     = 3;
-const BATCH_SIZE       = 100;
+const SYNC_ONLINE            = process.env.SYNC_ONLINE !== 'false';
+const SYNC_INTERVAL_MS       = parseInt(process.env.SYNC_INTERVAL_MS || '5000', 10);
+const CLOUD_PULL_INTERVAL_MS = parseInt(process.env.CLOUD_PULL_INTERVAL_MS || '20000', 10);
+const CLOUD_SYNC_MODE        = (process.env.CLOUD_SYNC_MODE || 'EXECUTIVE_ONLY').toUpperCase(); // 'EXECUTIVE_ONLY' | 'FULL'
+const MAX_ATTEMPTS           = 3;
+const BATCH_SIZE             = 100;
+
+// ── Executive-Only Cloud Allowlist (Zero Patient PHI / Zero Terminology) ──
+// Ordered by foreign-key dependency so baseline & reverse syncs succeed cleanly.
+export const EXECUTIVE_ONLY_TABLES_ORDERED: string[] = [
+  'permissions',
+  'roles',
+  'role_permissions',
+  'departments',
+  'users',
+  'user_role_mappings',
+  'user_departments',
+  'staff',
+  'hospital_config',
+  'system_config',
+  'banks',
+  'grant_tranche_categories',
+  'tax_filings',
+  'attendance_records',
+];
+
+export const EXECUTIVE_ONLY_TABLES = new Set<string>(EXECUTIVE_ONLY_TABLES_ORDERED);
+
+export function isTableAllowedForCloud(tableName: string): boolean {
+  if (CLOUD_SYNC_MODE === 'FULL') return true;
+  return EXECUTIVE_ONLY_TABLES.has(tableName);
+}
+
+export function isRowAllowedForCloud(tableName: string, payload?: Record<string, unknown>): boolean {
+  if (!isTableAllowedForCloud(tableName)) return false;
+  if (CLOUD_SYNC_MODE === 'EXECUTIVE_ONLY' && tableName === 'users' && payload) {
+    if (String(payload.role || '').toUpperCase() === 'PATIENT') return false;
+  }
+  return true;
+}
 
 // ── Connection pools ──────────────────────────────────────────────────────
 // Use getPoolForLayer to access specific pools; sync reads from active layer
@@ -43,6 +85,7 @@ const COMPOUND_PK_TABLES: Record<string, string[]> = {
 // cloud rows with the same business key are updated rather than rejected.
 const UNIQUE_CONFLICT_TABLES: Record<string, string[]> = {
   hospital_config:  ['moduleKey'],  // @@unique on moduleKey
+  system_config:    ['key'],        // @@unique on key (HR/Finance/Approvals state)
 };
 
 // ── Build UPSERT SQL preserving camelCase column names ───────────────────
@@ -150,6 +193,86 @@ async function applyToLayer(
 
 let isSyncing = false;
 let lastCloudQuotaPauseTime = 0;
+let cloudBaselineVerified = false;
+
+// ── Automatic Cloud Schema Bootstrap (Zero-CLI for Packaged Electron App) ──
+// If the user switches to a brand-new empty Neon database and launches the app
+// while online, this automatically creates all required tables online from the
+// bundled prisma/cloud_bootstrap.sql before pushing EXECUTIVE_ONLY data.
+export async function ensureCloudSchemaBootstrapped(cloudClient: pg.PoolClient): Promise<boolean> {
+  try {
+    const { rows } = await cloudClient.query<{ c: number }>(`
+      SELECT COUNT(*)::int AS c
+      FROM pg_tables
+      WHERE schemaname = 'public'
+        AND tablename IN ('users', 'staff', 'roles', 'departments', 'system_config', 'hospital_config')
+    `);
+    const { rows: idxRows } = await cloudClient.query<{ c: number }>(`
+      SELECT COUNT(*)::int AS c
+      FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND indexname IN ('hospital_config_moduleKey_key', 'system_config_key_key')
+    `);
+
+    const tablesReady = (rows[0]?.c ?? 0) >= 6;
+    const indexesReady = (idxRows[0]?.c ?? 0) >= 2;
+
+    if (!tablesReady || !indexesReady) {
+      console.log('[SyncService] New/incomplete Neon cloud database detected — automatically creating tables & indexes online…');
+
+      const candidates = [
+        path.resolve(__syncDirname, '../../prisma/cloud_bootstrap.sql'),
+        path.resolve(process.cwd(), 'prisma/cloud_bootstrap.sql'),
+        path.resolve(process.cwd(), 'backend/prisma/cloud_bootstrap.sql'),
+      ];
+      const sqlPath = candidates.find((p) => fs.existsSync(p));
+      if (!sqlPath) {
+        console.error('[SyncService] cloud_bootstrap.sql not found in:', candidates);
+        return false;
+      }
+
+      const rawSql = fs.readFileSync(sqlPath, 'utf8');
+      const cleanedSql = rawSql
+        .split(/\r?\n/)
+        .filter((line) => !line.trim().startsWith('--'))
+        .join('\n');
+      const statements = cleanedSql
+        .split(/;\s*(?:\n|$)/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+
+      let executed = 0;
+      for (const stmt of statements) {
+        try {
+          await cloudClient.query(stmt);
+          executed++;
+        } catch (err: any) {
+          // Ignore harmless "already exists" errors (42710 duplicate_object, 42P07 duplicate_table, 42701 duplicate_column)
+          if (err?.code === '42710' || err?.code === '42P07' || err?.code === '42701') continue;
+          console.warn(`[SyncService] Bootstrap DDL warning (${err?.code || 'ERR'}):`, (err?.message || '').slice(0, 140));
+        }
+      }
+
+      console.log(`[SyncService] ✓ Cloud schema bootstrap complete (${executed} DDL statements applied).`);
+    }
+
+    // Ensure runtime-added columns & business-key unique indexes always exist on Neon
+    const runtimePatches = [
+      `ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "phone" TEXT`,
+      `ALTER TABLE "staff" ADD COLUMN IF NOT EXISTS "phone" TEXT`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "hospital_config_moduleKey_key" ON "hospital_config"("moduleKey")`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS "system_config_key_key" ON "system_config"("key")`,
+    ];
+    for (const patchSql of runtimePatches) {
+      await cloudClient.query(patchSql).catch(() => null);
+    }
+
+    return true;
+  } catch (err: any) {
+    console.warn('[SyncService] Cloud schema bootstrap failed:', err?.message || err);
+    return false;
+  }
+}
 
 // ── One sync cycle ────────────────────────────────────────────────────────
 async function runSyncCycle(): Promise<void> {
@@ -170,9 +293,6 @@ async function runSyncCycle(): Promise<void> {
     localClient = await localPool.connect();
     localClient.on('error', (err) => console.warn('[SyncService] localClient sync cycle background error:', err.message || err));
 
-    cloudClient = await cloudPool.connect();
-    cloudClient.on('error', (err) => console.warn('[SyncService] cloudClient sync cycle background error:', err.message || err));
-
     const { rows } = await localClient.query<{
       id: string;
       table_name: string;
@@ -191,14 +311,25 @@ async function runSyncCycle(): Promise<void> {
 
     if (rows.length === 0) return;
 
-    console.log(`[SyncService] Syncing ${rows.length} record(s)…`);
+    const needsCloud = rows.some((r) => isRowAllowedForCloud(r.table_name, r.payload));
+    if (needsCloud) {
+      cloudClient = await cloudPool.connect();
+      cloudClient.on('error', (err) => console.warn('[SyncService] cloudClient sync cycle background error:', err.message || err));
+    }
+
+    const cloudRowsCount = rows.filter((r) => isRowAllowedForCloud(r.table_name, r.payload)).length;
+    if (cloudRowsCount > 0) {
+      console.log(`[SyncService] Syncing ${cloudRowsCount}/${rows.length} executive record(s) to cloud (mode=${CLOUD_SYNC_MODE})…`);
+    }
 
     for (const row of rows) {
       try {
-        // 1. Apply to Cloud
-        await applyToLayer(cloudClient, row);
+        // 1. Apply to Cloud ONLY if table + row is allowed by CLOUD_SYNC_MODE
+        if (cloudClient && isRowAllowedForCloud(row.table_name, row.payload)) {
+          await applyToLayer(cloudClient, row);
+        }
 
-        // 2. Best-effort sibling local replication (Primary <-> Standby)
+        // 2. Best-effort sibling local replication (Primary <-> Standby) for ALL tables
         const otherLocalLayer: Exclude<DbLayer, 'CLOUD' | 'OFFLINE'> = activeLayer === 'PRIMARY' ? 'STANDBY' : 'PRIMARY';
         const otherPool = getPoolForLayer(otherLocalLayer);
         try {
@@ -275,49 +406,112 @@ export async function initialCloudSync(): Promise<void> {
     localClient = await localPool.connect();
     localClient.on('error', (err) => console.warn('[SyncService] localClient baseline sync background error:', err.message || err));
 
-    let alreadyRun = false;
-    try {
-      const { rows: configCheck } = await localClient.query(`
-        SELECT 1 FROM "hospital_config" WHERE "moduleKey" = 'baseline_sync_completed'
-      `);
-      if (configCheck.length > 0) {
-        alreadyRun = true;
-      }
-    } catch (_) {
-      // If table doesn't exist yet, proceed with sync
-    }
+    cloudClient = await cloudPool.connect();
+    cloudClient.on('error', (err) => console.warn('[SyncService] cloudClient baseline sync background error:', err.message || err));
 
-    if (alreadyRun) {
-      console.log('[SyncService] Baseline sync has already run. Skipping.');
+    // Step 0: If this is a brand-new empty Neon DB, automatically create all tables online!
+    const schemaReady = await ensureCloudSchemaBootstrapped(cloudClient);
+    if (!schemaReady) {
+      console.warn('[SyncService] Cloud schema not ready; will retry baseline sync when online.');
       return;
     }
 
-    cloudClient = await cloudPool.connect();
-    cloudClient.on('error', (err) => console.warn('[SyncService] cloudClient baseline sync background error:', err.message || err));
-    console.log('[SyncService] Running initial cloud baseline sync…');
+    // Check on CLOUD (not just local) so switching to a brand-new empty Neon DB
+    // automatically seeds the EXECUTIVE_ONLY governance tables on first startup.
+    let alreadyRunOnCloud = false;
+    try {
+      const { rows: cloudConfigCheck } = await cloudClient.query(`
+        SELECT 1 FROM "hospital_config" WHERE "moduleKey" = 'baseline_sync_completed'
+      `);
+      if (cloudConfigCheck.length > 0) {
+        alreadyRunOnCloud = true;
+      }
+    } catch (_) {
+      // Table may not exist yet on cloud
+    }
 
-    const { rows: tables } = await localClient.query<{ tablename: string }>(`
-      SELECT tablename FROM pg_tables
-      WHERE schemaname = 'public' AND tablename NOT LIKE '_prisma%'
-    `);
+    if (alreadyRunOnCloud) {
+      cloudBaselineVerified = true;
+      console.log(`[SyncService] Cloud baseline sync already completed (mode=${CLOUD_SYNC_MODE}). Skipping.`);
+      return;
+    }
 
-    for (const { tablename } of tables) {
+    console.log(`[SyncService] Running initial cloud baseline sync (mode=${CLOUD_SYNC_MODE})…`);
+
+    let targetTables: string[] = [];
+    if (CLOUD_SYNC_MODE === 'EXECUTIVE_ONLY') {
+      targetTables = EXECUTIVE_ONLY_TABLES_ORDERED;
+    } else {
+      const { rows: tables } = await localClient.query<{ tablename: string }>(`
+        SELECT tablename FROM pg_tables
+        WHERE schemaname = 'public' AND tablename NOT LIKE '_prisma%'
+      `);
+      targetTables = tables.map((t) => t.tablename).filter((t) => !EXCLUDED.has(t));
+    }
+
+    for (const tablename of targetTables) {
       if (EXCLUDED.has(tablename)) continue;
+      if (CLOUD_SYNC_MODE !== 'EXECUTIVE_ONLY' && COMPOUND_PK_TABLES[tablename]) continue;
 
-      // Only sync tables with a single "id" PK for the initial pass
-      const pkCols = COMPOUND_PK_TABLES[tablename];
-      if (pkCols) continue; // handled by triggers going forward
+      let records: any[] = [];
+      try {
+        if (CLOUD_SYNC_MODE === 'EXECUTIVE_ONLY' && tablename === 'users') {
+          const res = await localClient.query(`SELECT * FROM "users" WHERE "role"::text != 'PATIENT'`);
+          records = res.rows;
+        } else if (CLOUD_SYNC_MODE === 'EXECUTIVE_ONLY' && (tablename === 'user_role_mappings' || tablename === 'user_departments')) {
+          const res = await localClient.query(
+            `SELECT t.* FROM "${tablename}" t JOIN "users" u ON u."id" = t."userId" WHERE u."role"::text != 'PATIENT'`
+          );
+          records = res.rows;
+        } else {
+          const res = await localClient.query(`SELECT * FROM "${tablename}"`);
+          records = res.rows;
+        }
+      } catch (_) {
+        continue; // Table may not exist yet
+      }
 
-      const { rows: records } = await localClient.query(
-        `SELECT * FROM "${tablename}"`
-      );
-
-      for (const record of records) {
+      // Batch-upsert in chunks of 50 for fast cloud seeding (with row-by-row fallback on constraint error)
+      const CHUNK_SIZE = 50;
+      for (let i = 0; i < records.length; i += CHUNK_SIZE) {
+        const chunk = records.slice(i, i + CHUNK_SIZE);
         try {
-          const { sql, values } = buildUpsert(tablename, record);
-          await cloudClient.query(sql, values);
+          const cols = Object.keys(chunk[0]);
+          const colList = cols.map((c) => `"${c}"`).join(', ');
+          const values: unknown[] = [];
+          const rowPlaceholders: string[] = [];
+          let paramIdx = 1;
+          for (const rec of chunk) {
+            const ph: string[] = [];
+            for (const c of cols) {
+              const val = rec[c];
+              values.push(val !== null && typeof val === 'object' && !(val instanceof Date) ? JSON.stringify(val) : val);
+              ph.push(`$${paramIdx++}`);
+            }
+            rowPlaceholders.push(`(${ph.join(', ')})`);
+          }
+          const uniqueCols = UNIQUE_CONFLICT_TABLES[tablename];
+          const pkCols = COMPOUND_PK_TABLES[tablename] ?? ['id'];
+          const conflictCols = uniqueCols ?? pkCols;
+          const conflictTarget = `(${conflictCols.map((c) => `"${c}"`).join(', ')})`;
+          const excludeSet = new Set([...conflictCols, ...pkCols]);
+          const setClauses = cols
+            .filter((c) => !excludeSet.has(c))
+            .map((c) => `"${c}" = EXCLUDED."${c}"`)
+            .join(', ');
+          const doClause = setClauses ? `DO UPDATE SET ${setClauses}` : 'DO NOTHING';
+          await cloudClient.query(
+            `INSERT INTO "${tablename}" (${colList}) VALUES ${rowPlaceholders.join(', ')} ON CONFLICT ${conflictTarget} ${doClause};`,
+            values
+          );
         } catch (_) {
-          // Skip individual row errors (e.g. FK constraints) — triggers cover updates
+          // Fallback to individual row upserts if a single row in the batch hits an FK/constraint error
+          for (const record of chunk) {
+            try {
+              const { sql, values } = buildUpsert(tablename, record);
+              await cloudClient.query(sql, values);
+            } catch (_) {}
+          }
         }
       }
 
@@ -329,11 +523,14 @@ export async function initialCloudSync(): Promise<void> {
     }
 
     try {
-      await localClient.query(`
+      const markerSql = `
         INSERT INTO "hospital_config" ("id", "moduleKey", "description", "isActive", "updatedAt")
-        VALUES (gen_random_uuid(), 'baseline_sync_completed', 'Baseline sync completed', true, NOW())
-        ON CONFLICT ("moduleKey") DO NOTHING
-      `);
+        VALUES (gen_random_uuid(), 'baseline_sync_completed', 'Baseline sync completed (${CLOUD_SYNC_MODE})', true, NOW())
+        ON CONFLICT ("moduleKey") DO UPDATE SET "description" = EXCLUDED."description", "updatedAt" = NOW()
+      `;
+      await cloudClient.query(markerSql);
+      await localClient.query(markerSql);
+      cloudBaselineVerified = true;
     } catch (e) {
       console.warn('[SyncService] Failed to record baseline sync status:', e);
     }
@@ -356,9 +553,150 @@ export async function initialCloudSync(): Promise<void> {
 // ── Public API ────────────────────────────────────────────────────────────
 
 let _timer: ReturnType<typeof setInterval> | null = null;
+let _pullTimer: ReturnType<typeof setInterval> | null = null;
+let isPullingCloud = false;
 let listenClient: pg.PoolClient | null = null;
 let isListening = false;
 let listenReconnectTimer: NodeJS.Timeout | null = null;
+
+// ── Bi-Directional Cloud → Local Pull for Remote Admin & Bishop Approvals ──
+// Periodically checks Neon for newer executive governance rows (Payment Vouchers,
+// Timesheets, Leave Requests, Roster Shifts, Staff/User edits) and merges them
+// into Local PostgreSQL without re-triggering outbound sync loops.
+export async function pullCloudExecutiveApprovals(): Promise<{
+  pulled: number;
+  keysUpdated: string[];
+}> {
+  if (!SYNC_ONLINE) return { pulled: 0, keysUpdated: [] };
+  const activeLayer = getLayer();
+  if (activeLayer === 'OFFLINE' || activeLayer === 'CLOUD') return { pulled: 0, keysUpdated: [] };
+  if (Date.now() - lastCloudQuotaPauseTime < 300_000) return { pulled: 0, keysUpdated: [] };
+  if (isPullingCloud) return { pulled: 0, keysUpdated: [] };
+
+  isPullingCloud = true;
+  const localPool = getPoolForLayer(activeLayer as Exclude<DbLayer, 'OFFLINE'>);
+  let localClient: pg.PoolClient | null = null;
+  let cloudClient: pg.PoolClient | null = null;
+  let pulled = 0;
+  const keysUpdated: string[] = [];
+
+  try {
+    cloudClient = await cloudPool.connect();
+    cloudClient.on('error', (err) => console.warn('[SyncService] cloudClient pull background error:', err.message || err));
+
+    localClient = await localPool.connect();
+    localClient.on('error', (err) => console.warn('[SyncService] localClient pull background error:', err.message || err));
+
+    // Prevent pulled rows from firing sync_queue triggers and bouncing back to Neon
+    await localClient.query("SET session_replication_role = 'replica'").catch(() => null);
+
+    // 1. Pull system_config (Payment Vouchers, Timesheets, Leaves, Roster, Charge Master, Metadata)
+    const { rows: cloudConfigs } = await cloudClient.query<{
+      id: string;
+      key: string;
+      value: string;
+      updatedAt: Date;
+      createdAt: Date;
+    }>(`SELECT "id", "key", "value", "updatedAt", "createdAt" FROM "system_config"`);
+
+    if (cloudConfigs.length > 0) {
+      const { rows: localConfigs } = await localClient.query<{
+        key: string;
+        updatedAt: Date;
+      }>(`SELECT "key", "updatedAt" FROM "system_config"`);
+      const localMap = new Map(localConfigs.map((r) => [r.key, new Date(r.updatedAt).getTime()]));
+
+      for (const cfg of cloudConfigs) {
+        const cloudTs = new Date(cfg.updatedAt).getTime();
+        const localTs = localMap.get(cfg.key);
+        if (localTs === undefined || cloudTs > localTs + 500) {
+          const { sql, values } = buildUpsert('system_config', cfg as unknown as Record<string, unknown>);
+          await localClient.query(sql, values);
+          pulled++;
+          keysUpdated.push(cfg.key);
+        }
+      }
+    }
+
+    // 2. Pull newer hospital_config, users, staff, role mappings & attendance_records
+    for (const tablename of ['hospital_config', 'users', 'staff', 'attendance_records'] as const) {
+      try {
+        const { rows: localMaxRows } = await localClient.query(
+          `SELECT MAX("updatedAt") AS max_ts FROM "${tablename}"`
+        );
+        const localMax = localMaxRows[0]?.max_ts;
+        const { rows: cloudRows } = localMax
+          ? await cloudClient.query(`SELECT * FROM "${tablename}" WHERE "updatedAt" > $1`, [localMax])
+          : await cloudClient.query(`SELECT * FROM "${tablename}"`);
+
+        for (const rec of cloudRows) {
+          const { sql, values } = buildUpsert(tablename, rec);
+          await localClient.query(sql, values);
+          pulled++;
+        }
+      } catch (_) {
+        // Skip if table schema differs slightly
+      }
+    }
+
+    // 2b. Pull any new user_role_mappings / user_departments added remotely
+    for (const mapTable of ['user_role_mappings', 'user_departments'] as const) {
+      try {
+        const { rows: cloudMaps } = await cloudClient.query(`SELECT * FROM "${mapTable}"`);
+        for (const rec of cloudMaps) {
+          const { sql, values } = buildSafeInsert(mapTable, rec);
+          const res = await localClient.query(sql, values);
+          if (res.rowCount && res.rowCount > 0) pulled++;
+        }
+      } catch (_) {}
+    }
+
+    // 3. Rehydrate in-memory HR & Finance caches immediately if remote approvals arrived
+    if (keysUpdated.length > 0) {
+      console.log(`[SyncService] ↓ Pulled ${pulled} remote executive update(s) from Neon: [${keysUpdated.join(', ')}]`);
+      const hrChanged = keysUpdated.some((k) => k.startsWith('HR_') || k === 'BILLING_CASHIER_SHIFTS');
+      const financeChanged = keysUpdated.includes('FINANCE_PAYMENT_VOUCHERS');
+
+      if (hrChanged) {
+        try {
+          const { reloadHRStateFromDb } = await import('../routes/hr.js');
+          await reloadHRStateFromDb();
+        } catch (e) {
+          console.warn('[SyncService] Failed to reload HR state after cloud pull:', e);
+        }
+      }
+      if (financeChanged) {
+        try {
+          const { hydrateFinanceVouchersFromDb } = await import('../routes/finance.js');
+          await hydrateFinanceVouchersFromDb(true);
+        } catch (e) {
+          console.warn('[SyncService] Failed to reload Finance vouchers after cloud pull:', e);
+        }
+      }
+    }
+
+    return { pulled, keysUpdated };
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    if (msg.includes('quota')) {
+      lastCloudQuotaPauseTime = Date.now();
+    }
+    return { pulled, keysUpdated };
+  } finally {
+    try {
+      if (localClient) await localClient.query("SET session_replication_role = 'origin'").catch(() => null);
+    } catch (_) {}
+    if (localClient) {
+      localClient.removeAllListeners('error');
+      localClient.release();
+    }
+    if (cloudClient) {
+      cloudClient.removeAllListeners('error');
+      cloudClient.release();
+    }
+    isPullingCloud = false;
+  }
+}
 
 export async function setupListenNotify(): Promise<void> {
   if (!SYNC_ONLINE) return;
@@ -443,7 +781,7 @@ export async function setupListenNotify(): Promise<void> {
 export async function startSyncService(): Promise<void> {
   if (isListening || _timer) return;
 
-  const mode = SYNC_ONLINE ? 'ONLINE (Real-time LISTEN/NOTIFY)' : 'OFFLINE (queuing only)';
+  const mode = SYNC_ONLINE ? `ONLINE (Real-time LISTEN/NOTIFY + Bi-Directional ${CLOUD_SYNC_MODE})` : 'OFFLINE (queuing only)';
   console.log(`[SyncService] Started — mode=${mode}`);
 
   // Sync existing local data to cloud first
@@ -469,14 +807,29 @@ export async function startSyncService(): Promise<void> {
     }
   });
 
-  // Slow fallback interval (every 2 mins) just as a fail-safe
+  // Slow fallback interval (every 2 mins) just as a fail-safe for outbound queue
   _timer = setInterval(runSyncCycle, 120_000);
+
+  // Automatic bi-directional pull from Neon for remote Admin & Bishop approvals
+  // Also auto-bootstraps + seeds a brand-new Neon DB if the app originally started offline.
+  if (SYNC_ONLINE) {
+    _pullTimer = setInterval(async () => {
+      if (!cloudBaselineVerified) {
+        await initialCloudSync();
+      }
+      await pullCloudExecutiveApprovals();
+    }, CLOUD_PULL_INTERVAL_MS);
+  }
 }
 
 export function stopSyncService(): void {
   if (_timer) {
     clearInterval(_timer);
     _timer = null;
+  }
+  if (_pullTimer) {
+    clearInterval(_pullTimer);
+    _pullTimer = null;
   }
   if (listenClient) {
     try {
@@ -496,10 +849,11 @@ export async function getSyncStatus(): Promise<{
   failed: number;
   lastSyncedAt: string | null;
   activeLayer: string;
+  syncMode: string;
 }> {
   const activeLayer = getLayer();
   if (activeLayer === 'OFFLINE' || activeLayer === 'CLOUD') {
-    return { pending: 0, synced: 0, failed: 0, lastSyncedAt: null, activeLayer };
+    return { pending: 0, synced: 0, failed: 0, lastSyncedAt: null, activeLayer, syncMode: CLOUD_SYNC_MODE };
   }
   const pool   = getPoolForLayer(activeLayer as Exclude<DbLayer, 'OFFLINE'>);
   const client = await pool.connect();
@@ -514,7 +868,7 @@ export async function getSyncStatus(): Promise<{
       GROUP  BY status
     `);
 
-    const result = { pending: 0, synced: 0, failed: 0, lastSyncedAt: null as string | null, activeLayer: getLayer() };
+    const result = { pending: 0, synced: 0, failed: 0, lastSyncedAt: null as string | null, activeLayer: getLayer(), syncMode: CLOUD_SYNC_MODE };
     for (const r of rows) {
       if (r.status === 'PENDING') result.pending  = parseInt(r.count);
       if (r.status === 'SYNCED')  { result.synced  = parseInt(r.count); result.lastSyncedAt = r.last_synced; }
@@ -595,9 +949,13 @@ export async function reverseSyncFromCloud(): Promise<{
       await otherClient.query("SET session_replication_role = 'replica'").catch(() => null);
     }
 
-    console.log(`[SyncService] Reverse sync: pulling cloud records to local active layer (${activeLayer})…`);
+    console.log(`[SyncService] Reverse sync: pulling cloud records to local active layer (${activeLayer}, mode=${CLOUD_SYNC_MODE})…`);
 
-    for (const tablename of REPLICATION_TABLES) {
+    const tablesToPull = CLOUD_SYNC_MODE === 'EXECUTIVE_ONLY'
+      ? EXECUTIVE_ONLY_TABLES_ORDERED
+      : REPLICATION_TABLES;
+
+    for (const tablename of tablesToPull) {
       try {
         // Inspect the columns of the table locally to determine timestamp strategy
         const { rows: colCheck } = await localClient.query(`
@@ -645,7 +1003,7 @@ export async function reverseSyncFromCloud(): Promise<{
           if (record.cloudFallback !== undefined) record.cloudFallback = false;
 
           // Check if record exists locally
-          const pkCols = COMPOUND_PK_TABLES[tablename] ?? ['id'];
+          const pkCols = UNIQUE_CONFLICT_TABLES[tablename] ?? COMPOUND_PK_TABLES[tablename] ?? ['id'];
           const whereClause = pkCols.map((k, i) => `"${k}" = $${i + 1}`).join(' AND ');
           const pkValues = pkCols.map(k => record[k]);
 
@@ -655,8 +1013,8 @@ export async function reverseSyncFromCloud(): Promise<{
 
           if (existing.length > 0) {
             const localRecord = existing[0];
-            const localUpdate = localRecord.updated_at || localRecord.created_at;
-            const cloudUpdate = record.updated_at || record.created_at;
+            const localUpdate = localRecord.updatedAt || localRecord.updated_at || localRecord.createdAt || localRecord.created_at;
+            const cloudUpdate = record.updatedAt || record.updated_at || record.createdAt || record.created_at;
 
             if (cloudUpdate && localUpdate && new Date(cloudUpdate) > new Date(localUpdate)) {
               const { sql, values } = buildUpsert(tablename, record);
@@ -691,6 +1049,17 @@ export async function reverseSyncFromCloud(): Promise<{
     }
 
     console.log(`[SyncService] Reverse sync complete: ${imported} imported, ${conflicts} conflicts.`);
+
+    if (imported > 0) {
+      try {
+        const { reloadHRStateFromDb } = await import('../routes/hr.js');
+        await reloadHRStateFromDb();
+      } catch (_) {}
+      try {
+        const { hydrateFinanceVouchersFromDb } = await import('../routes/finance.js');
+        await hydrateFinanceVouchersFromDb(true);
+      } catch (_) {}
+    }
 
     logFailoverEvent({
       eventType:   'REVERSE_SYNC',

@@ -140,6 +140,82 @@ router.post('/prescriptions', authMiddleware, async (req: any, res, next) => {
 
     const prescriptionNumber = `RX-${Date.now().toString().slice(-8)}`;
 
+/**
+ * Parses dosage instructions (e.g. "1 tab", "TDS (3x daily)", "5 days") and
+ * calculates total dispensing quantity & prorated cost based on pack-to-unit settings.
+ */
+function parseDoseMultiplier(dose?: string): number {
+  if (!dose) return 1;
+  const s = String(dose).trim().toLowerCase();
+  // Match explicit tablet/capsule/vial/ampoule/sachet count like "2 tabs", "1.5 tablets", "2 caps", or bare small number "2"
+  const explicitUnit = s.match(/^(\d+(?:\.\d+)?)\s*(?:tab|tablet|cap|capsule|vial|amp|ampoule|sachet|drop|puff|pack|card|bottle|unit)/i);
+  if (explicitUnit) return Math.max(0.5, parseFloat(explicitUnit[1]) || 1);
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const n = parseFloat(s);
+    return n > 0 && n <= 10 ? n : 1;
+  }
+  return 1;
+}
+
+function parseFreqPerDay(frequency?: string): { perDay: number; isStat: boolean } {
+  if (!frequency) return { perDay: 1, isStat: false };
+  const f = String(frequency).toLowerCase();
+  if (/\bstat\b|single\s*dose|once\s*only/.test(f)) return { perDay: 1, isStat: true };
+  if (/\bq4h\b|6x|six\s*times/.test(f)) return { perDay: 6, isStat: false };
+  if (/\bqds\b|\bqid\b|\bq6h\b|4x|four\s*times/.test(f)) return { perDay: 4, isStat: false };
+  if (/\btds\b|\btid\b|\bq8h\b|3x|three\s*times/.test(f)) return { perDay: 3, isStat: false };
+  if (/\bbd\b|\bbid\b|\bq12h\b|2x|twice/.test(f)) return { perDay: 2, isStat: false };
+  if (/\bod\b|\bq24h\b|\bnocte\b|\bmane\b|once\s*daily|1x/.test(f)) return { perDay: 1, isStat: false };
+  return { perDay: 1, isStat: false };
+}
+
+function parseDurationDays(duration?: string): number {
+  if (!duration) return 1;
+  const d = String(duration).trim().toLowerCase();
+  const numMatch = d.match(/(\d+(?:\.\d+)?)/);
+  if (!numMatch) return 1;
+  const val = parseFloat(numMatch[1]) || 1;
+  if (/month|mo\b/.test(d)) return Math.round(val * 30);
+  if (/week|wk|w\b/.test(d)) return Math.round(val * 7);
+  return Math.max(1, Math.round(val));
+}
+
+function calculatePrescriptionItemBilling(med: any, item: any): { quantityPrescribed: number; itemCost: number; unitPriceUsed: number } {
+  const packPrice = Number(med.price || 0);
+  const unitsPerPack = Math.max(1, Number(med.unitsPerPack || 1));
+  const allowSplit = Boolean(med.allowSplitDispensing) && unitsPerPack > 1;
+
+  const doseCount = parseDoseMultiplier(item.dose);
+  const { perDay, isStat } = parseFreqPerDay(item.frequency);
+  const days = isStat ? 1 : parseDurationDays(item.duration);
+  const autoComputedUnits = Math.max(1, Math.ceil(doseCount * perDay * days));
+
+  const explicitQty = Number(item.quantityPrescribed);
+  let finalQty: number;
+  let unitPriceUsed: number;
+
+  if (allowSplit) {
+    // Loose/split dispensing (e.g., tablets/capsules from a Card or Pack):
+    // Price per individual tablet = packPrice / unitsPerPack
+    finalQty = explicitQty > 1 ? explicitQty : autoComputedUnits;
+    unitPriceUsed = packPrice / unitsPerPack;
+  } else {
+    // Whole-pack / non-splittable item (e.g., ACT 24-tab full course pack, Syrups, Vials):
+    // If doctor passed an explicit pack quantity, use it; otherwise default to 1 pack (or ceil(units/unitsPerPack) if > 1 pack needed)
+    if (explicitQty > 0 && item.quantityPrescribed !== undefined && item.quantityPrescribed !== null) {
+      finalQty = explicitQty;
+    } else if (unitsPerPack > 1 && autoComputedUnits > unitsPerPack) {
+      finalQty = Math.ceil(autoComputedUnits / unitsPerPack);
+    } else {
+      finalQty = 1;
+    }
+    unitPriceUsed = packPrice;
+  }
+
+  const itemCost = Math.round(unitPriceUsed * finalQty);
+  return { quantityPrescribed: finalQty, itemCost, unitPriceUsed };
+}
+
     // Calculate total amount from item costs
     // NOTE: External drugs (isExternalPurchase: true) are for patient external purchase — hospital charges ₦0.00
     let totalAmount = 0;
@@ -173,7 +249,7 @@ router.post('/prescriptions', authMiddleware, async (req: any, res, next) => {
           });
           continue;
         }
-        const itemCost = Number(med.price) * (item.quantityPrescribed || 1);
+        const { quantityPrescribed: computedQty, itemCost } = calculatePrescriptionItemBilling(med, item);
         totalAmount += itemCost;
         prescriptionItems.push({
           medicationId: item.medicationId,
@@ -183,7 +259,7 @@ router.post('/prescriptions', authMiddleware, async (req: any, res, next) => {
           frequency: item.frequency,
           duration: item.duration,
           route: item.route || 'Oral',
-          quantityPrescribed: item.quantityPrescribed || 1,
+          quantityPrescribed: computedQty,
           quantityDispensed: 0,
           refillsAllowed: item.refillsAllowed || 0,
           refillsRemaining: item.refillsAllowed || 0,
@@ -968,8 +1044,12 @@ router.get('/ward-medications', async (req, res, next) => {
     const ward = (String(req.query.ward || 'medical')).toLowerCase().replace(/\s+/g, '');
     const search = req.query.search ? String(req.query.search).toLowerCase() : '';
 
-    // 1. Fetch all pharmacy inventory with live stock
+    // 1. Fetch all pharmacy inventory with live stock (excluding internal external-purchase placeholder)
     const pharmacyItems = await prisma.pharmacyInventoryItem.findMany({
+      where: {
+        itemCode: { not: 'EXT-PURCHASE-MED' },
+        classification: { not: 'EXTERNAL' },
+      },
       include: {
         batches: {
           include: {
@@ -1096,7 +1176,11 @@ router.get('/inventory', async (req, res, next) => {
       ];
     }
     const items = await prisma.pharmacyInventoryItem.findMany({
-      where,
+      where: {
+        ...where,
+        itemCode: { not: 'EXT-PURCHASE-MED' },
+        classification: { not: 'EXTERNAL' },
+      },
       include: {
         batches: {
           include: {

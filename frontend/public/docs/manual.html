@@ -109,6 +109,32 @@
     font-weight: bold;
     font-size: 8pt;
   }
+  @media print {
+    * {
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      padding: 0;
+    }
+    div:has(> svg), table, blockquote {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    div:has(> svg) {
+      overflow: visible !important;
+      padding: 10px !important;
+    }
+    svg {
+      min-width: 0 !important;
+      width: 100% !important;
+      height: auto !important;
+    }
+    h1 {
+      page-break-after: avoid;
+      break-after: avoid;
+    }
+  }
 </style>
 </head>
 <body>
@@ -150,10 +176,38 @@
 </ul>
 </li>
 <li><a href="#11-section-h-hospital-administration-hr-medical-director--it-system-engineers">Section H: Hospital Administration, HR, Medical Director &amp; IT System Engineers</a><ul>
-<li><em>Modules: Security &amp; IAM, User Management, Duty Roster &amp; Attendance, Automated Backups, NMRS/DHIS2 Interoperability, Factory Hard Reset</em></li>
+<li><em>Modules: Staff Management, Employee Directory, Hierarchy &amp; Organogram, Duty Rosters, Timesheets, Automated Backups, Factory Hard Reset &amp; Starter Catalogs</em></li>
 </ul>
 </li>
-<li><a href="#12-troubleshooting--frequently-asked-questions-faq">Troubleshooting &amp; Frequently Asked Questions (FAQ)</a></li>
+<li><a href="#12-section-i-surgical-theatre--operating-room">Section I: Surgical Theatre &amp; Operating Room (OR)</a><ul>
+<li><em>Modules: Theatre Booking Roster, Category 1 Emergency Quick-Start, WHO Safety Checklist, Surgeon Operation Notes &amp; PACU</em></li>
+</ul>
+</li>
+<li><a href="#13-section-j-specialty-disease-clinics">Section J: Specialty Disease Clinics (ART / HIV, TB DOTS, Malaria, MCH, EPI &amp; Polio)</a><ul>
+<li><em>Modules: Clinics Hub, ART Clinic (PEPFAR 28-Day Retention), Structured Care Cards, Longitudinal Charts &amp; NMRS / NHMIS Sync</em></li>
+</ul>
+</li>
+<li><a href="#14-section-k-maternal-reproductive--child-health">Section K: Maternal, Reproductive &amp; Child Health (ANC, Labour Ward, Maternity &amp; Family Planning)</a><ul>
+<li><em>Modules: Antenatal Care (ANC), Labour Ward Partograph, Maternity Ward &amp; Family Planning Clinic</em></li>
+</ul>
+</li>
+<li><a href="#15-section-l-mortuary--funeral-services">Section L: Mortuary &amp; Funeral Services (Mortician Module)</a><ul>
+<li><em>Modules: Deceased Body Intake, Personal Effects Chain of Custody, Cooling Chambers &amp; Vault Trays, Autopsies, Embalmment &amp; Next-of-Kin Release</em></li>
+</ul>
+</li>
+<li><a href="#16-section-m-physiotherapy-rehabilitation--ambulance-fleet">Section M: Physiotherapy, Rehabilitation &amp; Ambulance Dispatch</a><ul>
+<li><em>Modules: Physiotherapy &amp; Rehab Episodes, Functional Scoring, Therapy Sessions &amp; Emergency Ambulance Fleet</em></li>
+</ul>
+</li>
+<li><a href="#17-section-n-workforce-self-service-messaging-audit--executive-governance">Section N: Workforce Self-Service, Messaging, Internal Audit &amp; Bishop's Desk</a><ul>
+<li><em>Modules: Biometric Clock-In/Out, Monthly Timesheet Grid, Leave Requests, Staff Messages (On-Duty &amp; Alerts), Internal Audit, Document DMS &amp; Bishop's Executive Desk</em></li>
+</ul>
+</li>
+<li><a href="#18-section-o-external-systems-hardware--interoperability-integration-guide">Section O: External Systems, Hardware &amp; Interoperability Integration Guide</a><ul>
+<li><em>Channels: Digital X-Ray &amp; Ultrasound (DICOM / PACS / Capture Card), Lab Analyzers (ASTM / HL7 Port 5050), HL7 FHIR R4 REST API, NMRS / OpenMRS &amp; DHIS2 / NHMIS, Monnify / Moniepoint POS, Voicebox AI, MedGemma Vision &amp; Biometric Hardware</em></li>
+</ul>
+</li>
+<li><a href="#19-troubleshooting--frequently-asked-questions-faq">Troubleshooting &amp; Frequently Asked Questions (FAQ)</a></li>
 </ol>
 <hr />
 <h1 id="1-master-installation-deployment-guide-windows-macos-linux">1. Master Installation &amp; Deployment Guide (Windows, macOS, Linux)</h1>
@@ -452,14 +506,39 @@ npm run dist:linux
 <h1 id="4-section-a-health-records-officers-receptionists-front-desk">4. Section A: Health Records Officers &amp; Receptionists (Front Desk)</h1>
 <p><strong>Assigned Staff</strong>: Medical Records Clerks, Receptionists, Front Desk Executives.<br />
 <strong>Key Modules</strong>: <code>Patient Registration</code>, <code>Patients (MPI)</code>, <code>Visits</code>, <code>Appointments</code>, <code>Queue Management</code>.</p>
-<pre><code>┌─────────────────────────────────────────────────────────────────────────────┐
-│                      RECEPTION &amp; RECORDS WORKSPACE                          │
-├─────────────────────┬───────────────────────────┬───────────────────────────┤
-│ 1. Search MPI       │ 2. Register New Patient   │ 3. Check-In &amp; Queue       │
-│ Name, Phone, NIN,   │ Demographics, Next of Kin,│ Assign to OPD, Eye, Dental│
-│ or Hospital ID      │ Insurance / Cash category │ Casualty or ANC Triage    │
-└─────────────────────┴───────────────────────────┴───────────────────────────┘
-</code></pre>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="recArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.6"/>
+      <text x="80" y="51">1. Patient Arrives</text><text x="80" y="69" font-weight="500" fill="#475569">Front Desk Intake</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#1d4ed8" stroke-width="2" marker-end="url(#recArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eef2ff" stroke="#4338ca" stroke-width="1.6"/>
+      <text x="252" y="51">2. Search MPI</text><text x="252" y="69" font-weight="500" fill="#475569">Name, Phone, NIN</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#1d4ed8" stroke-width="2" marker-end="url(#recArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.6"/>
+      <text x="424" y="51">3. Register New</text><text x="424" y="69" font-weight="500" fill="#475569">Bio-Data &amp; Payer</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#1d4ed8" stroke-width="2" marker-end="url(#recArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="596" y="51">4. Hospital MRN</text><text x="596" y="69" font-weight="500" fill="#475569">Cash / NHIA / HMO</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#1d4ed8" stroke-width="2" marker-end="url(#recArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="768" y="51">5. Check-In Visit</text><text x="768" y="69" font-weight="500" fill="#475569">OPD, Eye, Dental, A&amp;E</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#1d4ed8" stroke-width="2" marker-end="url(#recArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="940" y="51">6. Triage Queue</text><text x="940" y="69" font-weight="500" fill="#475569">Live Nurse Handover</text>
+    </g>
+  </svg>
+</div>
 <h3 id="step-by-step-operational-instructions">Step-by-Step Operational Instructions:</h3>
 <ol>
 <li><strong>Searching the Master Patient Index (MPI)</strong>:</li>
@@ -485,6 +564,55 @@ npm run dist:linux
 <h1 id="5-section-b-nursing-staff-triage-inpatient-wards-labour-ward-emergency-icu">5. Section B: Nursing Staff (Triage, Inpatient Wards, Labour Ward, Emergency &amp; ICU)</h1>
 <p><strong>Assigned Staff</strong>: Registered Nurses (RN), Midwives (RM), Matrons, Triage Nurses.<br />
 <strong>Key Modules</strong>: <code>Nursing Dashboard</code>, <code>Triage Desk</code>, <code>Inpatient Care (IPD)</code>, <code>Labour Ward</code>, <code>ICU</code>, <code>Emergency</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 218" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="nurseArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#be185d"/>
+      </marker>
+      <marker id="wardArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0369a1"/>
+      </marker>
+    </defs>
+    <!-- Track 1: Outpatient Triage & Vitals -->
+    <text x="12" y="20" font-size="11.5" font-weight="800" fill="#9d174d">OUTPATIENT TRIAGE &amp; VITALS WORKFLOW</text>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="30" width="224" height="62" rx="10" fill="#fdf2f8" stroke="#be185d" stroke-width="1.6"/>
+      <text x="120" y="56">1. Waiting for Vitals</text><text x="120" y="74" font-weight="500" fill="#475569">Select Checked-In Patient</text>
+      <line x1="232" y1="61" x2="264" y2="61" stroke="#be185d" stroke-width="2" marker-end="url(#nurseArr)"/>
+
+      <rect x="268" y="30" width="224" height="62" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1.6"/>
+      <text x="380" y="56">2. Record Vitals &amp; BMI</text><text x="380" y="74" font-weight="500" fill="#475569">BP, Temp, Pulse, RR, SpO₂</text>
+      <line x1="492" y1="61" x2="524" y2="61" stroke="#be185d" stroke-width="2" marker-end="url(#nurseArr)"/>
+
+      <rect x="528" y="30" width="224" height="62" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+      <text x="640" y="56">3. NEWS2 Early Warning</text><text x="640" y="74" font-weight="500" fill="#475569">Auto Red Alert if Critical</text>
+      <line x1="752" y1="61" x2="784" y2="61" stroke="#be185d" stroke-width="2" marker-end="url(#nurseArr)"/>
+
+      <rect x="788" y="30" width="224" height="62" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="900" y="56">4. Doctor Waiting Queue</text><text x="900" y="74" font-weight="500" fill="#475569">Complaints + Vitals Synced</text>
+    </g>
+
+    <!-- Track 2: Inpatient Wards, Labour Ward & ICU -->
+    <text x="12" y="128" font-size="11.5" font-weight="800" fill="#0369a1">INPATIENT WARDS, LABOUR WARD, EMERGENCY &amp; ICU WORKFLOW</text>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="138" width="224" height="62" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="120" y="164">1. Admission / Transfer</text><text x="120" y="182" font-weight="500" fill="#475569">OPD, A&amp;E or Labour Intake</text>
+      <line x1="232" y1="169" x2="264" y2="169" stroke="#0369a1" stroke-width="2" marker-end="url(#wardArr)"/>
+
+      <rect x="268" y="138" width="224" height="62" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.6"/>
+      <text x="380" y="164">2. Ward Bed Allocation</text><text x="380" y="182" font-weight="500" fill="#475569">Assign Bed on Live Ward Map</text>
+      <line x1="492" y1="169" x2="524" y2="169" stroke="#0369a1" stroke-width="2" marker-end="url(#wardArr)"/>
+
+      <rect x="528" y="138" width="224" height="62" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+      <text x="640" y="164">3. Electronic MAR (e-MAR)</text><text x="640" y="182" font-weight="500" fill="#475569">Administer &amp; Sign Doses</text>
+      <line x1="752" y1="169" x2="784" y2="169" stroke="#0369a1" stroke-width="2" marker-end="url(#wardArr)"/>
+
+      <rect x="788" y="138" width="224" height="62" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="900" y="164">4. Shift Notes &amp; Discharge</text><text x="900" y="182" font-weight="500" fill="#475569">Partograph, I/O &amp; Bed Release</text>
+    </g>
+  </svg>
+</div>
 <h3 id="51-outpatient-triage-vital-signs-desk">5.1 Outpatient Triage &amp; Vital Signs Desk</h3>
 <ol>
 <li>Open <strong>Nursing Dashboard</strong> -&gt; <strong>Triage &amp; Vitals Desk</strong>.</li>
@@ -495,7 +623,7 @@ npm run dist:linux
 <li><strong>Pulse Rate</strong>: Beats per minute.</li>
 <li><strong>Respiratory Rate</strong>: Breaths per minute.</li>
 <li><strong>Oxygen Saturation (SpO₂)</strong>: Percentage (e.g., <code>98%</code>).</li>
-<li><strong>Weight &amp; Height</strong>: System automatically calculates BMI ($kg/m^2$).</li>
+<li><strong>Weight &amp; Height</strong>: System automatically calculates BMI (kg/m&sup2;).</li>
 <li><strong>Automated NEWS2 Clinical Early Warning Scoring</strong>:</li>
 <li>The system automatically tallies the National Early Warning Score.</li>
 <li>If SpO₂ drops below 92% or systolic BP exceeds 180 mmHg, the card turns <strong>RED</strong> and sounds a triage alert.</li>
@@ -517,19 +645,39 @@ npm run dist:linux
 <strong>Key Modules</strong>: <code>Outpatient Care (OPD)</code>, <code>Eye Clinic</code>, <code>Dental Clinic</code>, <code>Surgical Theatre</code>, <code>Specialty Disease Clinics</code>.</p>
 <h3 id="61-clinical-consultation-drawer-voicebox-dictation-soap-workflow">6.1 Clinical Consultation Drawer &amp; Voicebox Dictation (SOAP Workflow)</h3>
 <p>In <strong>Outpatient Care (OPD)</strong>, select a patient from the <strong>Waiting for Consultation</strong> queue:</p>
-<pre><code>┌─────────────────────────────────────────────────────────────────────────────┐
-│                           DOCTOR'S SOAP NOTE DRAWER                         │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ [🎤 Voice Dictation]   [✨ Smart Auto-Online Assessment &amp; Plan]             │
-│                                                                             │
-│ [S] Subjective: History of Presenting Complaint (Spoken or Typed)           │
-│ [O] Objective:  Vitals review, Systemic &amp; Physical Examination              │
-│ [A] Assessment: ICD-10 Diagnostic Codes (Auto-Derived from Symptoms)        │
-│ [P] Plan:       Clinical Management Guidelines &amp; Patient Instructions       │
-│                                                                             │
-│ [Tabs]: [Prescriptions &amp; Stock]  [Lab Orders]  [Radiology Scans]  [Admit]   │
-└─────────────────────────────────────────────────────────────────────────────┘
-</code></pre>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="docArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#ecfdf5" stroke="#047857" stroke-width="1.6"/>
+      <text x="80" y="51">1. Open Queue</text><text x="80" y="69" font-weight="500" fill="#475569">Review Triage Vitals</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#047857" stroke-width="2" marker-end="url(#docArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="252" y="51">2. [S] Subjective</text><text x="252" y="69" font-weight="500" fill="#475569">Voicebox AI Dictation</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#047857" stroke-width="2" marker-end="url(#docArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.6"/>
+      <text x="424" y="51">3. [O] Objective</text><text x="424" y="69" font-weight="500" fill="#475569">Physical Examination</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#047857" stroke-width="2" marker-end="url(#docArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+      <text x="596" y="51">4. [A] Assessment</text><text x="596" y="69" font-weight="500" fill="#475569">Auto ICD-10 Coding</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#047857" stroke-width="2" marker-end="url(#docArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.6"/>
+      <text x="768" y="51">5. [P] Orders</text><text x="768" y="69" font-weight="500" fill="#475569">Rx, Lab, Rad, Admit</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#047857" stroke-width="2" marker-end="url(#docArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="940" y="51">6. Finalize &amp; Appt</text><text x="940" y="69" font-weight="500" fill="#475569">EMR &amp; Follow-Up</text>
+    </g>
+  </svg>
+</div>
 <ol>
 <li><strong>Subjective (S) with Voicebox AI</strong>:</li>
 <li>Click the blue <strong><code>🎤 Voice Dictation</code></strong> button.</li>
@@ -675,6 +823,12 @@ npm run dist:linux
 <li><strong>Dispensing</strong>:</li>
 <li>Click <strong>Confirm Dispense &amp; Deduct Stock</strong>.</li>
 <li>The quantity is deducted from the pharmacy sub-store inventory.</li>
+<li><strong>Pack-to-Tablet Accounting &amp; Automatic Dosage-Duration Billing</strong>:
+  <ul>
+    <li>In <strong>Pharmacy Inventory -&gt; Central Catalogue</strong> (or <strong>Billing -&gt; Charge Master</strong>), configure each medication's <strong>Pack / Container UOM</strong> (e.g., <code>Card</code>, <code>Pack of 10</code>, <code>Vial</code>), <strong>Qty Inside Pack/Card</strong> (e.g., <code>10</code> tablets per card, <code>24</code> per ACT course pack), <strong>Inner Dispensing Unit</strong> (<code>Tablet</code>, <code>Capsule</code>, <code>Vial</code>, <code>Bottle</code>), and the <strong>Allow Loose Split</strong> switch.</li>
+    <li>For splittable items (e.g., Ciprofloxacin or Paracetamol cards), the system automatically computes the per-tablet rate (<code>packPrice &divide; unitsPerPack</code>). When a doctor prescribes in <strong>OPD</strong> or <strong>IPD</strong> (e.g., <em>1 tab TDS for 3 days</em>), the system automatically calculates <strong>9 tablets</strong> and prorates the bill accurately; non-splittable sealed courses (such as ACT packs or syrup bottles) are billed by full pack.</li>
+  </ul>
+</li>
 <li><strong>Voice Care Guide</strong>:</li>
 <li>Click <strong>Generate Spoken Care Guide</strong> to allow Voicebox to generate spoken instructions for the patient regarding drug timing, dosage, and side effects.</li>
 </ol>
@@ -682,6 +836,39 @@ npm run dist:linux
 <h1 id="8-section-e-laboratory-information-management-system-lims-pathology">8. Section E: Laboratory Information Management System (LIMS / Pathology)</h1>
 <p><strong>Assigned Staff</strong>: Medical Laboratory Scientists (MLS), Technicians, Pathologists.<br />
 <strong>Key Modules</strong>: <code>LIMS &amp; Laboratory</code>, <code>Pathology</code>, <code>Blood Bank</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="labArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#6d28d9"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.6"/>
+      <text x="80" y="51">1. Lab Order</text><text x="80" y="69" font-weight="500" fill="#475569">Doctor / Walk-In Req</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#6d28d9" stroke-width="2" marker-end="url(#labArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="252" y="51">2. Payment Check</text><text x="252" y="69" font-weight="500" fill="#475569">Cashier / HMO / Ext</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#6d28d9" stroke-width="2" marker-end="url(#labArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#fdf4ff" stroke="#a21caf" stroke-width="1.6"/>
+      <text x="424" y="51">3. Phlebotomy</text><text x="424" y="69" font-weight="500" fill="#475569">Sample &amp; Barcode</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#6d28d9" stroke-width="2" marker-end="url(#labArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="596" y="51">4. Bench Analysis</text><text x="596" y="69" font-weight="500" fill="#475569">Enter Test Values</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#6d28d9" stroke-width="2" marker-end="url(#labArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+      <text x="768" y="51">5. Ref-Range QC</text><text x="768" y="69" font-weight="500" fill="#475569">[H/L] &amp; Critical Alerts</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#6d28d9" stroke-width="2" marker-end="url(#labArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="940" y="51">6. E-Sign &amp; Sync</text><text x="940" y="69" font-weight="500" fill="#475569">Instant EMR Chart</text>
+    </g>
+  </svg>
+</div>
 <ol>
 <li><strong>Phlebotomy &amp; Sample Accessioning</strong>:</li>
 <li>Open <strong>LIMS</strong> -&gt; <strong>Sample Collection</strong>.</li>
@@ -699,6 +886,39 @@ npm run dist:linux
 <h1 id="9-section-f-radiology-pacs-digital-medical-imaging">9. Section F: Radiology &amp; PACS Digital Medical Imaging</h1>
 <p><strong>Assigned Staff</strong>: Consultant Radiologists, Sonographers, Radiographers.<br />
 <strong>Key Modules</strong>: <code>Radiology &amp; PACS Scans</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="radArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.6"/>
+      <text x="80" y="51">1. Imaging Order</text><text x="80" y="69" font-weight="500" fill="#475569">X-Ray, USS, CT, MRI</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#0f766e" stroke-width="2" marker-end="url(#radArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="252" y="51">2. Cashier Cleared</text><text x="252" y="69" font-weight="500" fill="#475569">Billing Payment Gate</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#0f766e" stroke-width="2" marker-end="url(#radArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>
+      <text x="424" y="51">3. Scan Capture</text><text x="424" y="69" font-weight="500" fill="#475569">Upload / Live Machine</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#0f766e" stroke-width="2" marker-end="url(#radArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.6"/>
+      <text x="596" y="51">4. PACS Viewer</text><text x="596" y="69" font-weight="500" fill="#475569">DICOM Zoom &amp; W/L</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#0f766e" stroke-width="2" marker-end="url(#radArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+      <text x="768" y="51">5. Findings Draft</text><text x="768" y="69" font-weight="500" fill="#475569">Voice / MedGemma AI</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#0f766e" stroke-width="2" marker-end="url(#radArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="940" y="51">6. Sign &amp; Release</text><text x="940" y="69" font-weight="500" fill="#475569">Visible in Doctor EMR</text>
+    </g>
+  </svg>
+</div>
 <ol>
 <li><strong>Worklist Execution</strong>:</li>
 <li>Open <strong>Radiology</strong> -&gt; <strong>Imaging Worklist</strong>.</li>
@@ -715,21 +935,51 @@ npm run dist:linux
 <h1 id="10-section-g-billing-cashier-finance-health-insurance-nhia-hmo">10. Section G: Billing, Cashier, Finance &amp; Health Insurance (NHIA / HMO)</h1>
 <p><strong>Assigned Staff</strong>: Cashiers, Medical Billing Officers, HMO Desk Officers, Hospital Accountants.<br />
 <strong>Key Modules</strong>: <code>Billing &amp; Cashier Desk</code>, <code>Insurance Portal (NHIA/HMO)</code>, <code>Finance &amp; General Ledger</code>.</p>
-<pre><code>┌─────────────────────────────────────────────────────────────────────────────┐
-│                            BILLING &amp; CASHIER DESK                           │
-├─────────────────────────────────────────────────────────────────────────────┤
-│ 1. Aggregate Invoices: Automatically groups OPD, Lab, Pharmacy &amp; Bed fees   │
-│ 2. Payment Method: Cash / POS Card / Bank Transfer / Mobile Money           │
-│ 3. Health Insurance: Auto-splits 90% HMO Coverage vs 10% Patient Copay      │
-│ 4. Output: Prints Cryptographically Signed Audit Receipt                    │
-└─────────────────────────────────────────────────────────────────────────────┘
-</code></pre>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="billArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0369a1"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#f0f9ff" stroke="#0369a1" stroke-width="1.6"/>
+      <text x="80" y="51">1. Auto Invoices</text><text x="80" y="69" font-weight="500" fill="#475569">OPD, Lab, Rad, Pharm</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#0369a1" stroke-width="2" marker-end="url(#billArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="252" y="51">2. Payer Check</text><text x="252" y="69" font-weight="500" fill="#475569">Cash or NHIA / HMO</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#0369a1" stroke-width="2" marker-end="url(#billArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="424" y="51">3. Copay Split</text><text x="424" y="69" font-weight="500" fill="#475569">90% HMO / 10% Self</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#0369a1" stroke-width="2" marker-end="url(#billArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="596" y="51">4. Collect &amp; Print</text><text x="596" y="69" font-weight="500" fill="#475569">Cash / POS / Transfer</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#0369a1" stroke-width="2" marker-end="url(#billArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="768" y="51">5. Unlock Service</text><text x="768" y="69" font-weight="500" fill="#475569">Clears Dept Queues</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#0369a1" stroke-width="2" marker-end="url(#billArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#eef2ff" stroke="#4338ca" stroke-width="1.6"/>
+      <text x="940" y="51">6. Till &amp; Ledger</text><text x="940" y="69" font-weight="500" fill="#475569">Shift Close &amp; Audit</text>
+    </g>
+  </svg>
+</div>
 <ol>
 <li><strong>Processing Out-of-Pocket Cash Invoices</strong>:</li>
 <li>Open <strong>Billing</strong> -&gt; <strong>Pending Payments</strong>.</li>
 <li>Select patient. The invoice aggregates all consultations, lab tests, and dispensed medications.</li>
 <li>Select payment channel (<em>Cash</em>, <em>POS</em>, <em>Direct Transfer</em>).</li>
 <li>Click <strong>Complete Payment &amp; Print Official Receipt</strong>.</li>
+<li><strong>Unified Two-Way Charge Master Catalogue (<code>/billing/charge-master</code>)</strong>:
+  <ul>
+    <li>Serves as the hospital's live, two-way Single Source of Truth across <strong>Registration</strong>, <strong>Consultation</strong>, <strong>Laboratory</strong>, <strong>Radiology</strong>, <strong>Pharmacy</strong>, <strong>Theatre</strong>, <strong>Maternity</strong>, <strong>Admission</strong>, and <strong>Emergency</strong> tariffs — with instant search, category filter cards, pagination, and Edit controls on every item (including Registration fees).</li>
+    <li>When adding a <strong>Laboratory</strong>, <strong>Pharmacy</strong>, or <strong>Radiology</strong> item via <strong>+ Add Service</strong>, search the built-in <strong>Data Dictionary</strong> (LOINC / WHO ATC) to standardize names and automatically sync the item two-way with the department's live PostgreSQL catalog. All custom tariffs and Registration Categories persist in PostgreSQL for full backup portability.</li>
+  </ul>
+</li>
 <li><strong>National Health Insurance (NHIA) &amp; HMO Pre-Authorization</strong>:</li>
 <li>Open <strong>Insurance Portal</strong>.</li>
 <li>Input the <strong>HMO Pre-Authorization Code</strong> received from the insurance desk.</li>
@@ -737,28 +987,522 @@ npm run dist:linux
 </ol>
 <hr />
 <h1 id="11-section-h-hospital-administration-hr-medical-director-it-system-engineers">11. Section H: Hospital Administration, HR, Medical Director &amp; IT System Engineers</h1>
-<p><strong>Assigned Staff</strong>: Hospital Administrators, Medical Directors, HR Executives, IT System Administrators.<br />
-<strong>Key Modules</strong>: <code>Security &amp; IAM</code>, <code>User Management</code>, <code>Workforce HR &amp; Rosters</code>, <code>Infrastructure &amp; Security</code>, <code>Settings</code>.</p>
-<h3 id="111-managing-staff-accounts-permissions">11.1 Managing Staff Accounts &amp; Permissions</h3>
+<p><strong>Assigned Staff</strong>: Hospital Administrators, Medical Directors, HR Executives, Unit Leads, IT System Administrators.<br />
+<strong>Key Modules</strong>: <code>Staff Management</code>, <code>Employee Directory</code>, <code>Staff-Supervisor Mapping</code>, <code>Duty Roster Schedules</code>, <code>Timesheet Review &amp; Approval</code>, <code>Infrastructure &amp; Security</code>, <code>Settings</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="admArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#f1f5f9" stroke="#334155" stroke-width="1.6"/>
+      <text x="80" y="51">1. Employee Dir.</text><text x="80" y="69" font-weight="500" fill="#475569">Register &amp; Onboard</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#334155" stroke-width="2" marker-end="url(#admArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="252" y="51">2. Hierarchy Map</text><text x="252" y="69" font-weight="500" fill="#475569">Supervisor &amp; Tiers</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#334155" stroke-width="2" marker-end="url(#admArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.6"/>
+      <text x="424" y="51">3. Duty Roster</text><text x="424" y="69" font-weight="500" fill="#475569">Day, Night &amp; 24h</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#334155" stroke-width="2" marker-end="url(#admArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="596" y="51">4. Biometric Clock</text><text x="596" y="69" font-weight="500" fill="#475569">Live Duty Tracking</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#334155" stroke-width="2" marker-end="url(#admArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="768" y="51">5. Timesheets</text><text x="768" y="69" font-weight="500" fill="#475569">Seal &amp; CSV Archive</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#334155" stroke-width="2" marker-end="url(#admArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#eef2ff" stroke="#4338ca" stroke-width="1.6"/>
+      <text x="940" y="51">6. Payroll &amp; DR</text><text x="940" y="69" font-weight="500" fill="#475569">Appraisals &amp; Backups</text>
+    </g>
+  </svg>
+</div>
+<h3 id="111-managing-staff-accounts-permissions">11.1 Staff Onboarding, Hierarchy Mapping &amp; Roster Management</h3>
 <ol>
-<li>Navigate to <strong>Security &amp; IAM</strong> -&gt; <strong>User Accounts &amp; RBAC</strong>.</li>
-<li>Click <strong>+ Add Staff User</strong>.</li>
-<li>Enter Name, Official Email, Username, Password, and Role (<code>DOCTOR</code>, <code>NURSE</code>, <code>PHARMACIST</code>, <code>LAB_SCIENTIST</code>, <code>RADIOLOGIST</code>, <code>BILLING_OFFICER</code>, <code>RECEPTIONIST</code>, <code>ADMIN</code>).</li>
-<li>Click <strong>Save User</strong>.</li>
+<li><strong>Onboard &amp; Register Staff (Employee Directory)</strong>:
+  <ul>
+    <li>Navigate to <strong>Staff Management</strong> -&gt; <strong>Employee Records</strong> -&gt; <strong>Employee Directory</strong>.</li>
+    <li>Click <strong>+ Register Staff</strong> to open the <strong>Onboard &amp; Register Staff</strong> dialog.</li>
+    <li>Enter Full Name, Official Email, Phone Number, Role (<code>Doctor</code>, <code>Nurse</code>, <code>Pharmacist</code>, <code>Lab Scientist</code>, <code>Radiologist</code>, <code>Cashier</code>, <code>Receptionist</code>, <code>Accountant</code>, <code>Admin</code>, etc.), Department, Designation/Portfolio, Unit Leadership level (<code>Staff</code>, <code>Unit Lead</code>, or <code>Deputy Lead</code>), and Professional Licence details.</li>
+    <li>Click <strong>Register &amp; Onboard</strong> — this creates both the HR employee profile and their role-scoped system login credentials automatically.</li>
+  </ul>
+</li>
+<li><strong>Map Reporting Supervisor &amp; Approval Tier</strong>:
+  <ul>
+    <li>Navigate to <strong>Staff Management</strong> -&gt; <strong>Hierarchy &amp; Organogram</strong> -&gt; <strong>Staff-Supervisor Mapping</strong>.</li>
+    <li>Assign each onboarded staff member to their Reporting Supervisor and Approval Tier (<em>Tier 1: Frontline Staff</em>, <em>Tier 2: Unit Leads &amp; Supervisors</em>, <em>Tier 3: Department Heads &amp; Directorate</em>) so leave requests, appraisals, and timesheets route accurately.</li>
+  </ul>
+</li>
+<li><strong>Assign Duty Roster Shifts</strong>:
+  <ul>
+    <li>Navigate to <strong>Staff Management</strong> -&gt; <strong>Attendance &amp; Rosters</strong> -&gt; <strong>Duty Roster Schedules</strong>.</li>
+    <li>Select the staff member's Target Role and assign their Morning, Evening, Night, 12-Hour, or 24-Hour On-Call shift schedule so they can clock in via the <strong>Biometric Attendance Clock</strong>.</li>
+  </ul>
+</li>
+<li><strong>Adhoc &amp; Clinical Posting Staff (Student Nurses, NYSC, SIWES Interns, Locum &amp; Visiting Consultants)</strong>:
+  <ul>
+    <li>In <strong>Onboard &amp; Register Staff</strong> (or <strong>Edit Details</strong>), select the appropriate <strong>Employment / Posting Type</strong> (<code>Student Nurse / Clinical Posting</code>, <code>Adhoc / Locum Staff</code>, <code>NYSC Corps Member</code>, <code>SIWES / Clinical Intern</code>, or <code>Visiting Consultant</code>).</li>
+    <li>Set the <strong>Posting / Contract End Date</strong> (system login automatically locks once their clinical rotation ends), enter their <strong>Sending Institution / School</strong> (e.g., <em>School of Nursing, Nsukka</em>), and toggle <strong>Exclude from Hospital Payroll</strong> so unpaid trainees work real clinical shifts, clock in, and generate verified clinical-hours timesheets without entering hospital payroll disbursements.</li>
+  </ul>
+</li>
+<li><strong>Review, Approve &amp; Archive Timesheets</strong>:
+  <ul>
+    <li>Navigate to <strong>Staff Management</strong> -&gt; <strong>Attendance &amp; Rosters</strong> -&gt; <strong>Timesheet Review &amp; Approval</strong>.</li>
+    <li>Review submitted monthly timesheets against scheduled shift hours. Once final Executive Seal approval is granted, the timesheet is automatically archived into the <strong>Archived Timesheets</strong> vault for Finance, HR, and Admin CSV export.</li>
+  </ul>
+</li>
 </ol>
-<h3 id="112-automated-database-backups-recovery">11.2 Automated Database Backups &amp; Recovery</h3>
-<p>Located under <strong>System Architecture</strong> -&gt; <strong>Infrastructure &amp; Security</strong>:
-- <strong>Automated Daily Backups</strong>: Executes every morning at <code>02:00 AM</code>, keeping strictly the <strong>10 most recent backups</strong> and automatically removing older snapshots to preserve disk storage.
-- <strong>Manual Backup</strong>: Click the yellow <strong>Trigger Backup</strong> button anytime before system maintenance.
-- <strong>Restore from File</strong>: Click <strong>Restore from File</strong>, select a previously saved <code>.dump</code> file, and confirm to restore records.</p>
-<h3 id="113-hospital-hard-reset-factory-wipe">11.3 Hospital Hard Reset (Factory Wipe)</h3>
+<h3 id="112-automated-database-backups-recovery">11.2 Automated Database Backups, Portable .SQL Export &amp; Recovery</h3>
+<p>Located under <strong>System Architecture</strong> -&gt; <strong>Infrastructure &amp; Security</strong>:</p>
+<ul>
+  <li><strong>Automated Daily Backups</strong>: Executes every morning at <code>02:00 AM</code>, keeping strictly the <strong>10 most recent backups</strong> and automatically pruning older snapshots.</li>
+  <li><strong>Export Full .SQL &amp; Restore .SQL (Cross-Version Portable)</strong>: Click <strong>Export Full .SQL</strong> to generate a version-sanitized plain-text SQL backup of all tables (including Duty Rosters, Attendance, Timesheets, Cashier Shifts, Supervisor Mappings, and Charge Master tariffs) that restores cleanly across PostgreSQL 12, 13, 14, 15, 16, and 17+ via <strong>Restore .SQL</strong>, <code>psql</code>, or pgAdmin.</li>
+  <li><strong>Manual .DUMP Snapshot &amp; Restore</strong>: Click <strong>Trigger Backup</strong> for compressed <code>.dump</code> archives or <strong>Restore .DUMP / File</strong> to restore any external snapshot. Restores automatically re-hydrate all live HR, Duty Roster, and Billing memory stores with zero dummy data.</li>
+</ul>
+<h3 id="113-hospital-hard-reset-factory-wipe">11.3 Hospital Hard Reset (Factory Wipe) &amp; Starter Catalogs</h3>
 <p>Located under <strong>Settings</strong> -&gt; <strong>Hospital Deployment Reset</strong>:</p>
 <blockquote>
 <p>[!CAUTION]
-Typing <code>HARD-RESET</code> wipes operational clinical encounters, inpatient visits, and bills for new hospital commissioning, while preserving your Super Admin login, Drug Formulary, and ICD-10 libraries.</p>
+Typing <code>HARD-RESET</code> wipes operational clinical encounters, inpatient visits, and bills for new hospital commissioning, while preserving your Super Admin login, Drug Formulary, and ICD-10 libraries. Right beside it, click <strong>Onboard Starter Catalogs</strong> to seed editable baseline Pharmacy drugs, Laboratory test catalogs, and Billing tariffs on a fresh database.</p>
 </blockquote>
 <hr />
-<h1 id="12-troubleshooting-frequently-asked-questions-faq">12. Troubleshooting &amp; Frequently Asked Questions (FAQ)</h1>
+<h1 id="12-section-i-surgical-theatre--operating-room">12. Section I: Surgical Theatre &amp; Operating Room (OR)</h1>
+<p><strong>Assigned Staff</strong>: Surgeons, Anesthetists, Perioperative / Scrub Nurses, Theatre Coordinators.<br />
+<strong>Key Modules</strong>: <code>Surgical Theatre</code>, <code>Pre-Op Checklist</code>, <code>Anesthesia &amp; Intra-Op</code>, <code>PACU Recovery</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="orArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#b91c1c"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#fef2f2" stroke="#b91c1c" stroke-width="1.6"/>
+      <text x="80" y="51">1. Surgery Booking</text><text x="80" y="69" font-weight="500" fill="#475569">Elective / Cat-1 Stat</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#b91c1c" stroke-width="2" marker-end="url(#orArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.6"/>
+      <text x="252" y="51">2. WHO Checklist</text><text x="252" y="69" font-weight="500" fill="#475569">Consent &amp; Site Mark</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#b91c1c" stroke-width="2" marker-end="url(#orArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="424" y="51">3. Anesthesia</text><text x="424" y="69" font-weight="500" fill="#475569">ASA &amp; Intra-Op Vitals</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#b91c1c" stroke-width="2" marker-end="url(#orArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+      <text x="596" y="51">4. Operation Note</text><text x="596" y="69" font-weight="500" fill="#475569">Templates &amp; Counts</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#b91c1c" stroke-width="2" marker-end="url(#orArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="768" y="51">5. Consumables</text><text x="768" y="69" font-weight="500" fill="#475569">Theatre Auto-Billing</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#b91c1c" stroke-width="2" marker-end="url(#orArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="940" y="51">6. PACU Handover</text><text x="940" y="69" font-weight="500" fill="#475569">Post-Op Ward / ICU</text>
+    </g>
+  </svg>
+</div>
+<ol>
+<li><strong>Surgical Booking &amp; Emergency Quick-Start</strong>: Open <strong>Surgical Theatre</strong> to schedule elective cases on the Theatre Booking Roster, or click <strong>Category 1 Emergency Quick-Start</strong> for life-saving procedures.</li>
+<li><strong>WHO Surgical Safety Checklist &amp; Consent</strong>: Complete Sign-In, Time-Out, and Sign-Out verification along with digital patient/next-of-kin surgical consent.</li>
+<li><strong>Anesthesia, Operation Notes &amp; Counts</strong>: Log induction agents, intra-op vitals, sponge/instrument counts, and complete the <strong>Surgeon's Operation Note</strong> using specialty templates or Voicebox dictation.</li>
+<li><strong>Consumables Billing &amp; PACU Transfer</strong>: Record theatre consumables (auto-posted to Billing) and transfer the patient to PACU, Post-Op Ward, or ICU with post-op orders.</li>
+</ol>
+<hr />
+<h1 id="13-section-j-specialty-disease-clinics">13. Section J: Specialty Disease Clinics (ART / HIV, TB DOTS, Malaria, MCH, EPI &amp; Polio)</h1>
+<p><strong>Assigned Staff</strong>: Clinical Officers, ART Physicians, TB/DOTS Focal Persons, M&amp;E Officers (strictly restricted to Clinical Team &amp; Super Admin).<br />
+<strong>Key Modules</strong>: <code>Specialty Disease Clinics</code>, <code>ART Clinic</code>, <code>TB &amp; Chest Clinic (DOTS)</code>, <code>Malaria</code>, <code>MCH</code>, <code>EPI</code>, <code>Polio</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="specArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#7e22ce"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#faf5ff" stroke="#7e22ce" stroke-width="1.6"/>
+      <text x="80" y="51">1. Program Hub</text><text x="80" y="69" font-weight="500" fill="#475569">ART, TB, Malaria, MCH</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#7e22ce" stroke-width="2" marker-end="url(#specArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="252" y="51">2. Cohort Status</text><text x="252" y="69" font-weight="500" fill="#475569">TX_CURR (&le;28d) vs IIT</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#7e22ce" stroke-width="2" marker-end="url(#specArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.6"/>
+      <text x="424" y="51">3. Clinical Forms</text><text x="424" y="69" font-weight="500" fill="#475569">Care Card &amp; Regimen</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#7e22ce" stroke-width="2" marker-end="url(#specArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.6"/>
+      <text x="596" y="51">4. Pickup &amp; Viral</text><text x="596" y="69" font-weight="500" fill="#475569">ARV Days &amp; VL Lab</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#7e22ce" stroke-width="2" marker-end="url(#specArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="768" y="51">5. Longitudinal</text><text x="768" y="69" font-weight="500" fill="#475569">VL, Vitals &amp; Appt Sync</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#7e22ce" stroke-width="2" marker-end="url(#specArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#eef2ff" stroke="#4338ca" stroke-width="1.6"/>
+      <text x="940" y="51">6. NHMIS &amp; NMRS</text><text x="940" y="69" font-weight="500" fill="#475569">National Scorecard</text>
+    </g>
+  </svg>
+</div>
+<ol>
+<li><strong>PEPFAR 28-Day ART Retention (<code>TX_CURR</code> vs <code>IIT</code>)</strong>: In <strong>ART Clinic</strong>, active status is computed from each patient's most recent pharmacy pickup date plus days dispensed plus a 28-day grace window; on Day 29 without refill, the patient transitions to <strong>IIT (Interruption in Treatment)</strong>.</li>
+<li><strong>Structured Clinical Forms &amp; Editing</strong>: Capture Care Cards, ART Commencement, Pharmacy Drug Pickups, Lab Viral Load orders, and Client Tracking forms. Clicking <strong>Edit</strong> hydrates all previously saved values alongside a Recorded Encounter Data summary.</li>
+<li><strong>Longitudinal Progression &amp; Appointments</strong>: View multi-visit Viral Load suppression curves, BP/Weight triage charts, and automatic follow-up synchronization into the hospital-wide <strong>Appointments</strong> calendar (prioritizing Care Card next-appointment dates over Pharmacy dates when both exist).</li>
+<li><strong>Outcomes &amp; NHMIS Reporting</strong>: Deaths and Transfers Out automatically update the Master Patient Index (MPI) status and roll up into <code>NHMIS-009</code> (Transferred Out) and <code>NHMIS-010</code> (Deaths Recorded).</li>
+</ol>
+<hr />
+<h1 id="14-section-k-maternal-reproductive--child-health">14. Section K: Maternal, Reproductive &amp; Child Health (ANC, Labour Ward, Maternity &amp; Family Planning)</h1>
+<p><strong>Assigned Staff</strong>: Obstetricians, Midwives (RM), Registered Nurses, Community Health Officers.<br />
+<strong>Key Modules</strong>: <code>Antenatal Care (ANC)</code>, <code>Labour Ward</code>, <code>Maternity Ward (IPD)</code>, <code>Family Planning</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="mchArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#db2777"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#fdf2f8" stroke="#db2777" stroke-width="1.6"/>
+      <text x="80" y="51">1. ANC Booking</text><text x="80" y="69" font-weight="500" fill="#475569">LMP, EDD &amp; Risk</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#db2777" stroke-width="2" marker-end="url(#mchArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#fff1f2" stroke="#e11d48" stroke-width="1.6"/>
+      <text x="252" y="51">2. ANC Visits</text><text x="252" y="69" font-weight="500" fill="#475569">SFH, FHR, IPTp, TT</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#db2777" stroke-width="2" marker-end="url(#mchArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="424" y="51">3. Labour Ward</text><text x="424" y="69" font-weight="500" fill="#475569">WHO Partograph</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#db2777" stroke-width="2" marker-end="url(#mchArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="596" y="51">4. Delivery &amp; Baby</text><text x="596" y="69" font-weight="500" fill="#475569">SVD/CS &amp; APGAR</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#db2777" stroke-width="2" marker-end="url(#mchArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="768" y="51">5. Postnatal Ward</text><text x="768" y="69" font-weight="500" fill="#475569">Mother &amp; Newborn</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#db2777" stroke-width="2" marker-end="url(#mchArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+      <text x="940" y="51">6. Family Planning</text><text x="940" y="69" font-weight="500" fill="#475569">Method &amp; Follow-Up</text>
+    </g>
+  </svg>
+</div>
+<ol>
+<li><strong>Antenatal Care (ANC)</strong>: Register pregnancy (LMP, auto-computed EDD, Gravida/Parity), track Fundal Height (SFH), Fetal Heart Rate (FHR), tetanus toxoid, IPTp malaria prophylaxis, and high-risk alerts.</li>
+<li><strong>Labour Ward &amp; Partograph</strong>: Admit active labour cases, chart cervical dilation, contractions, and fetal monitoring on the digital Partograph, and record delivery details (SVD/Assisted/C-Section, birth weight, 1-min &amp; 5-min APGAR scores).</li>
+<li><strong>Postnatal Maternity &amp; Family Planning</strong>: Monitor maternal recovery and newborn immunization in Maternity Ward, and record contraceptive counseling, method issuance, and return dates in <strong>Family Planning</strong>.</li>
+</ol>
+<hr />
+<h1 id="15-section-l-mortuary--funeral-services">15. Section L: Mortuary &amp; Funeral Services (Mortician Module)</h1>
+<p><strong>Assigned Staff</strong>: Morticians, Mortuary Attendants, Pathologists, Hospital Administration.<br />
+<strong>Key Modules</strong>: <code>Mortuary &amp; Funeral</code>, <code>Cooling Chambers &amp; Vault Trays</code>, <code>Chain of Custody</code>, <code>Autopsies</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="morArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#f1f5f9" stroke="#475569" stroke-width="1.6"/>
+      <text x="80" y="51">1. Body Intake</text><text x="80" y="69" font-weight="500" fill="#475569">Ward / BID Admission</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#475569" stroke-width="2" marker-end="url(#morArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="252" y="51">2. Personal Effects</text><text x="252" y="69" font-weight="500" fill="#475569">Chain of Custody</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#475569" stroke-width="2" marker-end="url(#morArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>
+      <text x="424" y="51">3. Cooling Vault</text><text x="424" y="69" font-weight="500" fill="#475569">Chamber &amp; Tray Tag</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#475569" stroke-width="2" marker-end="url(#morArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+      <text x="596" y="51">4. Preservation</text><text x="596" y="69" font-weight="500" fill="#475569">Embalm / Autopsy</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#475569" stroke-width="2" marker-end="url(#morArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="768" y="51">5. Storage Billing</text><text x="768" y="69" font-weight="500" fill="#475569">Cashier Clearance</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#475569" stroke-width="2" marker-end="url(#morArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1.6"/>
+      <text x="940" y="51">6. Body Release</text><text x="940" y="69" font-weight="500" fill="#475569">Next-of-Kin Handover</text>
+    </g>
+  </svg>
+</div>
+<ol>
+<li><strong>Deceased Body Admissions (Intake)</strong>: Open <strong>Mortuary &amp; Funeral</strong> -&gt; <strong>Intake Admissions</strong>. Register in-hospital deaths (linked directly to the Patient EMR) or Brought-In-Dead (BID) deposits, assign a unique Mortuary Tag ID, and capture certifying physician &amp; Next-of-Kin details.</li>
+<li><strong>Chain of Custody for Personal Effects</strong>: Itemize and photograph all personal belongings (jewelry, phones, documents) with dual-staff witness signatures so nothing is lost or disputed.</li>
+<li><strong>Environmental Cooling Chambers &amp; Vault Trays</strong>: Allocate an available refrigerated chamber/vault tray on the live Cold-Room Grid and monitor chamber temperatures.</li>
+<li><strong>Embalmment &amp; Clinical / Medico-Legal Autopsies</strong>: Log embalmment procedures, preservation chemicals, or pathologist autopsy reports (including Coroner/Police reference numbers for medico-legal cases).</li>
+<li><strong>Clearance Billing &amp; Handover Release</strong>: Verify daily storage/embalmment fees are cleared at the Cashier desk, verify Next-of-Kin ID &amp; Burial/Death Certificate, and sign the <strong>Chain of Custody Handover Register</strong> to release the body and free the vault tray.</li>
+</ol>
+<hr />
+<h1 id="16-section-m-physiotherapy-rehabilitation--ambulance-fleet">16. Section M: Physiotherapy, Rehabilitation &amp; Ambulance Dispatch</h1>
+<p><strong>Assigned Staff</strong>: Physiotherapists, Rehabilitation Specialists, Paramedics, Ambulance Drivers.<br />
+<strong>Key Modules</strong>: <code>Physiotherapy &amp; Rehab</code>, <code>Ambulance &amp; Fleet Dispatch</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="phyArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0d9488"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.6"/>
+      <text x="80" y="51">1. Referral / Intake</text><text x="80" y="69" font-weight="500" fill="#475569">OPD, Ortho or Ward</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#0d9488" stroke-width="2" marker-end="url(#phyArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>
+      <text x="252" y="51">2. Assessment</text><text x="252" y="69" font-weight="500" fill="#475569">ROM, Pain &amp; Mobility</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#0d9488" stroke-width="2" marker-end="url(#phyArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="424" y="51">3. Rehab Plan</text><text x="424" y="69" font-weight="500" fill="#475569">Modalities &amp; Goals</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#0d9488" stroke-width="2" marker-end="url(#phyArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="596" y="51">4. Session Logs</text><text x="596" y="69" font-weight="500" fill="#475569">Exercise &amp; Billing</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#0d9488" stroke-width="2" marker-end="url(#phyArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="768" y="51">5. Outcome Score</text><text x="768" y="69" font-weight="500" fill="#475569">Recovery Progress</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#0d9488" stroke-width="2" marker-end="url(#phyArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+      <text x="940" y="51">6. Ambulance Fleet</text><text x="940" y="69" font-weight="500" fill="#475569">Dispatch &amp; A&amp;E Alert</text>
+    </g>
+  </svg>
+</div>
+<ol>
+<li><strong>Physiotherapy &amp; Rehabilitation</strong>: Open <strong>Physiotherapy &amp; Rehab</strong> to accept clinical referrals, document initial Range-of-Motion (ROM), pain scores, and body-region assessments, schedule multi-session therapy plans, bill sessions, and track functional recovery to discharge.</li>
+<li><strong>Ambulance &amp; Emergency Fleet</strong>: Open <strong>Ambulance</strong> to log emergency pickup or inter-facility transfer dispatches, assign vehicle/driver/paramedic crew, record en-route vitals, and pre-alert the A&amp;E Emergency Desk before arrival.</li>
+</ol>
+<hr />
+<h1 id="17-section-n-workforce-self-service-messaging-audit--executive-governance">17. Section N: Workforce Self-Service, Messaging, Internal Audit &amp; Bishop's Desk</h1>
+<p><strong>Assigned Staff</strong>: All Hospital Staff (Self-Service &amp; Messages), Internal Auditors, Diocesan Bishop / Proprietor, Super Admin.<br />
+<strong>Key Modules</strong>: <code>Biometric Attendance Clock</code>, <code>Monthly Timesheet Grid</code>, <code>Leave Requests</code>, <code>Messages</code>, <code>Financial Audit</code>, <code>Document DMS</code>, <code>Bishop Module</code>.</p>
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
+  <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="govArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#4338ca"/>
+      </marker>
+    </defs>
+    <g text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="8" y="24" width="144" height="66" rx="10" fill="#eef2ff" stroke="#4338ca" stroke-width="1.6"/>
+      <text x="80" y="51">1. Shift Clock-In</text><text x="80" y="69" font-weight="500" fill="#475569">Biometric / Duty Gate</text>
+      <line x1="152" y1="57" x2="176" y2="57" stroke="#4338ca" stroke-width="2" marker-end="url(#govArr)"/>
+
+      <rect x="180" y="24" width="144" height="66" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="252" y="51">2. Staff Messages</text><text x="252" y="69" font-weight="500" fill="#475569">On-Duty &amp; DM Alerts</text>
+      <line x1="324" y1="57" x2="348" y2="57" stroke="#4338ca" stroke-width="2" marker-end="url(#govArr)"/>
+
+      <rect x="352" y="24" width="144" height="66" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="424" y="51">3. Monthly Grid</text><text x="424" y="69" font-weight="500" fill="#475569">Timesheet &amp; Holidays</text>
+      <line x1="496" y1="57" x2="520" y2="57" stroke="#4338ca" stroke-width="2" marker-end="url(#govArr)"/>
+
+      <rect x="524" y="24" width="144" height="66" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="596" y="51">4. Leave Control</text><text x="596" y="69" font-weight="500" fill="#475569">Request &amp; Approval</text>
+      <line x1="668" y1="57" x2="692" y2="57" stroke="#4338ca" stroke-width="2" marker-end="url(#govArr)"/>
+
+      <rect x="696" y="24" width="144" height="66" rx="10" fill="#fef2f2" stroke="#dc2626" stroke-width="1.6"/>
+      <text x="768" y="51">5. Internal Audit</text><text x="768" y="69" font-weight="500" fill="#475569">Logs &amp; Revenue Check</text>
+      <line x1="840" y1="57" x2="864" y2="57" stroke="#4338ca" stroke-width="2" marker-end="url(#govArr)"/>
+
+      <rect x="868" y="24" width="144" height="66" rx="10" fill="#faf5ff" stroke="#7e22ce" stroke-width="1.6"/>
+      <text x="940" y="51">6. Bishop's Desk</text><text x="940" y="69" font-weight="500" fill="#475569">Executive Oversight</text>
+    </g>
+  </svg>
+</div>
+<ol>
+<li><strong>Biometric Attendance Clock, Shift Guards &amp; Auto Clock-Out</strong>: Every rostered staff member clocks in within 30 minutes of their scheduled shift start time (Morning, Evening, Night, or 24h On-Call) from the sidebar card or <strong>Biometric Attendance Clock</strong> — future shifts and overlapping shifts remain locked until the active shift finishes (<code>Active Shift Ongoing</code> / <code>Starts HH:MM</code>). When signing out mid-shift, choose <strong>Sign Out Without Clocking Out (Stay On Duty)</strong> to keep your shift active. If a staff member forgets to clock out, the system waits through a <strong>60-minute handover grace window</strong> after scheduled shift end, then either <strong>seamlessly rolls over</strong> into any contiguous/re-assigned follow-up shift (crediting both shifts) or <strong>auto-closes</strong> only that expired shift at its scheduled end time (flagging Cashier tills for reconciliation).</li>
+<li><strong>Internal Staff Messaging (<code>/messages</code>)</strong>: Shows live <strong>On Duty</strong> green indicators exclusively for staff currently clocked in. Direct messages trigger an instant popup alert dialog and soft chime for the recipient.</li>
+<li><strong>Monthly Timesheet Grid, Public Holiday Dual-Credit &amp; Leave Requests</strong>: Auto-populates worked hours from biometric clock logs and locks declared Public Holidays with <code>8.0 hrs</code> statutory credit. Staff who actually clock in and work on a Public Holiday receive <strong>Dual Credit</strong> — their real shift hours under <strong>Actual Worked</strong> (tagged <code>Holiday Duty</code>) <em>plus</em> their statutory <code>8.0 hrs</code> <strong>Holiday / Comp leave</strong> entitlement for Payroll or Comp-Off in lieu.</li>
+<li><strong>Internal Audit, Document DMS &amp; Bishop's Desk</strong>: Internal Auditors review immutable <strong>Audit Logs</strong> and <strong>Financial Audit</strong> trails; Super Admins manage official policies in <strong>Document DMS</strong>; and the Diocesan Bishop accesses hospital-wide clinical, financial, and staffing oversight via the <strong>Bishop Module</strong>.</li>
+</ol>
+<hr />
+<h1 id="18-section-o-external-systems-hardware--interoperability-integration-guide">18. Section O: External Systems, Hardware &amp; Interoperability Integration Guide</h1>
+<p><strong>Assigned Staff</strong>: Hospital IT Engineers, Biomedical Technicians, PACS/Radiology Engineers, Lab Instrument Engineers, System Integrators.<br />
+<strong>Key Modules</strong>: <code>System Architecture -&gt; API Specifications &amp; HL7/FHIR</code>, <code>Radiology &amp; PACS</code>, <code>LIMS Equipment</code>, <code>Settings (NMRS / DHIS2 / AI / Payment Gateways)</code>.</p>
+
+<p>TerkHealth360 is engineered with open healthcare standards so medical machines, national reporting systems, payment terminals, and third-party software can connect directly over the hospital LAN or secure internet without vendor lock-in.</p>
+
+<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:18px;margin:16px 0 22px;overflow-x:auto;">
+  <svg viewBox="0 0 1060 360" width="100%" style="min-width:820px;max-width:1060px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="intArrL" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#1e40af"/>
+      </marker>
+      <marker id="intArrR" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+      </marker>
+    </defs>
+
+    <!-- Left Column: Clinical Hardware -->
+    <g font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="16" y="18" width="286" height="72" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.6"/>
+      <text x="32" y="42" fill="#0f766e" font-size="12" font-weight="800">Digital X-Ray, CT, MRI &amp; PACS</text>
+      <text x="32" y="60" font-weight="600" fill="#334155">DICOM C-ECHO / C-STORE (Port 104 / 11112)</text>
+      <text x="32" y="76" font-weight="500" fill="#64748b">Orthanc / dcm4chee / CR-DR Console Export</text>
+
+      <rect x="16" y="106" width="286" height="72" rx="10" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>
+      <text x="32" y="130" fill="#0e7490" font-size="12" font-weight="800">Ultrasound Scanning Machines</text>
+      <text x="32" y="148" font-weight="600" fill="#334155">HDMI / VGA / BNC -&gt; USB UVC Capture Card</text>
+      <text x="32" y="164" font-weight="500" fill="#64748b">Live WebRTC Probe Feed + Freeze &amp; Send to PACS</text>
+
+      <rect x="16" y="194" width="286" height="72" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.6"/>
+      <text x="32" y="218" fill="#6d28d9" font-size="12" font-weight="800">Automated Lab Analyzers (LIMS)</text>
+      <text x="32" y="236" font-weight="600" fill="#334155">ASTM E1394 / HL7 v2 TCP Socket (:5050)</text>
+      <text x="32" y="252" font-weight="500" fill="#64748b">Mindray, Sysmex, Roche + RS-232-to-LAN Bridge</text>
+
+      <rect x="16" y="282" width="286" height="62" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>
+      <text x="32" y="306" fill="#1d4ed8" font-size="12" font-weight="800">Biometric Scanners &amp; Voicebox Mic</text>
+      <text x="32" y="324" font-weight="600" fill="#334155">FIDO2 / WebAuthn USB + Sidecar (:17493)</text>
+    </g>
+
+    <!-- Center Hub: TerkHealth360 Core -->
+    <rect x="382" y="54" width="296" height="252" rx="14" fill="#0f172a" stroke="#1e3a8a" stroke-width="2.2"/>
+    <text x="530" y="92" text-anchor="middle" font-size="15" font-weight="900" fill="#ffffff">TerkHealth360 Core Server</text>
+    <text x="530" y="112" text-anchor="middle" font-size="11" font-weight="600" fill="#93c5fd">Central Hospital LAN Hub (Port 3000)</text>
+
+    <rect x="404" y="130" width="252" height="36" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>
+    <text x="530" y="152" text-anchor="middle" font-size="11" font-weight="700" fill="#e0f2fe">REST API + HL7 FHIR R4 (/api/fhir)</text>
+
+    <rect x="404" y="176" width="252" height="36" rx="8" fill="#1e293b" stroke="#a78bfa" stroke-width="1.2"/>
+    <text x="530" y="198" text-anchor="middle" font-size="11" font-weight="700" fill="#ede9fe">ASTM / HL7 v2 Gateway (TCP :5050)</text>
+
+    <rect x="404" y="222" width="252" height="36" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.2"/>
+    <text x="530" y="244" text-anchor="middle" font-size="11" font-weight="700" fill="#d1fae5">DICOM PACS + PHI-Stripped AI Bridge</text>
+
+    <rect x="404" y="268" width="252" height="26" rx="6" fill="#1e3a8a"/>
+    <text x="530" y="285" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">PostgreSQL Database + Portable .SQL</text>
+
+    <!-- Right Column: External Software & National Systems -->
+    <g font-size="11" font-weight="700" fill="#0f172a">
+      <rect x="758" y="18" width="286" height="72" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.6"/>
+      <text x="774" y="42" fill="#a16207" font-size="12" font-weight="800">NMRS / OpenMRS &amp; NDR XML</text>
+      <text x="774" y="60" font-weight="600" fill="#334155">REST API + MySQL Bridge + Webhooks</text>
+      <text x="774" y="76" font-weight="500" fill="#64748b">/api/nmrs &amp; /api/v1/nmrs/webhook/...</text>
+
+      <rect x="758" y="106" width="286" height="72" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.6"/>
+      <text x="774" y="130" fill="#15803d" font-size="12" font-weight="800">DHIS2, NHMIS &amp; OpenHEXA</text>
+      <text x="774" y="148" font-weight="600" fill="#334155">JSON DataValueSets &amp; Live Indicator Feed</text>
+      <text x="774" y="164" font-weight="500" fill="#64748b">GET /api/dhis2/openhexa/feed</text>
+
+      <rect x="758" y="194" width="286" height="72" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="1.6"/>
+      <text x="774" y="218" fill="#c2410c" font-size="12" font-weight="800">Monnify, Moniepoint POS &amp; HMO</text>
+      <text x="774" y="236" font-weight="600" fill="#334155">Signed Webhooks + NHIA Pre-Auth</text>
+      <text x="774" y="252" font-weight="500" fill="#64748b">POST /api/monnify/webhook &amp; /api/moniepoint</text>
+
+      <rect x="758" y="282" width="286" height="62" rx="10" fill="#faf5ff" stroke="#9333ea" stroke-width="1.6"/>
+      <text x="774" y="306" fill="#7e22ce" font-size="12" font-weight="800">MedGemma AI (Ollama / Gemini)</text>
+      <text x="774" y="324" font-weight="600" fill="#334155">Local Ollama or AI Studio (PHI Stripped)</text>
+    </g>
+
+    <!-- Connector Lines Left -> Center -->
+    <line x1="302" y1="54" x2="378" y2="120" stroke="#1e40af" stroke-width="1.8" marker-start="url(#intArrL)" marker-end="url(#intArrL)"/>
+    <line x1="302" y1="142" x2="378" y2="165" stroke="#1e40af" stroke-width="1.8" marker-end="url(#intArrL)"/>
+    <line x1="302" y1="230" x2="378" y2="205" stroke="#1e40af" stroke-width="1.8" marker-start="url(#intArrL)" marker-end="url(#intArrL)"/>
+    <line x1="302" y1="313" x2="378" y2="265" stroke="#1e40af" stroke-width="1.8" marker-end="url(#intArrL)"/>
+
+    <!-- Connector Lines Center -> Right -->
+    <line x1="682" y1="120" x2="754" y2="54" stroke="#0f766e" stroke-width="1.8" marker-start="url(#intArrR)" marker-end="url(#intArrR)"/>
+    <line x1="682" y1="165" x2="754" y2="142" stroke="#0f766e" stroke-width="1.8" marker-end="url(#intArrR)"/>
+    <line x1="682" y1="205" x2="754" y2="230" stroke="#0f766e" stroke-width="1.8" marker-start="url(#intArrR)" marker-end="url(#intArrR)"/>
+    <line x1="682" y1="265" x2="754" y2="313" stroke="#0f766e" stroke-width="1.8" marker-start="url(#intArrR)" marker-end="url(#intArrR)"/>
+  </svg>
+</div>
+
+<h3>Quick-Reference Integration Matrix (Ports, Protocols &amp; Endpoints)</h3>
+<table>
+  <thead>
+    <tr>
+      <th>External System / Machine</th>
+      <th>Protocol / Standard</th>
+      <th>Default Port / Endpoint</th>
+      <th>Direction</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Digital X-Ray / CT / MRI / PACS</strong></td><td>DICOM C-ECHO / C-STORE / HTTP Upload</td><td>TCP <code>104</code> or <code>11112</code>; <code>POST /api/radiology/dicom/echo</code>, <code>POST /api/radiology/pacs/studies</code></td><td>Bidirectional</td></tr>
+    <tr><td><strong>Ultrasound Scanning Console</strong></td><td>HDMI/VGA/BNC -&gt; USB UVC Video Capture</td><td>Browser WebRTC (<code>getUserMedia</code>) in <strong>Ultrasound Scan Suite</strong></td><td>Inbound Live Video</td></tr>
+    <tr><td><strong>Automated Lab Analyzers</strong></td><td>ASTM E1381/E1394 &amp; HL7 v2 (<code>ORU^R01</code>)</td><td>TCP Socket <code>0.0.0.0:5050</code> (or RS-232-to-LAN converter)</td><td>Bidirectional</td></tr>
+    <tr><td><strong>Third-Party EMRs / Apps</strong></td><td>HL7 FHIR R4 REST JSON + SMART Discovery</td><td><code>/api/fhir/metadata</code>, <code>/api/fhir/Patient</code>, <code>Observation</code>, <code>DiagnosticReport</code></td><td>Bidirectional</td></tr>
+    <tr><td><strong>NMRS / OpenMRS &amp; NDR</strong></td><td>REST API, Read-Only MySQL Bridge &amp; Webhooks</td><td><code>/api/nmrs/*</code>, <code>POST /api/v1/nmrs/webhook/encounter-saved</code></td><td>Bidirectional</td></tr>
+    <tr><td><strong>DHIS2 / NHMIS / OpenHEXA</strong></td><td>DHIS2 DataValueSets &amp; JSON Feed</td><td><code>GET /api/dhis2/openhexa/feed</code>, <code>/api/dhis2/*</code></td><td>Outbound Sync</td></tr>
+    <tr><td><strong>Monnify / Moniepoint POS</strong></td><td>HTTPS REST + Signed Webhooks</td><td><code>POST /api/monnify/webhook</code>, <code>/api/moniepoint/*</code></td><td>Bidirectional</td></tr>
+    <tr><td><strong>Voicebox AI &amp; MedGemma</strong></td><td>Local HTTP Sidecar / Ollama / Gemini API</td><td>Voicebox <code>127.0.0.1:17493</code>; Ollama <code>127.0.0.1:11434</code>; <code>POST /api/medgemma/analyze</code></td><td>Local / Cloud Hybrid</td></tr>
+  </tbody>
+</table>
+
+<h3 id="181-digital-xray-ultrasound-dicom-pacs">18.1 Integrating Digital X-Ray, Ultrasound, CT &amp; PACS Machines</h3>
+<p>TerkHealth360 supports <strong>three</strong> ways to connect radiology and imaging equipment depending on the machine's capabilities:</p>
+<ol>
+  <li><strong>Option A — Direct DICOM / PACS Network Integration (Digital X-Ray DR/CR, CT, MRI)</strong>:
+    <ul>
+      <li><strong>Step 1 (Network Setup):</strong> Connect the X-Ray acquisition workstation (e.g., Carestream, Agfa, Fujifilm, Mindray) to the same Hospital LAN subnet as the TerkHealth360 server (e.g., <code>192.168.1.x</code>) with a static IP.</li>
+      <li><strong>Step 2 (Install Local PACS Node — Recommended):</strong> Install free, lightweight <strong>Orthanc DICOM Server</strong> (or dcm4chee) on the Hospital Server listening on TCP port <code>4242</code> or standard DICOM port <code>104</code> / <code>11112</code> with AE Title <code>TERKHEALTH_PACS</code>.</li>
+      <li><strong>Step 3 (Configure X-Ray Console):</strong> On the X-Ray machine's DICOM Destination menu, add a new Storage SCP destination with the server IP, port (<code>104</code> or <code>11112</code>), and AE Title <code>TERKHEALTH_PACS</code>.</li>
+      <li><strong>Step 4 (Verify Handshake in TerkHealth360):</strong> Open <strong>Radiology -&gt; Digital X-Ray Suite</strong> (or call <code>POST /api/radiology/dicom/echo</code> with <code>{ host, port, aeTitle }</code>) to confirm a live TCP/DICOM C-ECHO handshake.</li>
+      <li><strong>Step 5 (Send &amp; Report):</strong> After the patient clears billing at the Cashier desk, acquire the radiograph on the X-Ray console, push to PACS (or click <strong>Upload X-Ray / DICOM</strong> -&gt; <strong>Send to PACS</strong>), review in the Zero-Footprint DICOM Viewer, and E-Sign the report directly into the patient's EMR.</li>
+    </ul>
+  </li>
+  <li><strong>Option B — Live Ultrasound Machine Video Integration (GE Logiq, Mindray, Chison, Philips)</strong>:
+    <ul>
+      <li><strong>Step 1 (Hardware Adapter):</strong> Plug a standard, plug-and-play <strong>HDMI-to-USB (or VGA/BNC-to-USB) UVC Video Capture Card</strong> into the Ultrasound console's external monitor output and connect the USB end to the Sonographer's laptop/PC.</li>
+      <li><strong>Step 2 (Open Live Feed):</strong> In TerkHealth360, navigate to <strong>Radiology -&gt; Ultrasound Scan Suite</strong>, select the active cleared patient, and click <strong>Live Machine / Capture</strong>. Select the USB Capture Card as the video source when prompted by the browser/Electron app.</li>
+      <li><strong>Step 3 (Freeze &amp; Attach to PACS):</strong> Click <strong>Freeze Frame</strong> on the diagnostic view, click <strong>Send to PACS</strong> to save the frame directly onto the patient's order, dictate findings, and click <strong>Finalize &amp; E-Sign Ultrasound Report</strong>.</li>
+    </ul>
+  </li>
+  <li><strong>Option C — Direct File Import (Legacy / Offline CR-DR Consoles)</strong>:
+    <ul>
+      <li>Export images from the X-Ray or Ultrasound console as <code>.dcm</code>, <code>.png</code>, <code>.jpg</code>, or <code>.webp</code> to a shared LAN folder or USB drive, then click <strong>Upload Scan Image</strong> -&gt; <strong>Send to PACS</strong> inside the Digital X-Ray Suite or Ultrasound Scan Suite.</li>
+    </ul>
+  </li>
+</ol>
+
+<h3 id="182-laboratory-analyzers-astm-hl7">18.2 Integrating Automated Laboratory Analyzers (Hematology, Chemistry, Immunoassay)</h3>
+<ol>
+  <li><strong>Step 1 (Physical Connection):</strong> Connect the analyzer's Ethernet port directly to the Hospital LAN switch. For older RS-232 serial-only analyzers, attach an <strong>RS-232-to-Ethernet TCP converter</strong> (e.g., Moxa NPort / USR-TCP232) configured in TCP Client mode.</li>
+  <li><strong>Step 2 (Point to Gateway Port 5050):</strong> In the analyzer's LIS/Communication menu, set the Target Host IP to the TerkHealth360 server IP (e.g., <code>192.168.1.100</code>), Port <code>5050</code>, Protocol <code>ASTM E1394</code> or <code>HL7 v2.5 (ORU^R01)</code>.</li>
+  <li><strong>Step 3 (Barcode Matching):</strong> Always print and affix the TerkHealth360 specimen barcode from <strong>Laboratory -&gt; Lab Orders</strong> before loading tubes onto the analyzer. The barcode ID links incoming analyzer values to the exact patient and test order.</li>
+  <li><strong>Step 4 (Validate &amp; Sign-Off):</strong> Review auto-ingested values and <strong>[H]/[L]</strong> reference-range flags in the LIMS worklist, then click <strong>Validate &amp; Electronically Sign Result</strong> to publish instantly to the doctor's OPD/Ward/EMR chart.</li>
+</ol>
+
+<h3 id="183-hl7-fhir-r4-and-rest-api">18.3 Integrating Third-Party Software via HL7 FHIR R4 &amp; REST API</h3>
+<ol>
+  <li><strong>Discover Capabilities:</strong> Query <code>GET http://&lt;server-ip&gt;:3000/api/fhir/.well-known/smart-configuration</code> or <code>GET /api/fhir/metadata</code> for the FHIR R4 CapabilityStatement.</li>
+  <li><strong>Authenticate:</strong> Obtain a scoped JWT Bearer token via <code>POST /api/auth/login</code> and pass <code>Authorization: Bearer &lt;token&gt;</code> on all API calls.</li>
+  <li><strong>Read / Write Clinical Resources:</strong> Exchange standard FHIR R4 JSON resources on <code>/api/fhir/Patient</code>, <code>/api/fhir/Encounter</code>, <code>/api/fhir/Observation</code>, <code>/api/fhir/DiagnosticReport</code>, and <code>/api/fhir/MedicationRequest</code>.</li>
+  <li><strong>Test Before Go-Live:</strong> Open <strong>System Architecture -&gt; API Specifications &amp; Interoperability Gateway</strong> (<code>/architecture/hl7-fhir</code>) to load sample HL7 v2 (<code>ADT^A08</code>) or FHIR R4 Patient JSON payloads and verify live parsing and schema validation.</li>
+</ol>
+
+<h3 id="184-national-health-systems-nmrs-dhis2">18.4 Integrating National Health Systems (NMRS / OpenMRS, NDR &amp; DHIS2 / NHMIS)</h3>
+<ol>
+  <li><strong>NMRS / OpenMRS Synchronization:</strong> Open <strong>Settings -&gt; NMRS / OpenMRS Interoperability</strong>. Enter your local OpenMRS Base URL (e.g., <code>http://localhost:8080/openmrs</code>) and service credentials — or configure the direct read-only MySQL bridge to import patient cohorts, Care Cards, ART regimens, Viral Load results, and patient outcomes (<code>DECEASED</code>, <code>TRANSFERRED_OUT</code>, <code>INACTIVE</code>). For real-time push from OpenMRS, point the OpenMRS encounter webhook to <code>POST http://&lt;server-ip&gt;:3000/api/v1/nmrs/webhook/encounter-saved</code>.</li>
+  <li><strong>DHIS2 &amp; NHMIS Reporting:</strong> Configure your facility OrgUnit ID and DHIS2 server credentials in <strong>Settings -&gt; DHIS2 / NHMIS</strong>. Automated monthly indicators (<code>NHMIS-001</code> to <code>NHMIS-010</code>) can be reviewed on the Admin Dashboard and consumed by OpenHEXA / DHIS2 via <code>GET /api/dhis2/openhexa/feed</code>.</li>
+</ol>
+
+<h3 id="185-payment-gateways-pos-and-hmo">18.5 Integrating Payment Gateways (Monnify / Moniepoint POS) &amp; NHIA / HMO</h3>
+<ol>
+  <li><strong>API Keys &amp; Webhook Setup:</strong> Enter your Monnify / Moniepoint merchant keys in <code>backend/.env</code> (or <strong>Settings -&gt; Payment &amp; Billing</strong>). Point your Monnify dashboard webhook URL to <code>https://&lt;your-hospital-domain&gt;/api/monnify/webhook</code>.</li>
+  <li><strong>Automatic Ledger &amp; Till Reconciliation:</strong> Confirmed bank transfers and POS payments automatically mark the patient's hospital invoice as <strong>PAID</strong>, unlock downstream Lab/Pharmacy/Radiology queues, and record into the Cashier's active till shift.</li>
+</ol>
+
+<h3 id="186-ai-vision-voicebox-biometric-and-sql-migration">18.6 Integrating MedGemma Vision AI, Voicebox AI, Biometrics &amp; Cross-Version SQL Migration</h3>
+<ul>
+  <li><strong>MedGemma Radiographic AI (Privacy-First):</strong> For 100% offline AI, install <strong>Ollama</strong> locally on a capable server (<code>http://127.0.0.1:11434</code>) with a vision model. For cloud-assisted analysis when internet is available, enter a Google AI Studio API key in <strong>Settings -&gt; AI Configuration</strong> — TerkHealth360 automatically discovers active Gemini Vision models and <strong>strips all patient PHI/PII</strong> (names, MRNs, phone numbers, order IDs) before transmitting any scan.</li>
+  <li><strong>Biometric Fingerprint Readers:</strong> Connect any Windows Hello, macOS Touch ID, or USB FIDO2/WebAuthn fingerprint scanner. Staff register their device once from the Login page (<strong>Enable Fingerprint on this device</strong>) and use it for one-touch authentication and biometric attendance clock-in.</li>
+  <li><strong>Cross-Version Database Migration (<code>.SQL</code>):</strong> Under <strong>System Architecture -&gt; Infrastructure &amp; Security</strong>, click <strong>Export Full .SQL</strong> to generate a version-sanitized plain-text SQL backup that restores cleanly onto any other server running PostgreSQL 12, 13, 14, 15, 16, or 17+ via <strong>Restore .SQL</strong>, <code>psql</code>, or pgAdmin.</li>
+</ul>
+<hr />
+<h1 id="19-troubleshooting--frequently-asked-questions-faq">19. Troubleshooting &amp; Frequently Asked Questions (FAQ)</h1>
 <h3 id="q1-the-microphone-dictation-button-does-not-record-my-voice-what-should-i-check">Q1: The microphone dictation button does not record my voice. What should I check?</h3>
 <ol>
 <li>Ensure your physical microphone is connected and not muted.</li>
@@ -775,6 +1519,24 @@ Typing <code>HARD-RESET</code> wipes operational clinical encounters, inpatient 
 <li>Copy the downloaded <code>.dump</code> file to your external encrypted drive.</li>
 </ol>
 <hr />
-<p><em>Faith Foundation Hospital Management System (TerkHealth360) — Built by Terk-Age LTD.</em></p>
+<div style="margin-top:28px;padding:18px 22px;background:#f8fafc;border:1.5px solid #cbd5e1;border-top:4px solid #1e2a78;border-radius:12px;display:flex;align-items:center;gap:22px;flex-wrap:wrap;break-inside:avoid;page-break-inside:avoid;">
+  <div style="flex:0 0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;display:flex;align-items:center;justify-content:center;">
+    <img src="./terkage-logo.png" alt="Terk-Age LTD Logo" style="height:82px;width:auto;display:block;" />
+  </div>
+  <div style="flex:1 1 320px;min-width:260px;">
+    <div style="font-size:11.5pt;font-weight:800;color:#0d1550;margin-bottom:4px;">
+      Faith Foundation Hospital Management System (TerkHealth360) &mdash; Built by Terk-Age LTD.
+    </div>
+    <div style="font-size:10pt;font-weight:800;color:#b91c1c;margin-bottom:6px;">
+      Terk-Age Nigeria
+    </div>
+    <div style="font-size:9pt;color:#334155;line-height:1.65;">
+      <div><strong>Mobile (Office):</strong> <a href="tel:+2349020101642" style="color:#0f172a;text-decoration:none;">+234-9020101642</a> &nbsp;&bull;&nbsp; <strong>Email:</strong> <a href="mailto:info@terkage.com" style="color:#1d4ed8;text-decoration:none;">info@terkage.com</a></div>
+      <div><strong>Website:</strong> <a href="https://terkage.com" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;font-weight:700;">https://terkage.com</a></div>
+      <div><strong>LinkedIn:</strong> <a href="https://www.linkedin.com/company/terk-age-ltd/" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;">https://www.linkedin.com/company/terk-age-ltd/</a></div>
+      <div><strong>Facebook:</strong> <a href="https://www.facebook.com/profile.php?id=100089227477472" target="_blank" rel="noopener noreferrer" style="color:#1d4ed8;">https://www.facebook.com/profile.php?id=100089227477472</a></div>
+    </div>
+  </div>
+</div>
 </body>
 </html>

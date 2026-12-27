@@ -7,7 +7,7 @@ import {
   Paper, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Alert,
   LinearProgress, Divider, IconButton, Stack, Avatar, Tooltip,
   InputAdornment, CardHeader, Menu, Autocomplete,
-  Radio, RadioGroup, FormControlLabel, FormControl, FormLabel
+  Radio, RadioGroup, FormControlLabel, FormControl, FormLabel, Switch
 } from '@mui/material';
 import { PORTFOLIO_MAP, normalizeStaffRole } from './Staff';
 import {
@@ -725,15 +725,56 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     };
   };
 
+  const getPostingFieldMeta = (empType: string) => {
+    switch (empType) {
+      case 'VISITING_CONSULTANT':
+        return {
+          affiliationLabel: 'Primary Hospital / Practice Affiliation (Optional)',
+          affiliationPlaceholder: 'e.g. UNTH Ituku-Ozalla / Private Practice (leave blank if N/A)',
+          endDateLabel: 'Contract / Visiting End Date (Optional)',
+          endDateHelper: 'Leave blank for ongoing visiting consultants (login auto-locks only if set)',
+        };
+      case 'ADHOC_LOCUM':
+        return {
+          affiliationLabel: 'Primary Practice / Agency (Optional)',
+          affiliationPlaceholder: 'e.g. Locum Agency or leave blank',
+          endDateLabel: 'Contract End Date (Optional)',
+          endDateHelper: 'Leave blank if open-ended (login auto-locks only if set)',
+        };
+      case 'NYSC_CORPS':
+        return {
+          affiliationLabel: 'NYSC State Code / Batch (Optional)',
+          affiliationPlaceholder: 'e.g. EN/26A/1234',
+          endDateLabel: 'NYSC Service Year End Date (Optional)',
+          endDateHelper: 'System login auto-locks after service year ends (extend anytime)',
+        };
+      default:
+        return {
+          affiliationLabel: 'Training School / Institution (Optional)',
+          affiliationPlaceholder: 'e.g. School of Nursing, Nsukka / UNN',
+          endDateLabel: 'Posting End Date (Optional)',
+          endDateHelper: 'System login auto-locks after posting ends (extend anytime)',
+        };
+    }
+  };
+
   const [onboardRole, setOnboardRole] = useState('Doctor');
   const [onboardDept, setOnboardDept] = useState('OPD');
   const [onboardDesignation, setOnboardDesignation] = useState('Senior Medical Officer');
   const [onboardLeadership, setOnboardLeadership] = useState<'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD'>('NONE');
+  const [onboardEmploymentType, setOnboardEmploymentType] = useState('PERMANENT');
+  const [onboardPostingEndDate, setOnboardPostingEndDate] = useState('');
+  const [onboardExcludePayroll, setOnboardExcludePayroll] = useState(false);
+  const [onboardInstitution, setOnboardInstitution] = useState('');
 
   const [editRole, setEditRole] = useState('Doctor');
   const [editDept, setEditDept] = useState('OPD');
   const [editDesignation, setEditDesignation] = useState('Senior Medical Officer');
   const [editLeadership, setEditLeadership] = useState<'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD'>('NONE');
+  const [editEmploymentType, setEditEmploymentType] = useState('PERMANENT');
+  const [editPostingEndDate, setEditPostingEndDate] = useState('');
+  const [editExcludePayroll, setEditExcludePayroll] = useState(false);
+  const [editInstitution, setEditInstitution] = useState('');
   const [leadershipSwapPrompt, setLeadershipSwapPrompt] = useState<{
     mode: 'create' | 'edit';
     payload: any;
@@ -830,8 +871,12 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
       designation: fd.get('designation') || onboardDesignation || onboardRole,
       department: fd.get('department') || onboardDept,
       unitLeadershipRole: onboardLeadership,
+      employmentType: onboardEmploymentType,
+      postingEndDate: onboardEmploymentType === 'PERMANENT' ? '' : onboardPostingEndDate,
+      excludeFromPayroll: onboardExcludePayroll,
+      institutionName: onboardEmploymentType === 'PERMANENT' ? '' : onboardInstitution,
       salaryGrade: fd.get('salaryGrade'),
-      baseSalary: Number(fd.get('baseSalary')),
+      baseSalary: onboardExcludePayroll ? 0 : Number(fd.get('baseSalary') || 0),
       bankName: fd.get('bankName'),
       accountNo: fd.get('accountNo'),
       licenseNo: fd.get('licenseNo'),
@@ -848,6 +893,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
       setEmpDialogOpen(false);
       setOnboardProfilePic(null);
       setOnboardLeadership('NONE');
+      setOnboardEmploymentType('PERMANENT');
+      setOnboardPostingEndDate('');
+      setOnboardExcludePayroll(false);
+      setOnboardInstitution('');
       fetchData();
     } catch (err: any) {
       if (err.response?.status === 409 && err.response?.data?.code === 'LEADERSHIP_CONFLICT') {
@@ -877,8 +926,12 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
       designation: fd.get('designation') || editDesignation || editRole,
       department: fd.get('department') || editDept,
       unitLeadershipRole: editLeadership,
+      employmentType: editEmploymentType,
+      postingEndDate: editEmploymentType === 'PERMANENT' ? '' : editPostingEndDate,
+      excludeFromPayroll: editExcludePayroll,
+      institutionName: editEmploymentType === 'PERMANENT' ? '' : editInstitution,
       salaryGrade: fd.get('salaryGrade'),
-      baseSalary: Number(fd.get('baseSalary')),
+      baseSalary: editExcludePayroll ? 0 : Number(fd.get('baseSalary') || 0),
       bankName: fd.get('bankName'),
       accountNo: fd.get('accountNo'),
       licenseNo: fd.get('licenseNo'),
@@ -1505,14 +1558,41 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                       {emp.unitLeadershipRole === 'DEPUTY_LEAD' && (
                         <Chip label="Deputy Lead" size="small" color="secondary" sx={{ height: 19, fontSize: '0.65rem', fontWeight: 800 }} />
                       )}
+                      {emp.employmentType && emp.employmentType !== 'PERMANENT' && (
+                        <Chip
+                          label={
+                            emp.employmentType === 'STUDENT_CLINICAL_POSTING' ? 'Student Posting' :
+                            emp.employmentType === 'ADHOC_LOCUM' ? 'Adhoc / Locum' :
+                            emp.employmentType === 'NYSC_CORPS' ? 'NYSC' :
+                            emp.employmentType === 'SIWES_INTERN' ? 'SIWES / Intern' :
+                            emp.employmentType === 'VISITING_CONSULTANT' ? 'Visiting' : emp.employmentType
+                          }
+                          size="small"
+                          color="info"
+                          variant="outlined"
+                          sx={{ height: 19, fontSize: '0.62rem', fontWeight: 800 }}
+                        />
+                      )}
+                      {emp.isPostingExpired && (
+                        <Chip label={`Expired ${emp.postingEndDate}`} size="small" color="error" sx={{ height: 19, fontSize: '0.62rem', fontWeight: 800 }} />
+                      )}
                     </Box>
+                    {emp.institutionName && (
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pl: 4.5, fontSize: '0.68rem' }}>
+                        {emp.institutionName}{emp.postingEndDate ? ` · Ends ${emp.postingEndDate}` : ''}
+                      </Typography>
+                    )}
                   </TableCell>
                   <TableCell>{emp.role}</TableCell>
                   <TableCell><Chip label={emp.department} size="small" variant="outlined" /></TableCell>
                   <TableCell sx={{ fontSize: '0.78rem' }}>{emp.email}</TableCell>
                   <TableCell sx={{ fontSize: '0.78rem' }}>{emp.phone}</TableCell>
                   <TableCell sx={{ fontSize: '0.75rem', fontFamily: 'monospace' }}>{emp.salaryGrade}</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>{formatNGN(emp.baseSalary)}</TableCell>
+                  <TableCell sx={{ fontWeight: 600 }}>
+                    {emp.excludeFromPayroll ? (
+                      <Chip label="Unpaid / Excluded" size="small" variant="outlined" color="default" sx={{ fontSize: '0.64rem', fontWeight: 700 }} />
+                    ) : formatNGN(emp.baseSalary)}
+                  </TableCell>
                   <TableCell>
                     <Chip label={emp.fundingSource === 'DONOR_FUNDED' ? emp.donorProgramme : 'Core Hospital'} size="small" color={emp.fundingSource === 'DONOR_FUNDED' ? 'warning' : 'primary'} sx={{ fontSize: '0.65rem' }} />
                   </TableCell>
@@ -3734,6 +3814,81 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                   })()}
                 </Paper>
               </Grid>
+              <Grid item xs={12}>
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f0f9ff', borderColor: '#bae6fd' }}>
+                  <Typography variant="caption" sx={{ fontWeight: 800, color: '#0369a1', display: 'block', mb: 1 }}>
+                    Employment Category &amp; Clinical Posting / Adhoc Controls
+                  </Typography>
+                  <Grid container spacing={1.5}>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        select
+                        label="Employment / Posting Type"
+                        size="small"
+                        fullWidth
+                        value={onboardEmploymentType}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setOnboardEmploymentType(next);
+                          if (['STUDENT_CLINICAL_POSTING', 'NYSC_CORPS', 'SIWES_INTERN', 'VISITING_CONSULTANT', 'ADHOC_LOCUM'].includes(next)) {
+                            setOnboardExcludePayroll(true);
+                          } else if (next === 'PERMANENT') {
+                            setOnboardExcludePayroll(false);
+                          }
+                        }}
+                      >
+                        <MenuItem value="PERMANENT">Permanent Hospital Staff</MenuItem>
+                        <MenuItem value="STUDENT_CLINICAL_POSTING">Student Nurse / Clinical Posting</MenuItem>
+                        <MenuItem value="ADHOC_LOCUM">Adhoc / Locum Staff</MenuItem>
+                        <MenuItem value="NYSC_CORPS">NYSC Corps Member</MenuItem>
+                        <MenuItem value="SIWES_INTERN">SIWES / Clinical Intern</MenuItem>
+                        <MenuItem value="VISITING_CONSULTANT">Visiting Consultant</MenuItem>
+                      </TextField>
+                    </Grid>
+                    <Grid item xs={12} sm={6} sx={{ display: 'flex', alignItems: 'center' }}>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            size="small"
+                            checked={onboardExcludePayroll}
+                            onChange={(e) => setOnboardExcludePayroll(e.target.checked)}
+                          />
+                        }
+                        label={<Typography variant="caption" fontWeight={700}>Exclude from Fixed Monthly Payroll (Pay via Voucher / Stipend / Unpaid)</Typography>}
+                      />
+                    </Grid>
+                    {onboardEmploymentType !== 'PERMANENT' && (() => {
+                      const meta = getPostingFieldMeta(onboardEmploymentType);
+                      return (
+                        <>
+                          <Grid item xs={12} sm={6}>
+                            <TextField
+                              label={meta.endDateLabel}
+                              type="date"
+                              size="small"
+                              fullWidth
+                              InputLabelProps={{ shrink: true }}
+                              value={onboardPostingEndDate}
+                              onChange={(e) => setOnboardPostingEndDate(e.target.value)}
+                              helperText={meta.endDateHelper}
+                            />
+                          </Grid>
+                          <Grid item xs={12} sm={6}>
+                            <TextField
+                              label={meta.affiliationLabel}
+                              size="small"
+                              fullWidth
+                              placeholder={meta.affiliationPlaceholder}
+                              value={onboardInstitution}
+                              onChange={(e) => setOnboardInstitution(e.target.value)}
+                            />
+                          </Grid>
+                        </>
+                      );
+                    })()}
+                  </Grid>
+                </Paper>
+              </Grid>
               <Grid item xs={6}>
                 <TextField select label="Salary Grade Level" name="salaryGrade" size="small" fullWidth defaultValue="L8-Step 1">
                   {['L1-Step 1', 'L1-Step 2', 'L2-Step 1', 'L2-Step 2', 'L3-Step 1', 'L3-Step 2', 'L4-Step 1', 'L4-Step 2', 'L5-Step 1', 'L5-Step 2', 'L6-Step 1', 'L6-Step 2', 'L7-Step 1', 'L7-Step 2', 'L8-Step 1', 'L8-Step 2', 'L9-Step 1', 'L9-Step 2', 'L10-Step 1', 'L10-Step 2', 'L11-Step 1', 'L11-Step 2', 'L12-Step 1', 'L12-Step 2', 'L12-Step 3', 'L12-Step 4'].map(lvl => (
@@ -3741,9 +3896,9 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                   ))}
                 </TextField>
               </Grid>
-              <Grid item xs={6}><TextField label="Base Monthly Salary (₦)" name="baseSalary" type="number" size="small" fullWidth required /></Grid>
+              <Grid item xs={6}><TextField label="Base Monthly Salary (₦)" name="baseSalary" type="number" size="small" fullWidth required={!onboardExcludePayroll} disabled={onboardExcludePayroll} defaultValue={onboardExcludePayroll ? '0' : ''} helperText={onboardExcludePayroll ? 'Excluded from Hospital Payroll' : undefined} /></Grid>
               <Grid item xs={6}>
-                <TextField select label="Bank Name" name="bankName" size="small" fullWidth required defaultValue={bankList[0]?.name || "Zenith Bank"}>
+                <TextField select label="Bank Name" name="bankName" size="small" fullWidth required={!onboardExcludePayroll} defaultValue={bankList[0]?.name || "Zenith Bank"}>
                   {(bankList.length > 0 ? bankList.map(b => b.name) : ['Zenith Bank', 'Guaranty Trust Bank (GTBank)', 'Access Bank', 'United Bank for Africa (UBA)', 'First Bank of Nigeria', 'Union Bank', 'Fidelity Bank', 'Wema Bank', 'Sterling Bank', 'Moniepoint Microfinance Bank', 'OPay Digital Services (MFB)', 'Kuda Microfinance Bank']).map(name => (
                     <MenuItem key={name} value={name}>{name}</MenuItem>
                   ))}
@@ -3755,9 +3910,9 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                   name="accountNo" 
                   size="small" 
                   fullWidth 
-                  required 
+                  required={!onboardExcludePayroll} 
                   inputProps={{ pattern: "[0-9]{10}", maxLength: 10 }}
-                  helperText="Exactly 10 digits (e.g. 1029381829)"
+                  helperText={onboardExcludePayroll ? 'Optional for unpaid student / adhoc staff' : 'Exactly 10 digits (e.g. 1029381829)'}
                 />
               </Grid>
               <Grid item xs={6}>
@@ -5151,6 +5306,10 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
             setEditDesignation(actionEmp.designation || actionEmp.role || (PORTFOLIO_MAP[resolvedRole]?.[0] ?? ''));
             setEditDept(actionEmp.department || roleToDeptMap[resolvedRole] || 'OPD');
             setEditLeadership((actionEmp.unitLeadershipRole as 'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD') || 'NONE');
+            setEditEmploymentType(actionEmp.employmentType || 'PERMANENT');
+            setEditPostingEndDate(actionEmp.postingEndDate || '');
+            setEditExcludePayroll(Boolean(actionEmp.excludeFromPayroll));
+            setEditInstitution(actionEmp.institutionName || '');
             setEditProfilePic(actionEmp.profilePicture || null);
           }
           setEditDialogOpen(true);
@@ -5336,6 +5495,81 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                     ))}
                   </TextField>
                 </Grid>
+                <Grid item xs={12}>
+                  <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f0f9ff', borderColor: '#bae6fd' }}>
+                    <Typography variant="caption" sx={{ fontWeight: 800, color: '#0369a1', display: 'block', mb: 1 }}>
+                      Employment Category &amp; Clinical Posting / Adhoc Controls
+                    </Typography>
+                    <Grid container spacing={1.5}>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          select
+                          label="Employment / Posting Type"
+                          size="small"
+                          fullWidth
+                          value={editEmploymentType}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setEditEmploymentType(next);
+                            if (['STUDENT_CLINICAL_POSTING', 'NYSC_CORPS', 'SIWES_INTERN', 'VISITING_CONSULTANT', 'ADHOC_LOCUM'].includes(next)) {
+                              setEditExcludePayroll(true);
+                            } else if (next === 'PERMANENT') {
+                              setEditExcludePayroll(false);
+                            }
+                          }}
+                        >
+                          <MenuItem value="PERMANENT">Permanent Hospital Staff</MenuItem>
+                          <MenuItem value="STUDENT_CLINICAL_POSTING">Student Nurse / Clinical Posting</MenuItem>
+                          <MenuItem value="ADHOC_LOCUM">Adhoc / Locum Staff</MenuItem>
+                          <MenuItem value="NYSC_CORPS">NYSC Corps Member</MenuItem>
+                          <MenuItem value="SIWES_INTERN">SIWES / Clinical Intern</MenuItem>
+                          <MenuItem value="VISITING_CONSULTANT">Visiting Consultant</MenuItem>
+                        </TextField>
+                      </Grid>
+                      <Grid item xs={12} sm={6} sx={{ display: 'flex', alignItems: 'center' }}>
+                        <FormControlLabel
+                          control={
+                            <Switch
+                              size="small"
+                              checked={editExcludePayroll}
+                              onChange={(e) => setEditExcludePayroll(e.target.checked)}
+                            />
+                          }
+                          label={<Typography variant="caption" fontWeight={700}>Exclude from Fixed Monthly Payroll (Pay via Voucher / Stipend)</Typography>}
+                        />
+                      </Grid>
+                      {editEmploymentType !== 'PERMANENT' && (() => {
+                        const meta = getPostingFieldMeta(editEmploymentType);
+                        return (
+                          <>
+                            <Grid item xs={12} sm={6}>
+                              <TextField
+                                label={meta.endDateLabel}
+                                type="date"
+                                size="small"
+                                fullWidth
+                                InputLabelProps={{ shrink: true }}
+                                value={editPostingEndDate}
+                                onChange={(e) => setEditPostingEndDate(e.target.value)}
+                                helperText={meta.endDateHelper}
+                              />
+                            </Grid>
+                            <Grid item xs={12} sm={6}>
+                              <TextField
+                                label={meta.affiliationLabel}
+                                size="small"
+                                fullWidth
+                                placeholder={meta.affiliationPlaceholder}
+                                value={editInstitution}
+                                onChange={(e) => setEditInstitution(e.target.value)}
+                              />
+                            </Grid>
+                          </>
+                        );
+                      })()}
+                    </Grid>
+                  </Paper>
+                </Grid>
                 <Grid item xs={6}>
                   <TextField select label="Salary Grade Level" name="salaryGrade" size="small" fullWidth defaultValue={actionEmp.salaryGrade}>
                     {['L1-Step 1', 'L1-Step 2', 'L2-Step 1', 'L2-Step 2', 'L3-Step 1', 'L3-Step 2', 'L4-Step 1', 'L4-Step 2', 'L5-Step 1', 'L5-Step 2', 'L6-Step 1', 'L6-Step 2', 'L7-Step 1', 'L7-Step 2', 'L8-Step 1', 'L8-Step 2', 'L9-Step 1', 'L9-Step 2', 'L10-Step 1', 'L10-Step 2', 'L11-Step 1', 'L11-Step 2', 'L12-Step 1', 'L12-Step 2', 'L12-Step 3', 'L12-Step 4'].map(lvl => (
@@ -5343,9 +5577,9 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                     ))}
                   </TextField>
                 </Grid>
-                <Grid item xs={6}><TextField label="Base Monthly Salary (₦)" name="baseSalary" type="number" size="small" fullWidth required defaultValue={actionEmp.baseSalary} /></Grid>
+                <Grid item xs={6}><TextField label="Base Monthly Salary (₦)" name="baseSalary" type="number" size="small" fullWidth required={!editExcludePayroll} disabled={editExcludePayroll} defaultValue={actionEmp.baseSalary} /></Grid>
                 <Grid item xs={6}>
-                  <TextField select label="Bank Name" name="bankName" size="small" fullWidth required defaultValue={actionEmp.bankName || (bankList[0]?.name || "Zenith Bank")}>
+                  <TextField select label="Bank Name" name="bankName" size="small" fullWidth required={!editExcludePayroll} defaultValue={actionEmp.bankName || (bankList[0]?.name || "Zenith Bank")}>
                     {(bankList.length > 0 ? bankList.map(b => b.name) : ['Zenith Bank', 'Guaranty Trust Bank (GTBank)', 'Access Bank', 'United Bank for Africa (UBA)', 'First Bank of Nigeria', 'Union Bank', 'Fidelity Bank', 'Wema Bank', 'Sterling Bank', 'Moniepoint Microfinance Bank', 'OPay Digital Services (MFB)', 'Kuda Microfinance Bank']).map(name => (
                       <MenuItem key={name} value={name}>{name}</MenuItem>
                     ))}
@@ -5357,10 +5591,10 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                     name="accountNo" 
                     size="small" 
                     fullWidth 
-                    required 
+                    required={!editExcludePayroll} 
                     defaultValue={actionEmp.accountNo}
                     inputProps={{ pattern: "[0-9]{10}", maxLength: 10 }}
-                    helperText="Exactly 10 digits (e.g. 1029381829)"
+                    helperText={editExcludePayroll ? 'Optional for unpaid student / adhoc staff' : 'Exactly 10 digits (e.g. 1029381829)'}
                   />
                 </Grid>
                 <Grid item xs={6}>

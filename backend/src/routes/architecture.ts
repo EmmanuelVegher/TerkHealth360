@@ -3,6 +3,7 @@ import { z } from 'zod';
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
+import readline from 'readline';
 import { exec, execFile, execSync } from 'child_process';
 import util from 'util';
 import { fileURLToPath } from 'url';
@@ -11,6 +12,8 @@ import { prisma } from '../prisma.js';
 import { logAudit } from '../utils/auditHelper.js';
 import { setHardResetActive } from '../utils/resetState.js';
 import { ensureSchemaSync } from '../utils/ensureSchemaSync.js';
+import { reloadHRStateFromDb } from './hr.js';
+import { hydrateFinanceVouchersFromDb } from './finance.js';
 
 const execAsync = util.promisify(exec);
 const execFileAsync = util.promisify(execFile);
@@ -814,6 +817,99 @@ export async function enforceBackupRetention(maxBackups: number = MAX_RETAINED_B
 }
 
 /**
+ * Streams a plain-text PostgreSQL .sql dump through a line filter to strip
+ * version-specific directives (e.g. PG 17's `SET transaction_timeout` and
+ * PG 17.6+'s `\restrict` / `\unrestrict`) so the resulting .sql file restores
+ * cleanly across PostgreSQL 12, 13, 14, 15, 16, and 17+.
+ */
+async function sanitizeSqlFileForCrossVersion(
+  inputPath: string,
+  outputPath: string,
+  options?: { prependReplicaRole?: boolean }
+): Promise<{ tableCount: number; copyCount: number; insertCount: number; hasSchemaDdl: boolean }> {
+  let tableCount = 0;
+  let copyCount = 0;
+  let insertCount = 0;
+  let hasSchemaDdl = false;
+
+  const out = fs.createWriteStream(outputPath, { encoding: 'utf-8' });
+  if (options?.prependReplicaRole) {
+    out.write("SET session_replication_role = 'replica';\n");
+  }
+
+  const rl = readline.createInterface({
+    input: fs.createReadStream(inputPath, { encoding: 'utf-8' }),
+    crlfDelay: Infinity,
+  });
+
+  const stripPatterns = [
+    /^\s*\\restrict\b/i,
+    /^\s*\\unrestrict\b/i,
+    /^\s*SET\s+transaction_timeout\s*=/i,
+    /^\s*SET\s+idle_in_transaction_session_timeout\s*=/i,
+    /^\s*SET\s+default_table_access_method\s*=/i,
+  ];
+
+  for await (const line of rl) {
+    if (stripPatterns.some((re) => re.test(line))) {
+      continue;
+    }
+    if (/^\s*CREATE\s+TABLE\b/i.test(line)) {
+      tableCount++;
+      hasSchemaDdl = true;
+    } else if (/^\s*COPY\s+/i.test(line)) {
+      copyCount++;
+    } else if (/^\s*INSERT\s+INTO\b/i.test(line)) {
+      insertCount++;
+    }
+    if (!out.write(line + '\n')) {
+      await new Promise<void>((resolve) => out.once('drain', resolve));
+    }
+  }
+
+  if (options?.prependReplicaRole) {
+    out.write("SET session_replication_role = 'origin';\n");
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    out.end(() => resolve());
+    out.on('error', reject);
+  });
+
+  return { tableCount, copyCount, insertCount, hasSchemaDdl };
+}
+
+/**
+ * Inspects a plain-text .sql file to count tables/data blocks without loading it into RAM.
+ */
+async function inspectSqlFileStats(
+  inputPath: string
+): Promise<{ tableCount: number; copyCount: number; insertCount: number; hasSchemaDdl: boolean }> {
+  let tableCount = 0;
+  let copyCount = 0;
+  let insertCount = 0;
+  let hasSchemaDdl = false;
+
+  const rl = readline.createInterface({
+    input: fs.createReadStream(inputPath, { encoding: 'utf-8' }),
+    crlfDelay: Infinity,
+  });
+
+  for await (const line of rl) {
+    if (/^\s*CREATE\s+TABLE\b/i.test(line)) {
+      tableCount++;
+      hasSchemaDdl = true;
+    } else if (/^\s*COPY\s+/i.test(line)) {
+      copyCount++;
+    } else if (/^\s*INSERT\s+INTO\b/i.test(line)) {
+      insertCount++;
+    }
+  }
+
+  return { tableCount, copyCount, insertCount, hasSchemaDdl };
+}
+
+/**
  * Actually restores a PostgreSQL backup (.dump or .sql) into the live database.
  */
 async function executeDatabaseRestoreFromFile(
@@ -840,6 +936,9 @@ async function executeDatabaseRestoreFromFile(
     });
     tocContent = stdout;
     verifiedObjects = tocContent.split('\n').filter(l => l.trim().length > 0 && !l.startsWith(';')).length;
+  } else if (targetPath.endsWith('.sql')) {
+    const sqlStats = await inspectSqlFileStats(targetPath);
+    verifiedObjects = Math.max(sqlStats.tableCount + sqlStats.copyCount + sqlStats.insertCount, 1);
   } else {
     verifiedObjects = 240;
   }
@@ -943,25 +1042,72 @@ async function executeDatabaseRestoreFromFile(
         }
       }
     } else if (targetPath.endsWith('.sql')) {
-      // Execute SQL script via psql
-      await execFileAsync(
-        psqlPath,
-        [
-          '-h', String(conn.host),
-          '-p', String(conn.port),
-          '-U', String(conn.user),
-          '-d', String(conn.database),
-          '-f', targetPath
-        ],
-        {
-          env: { ...process.env, PGPASSWORD: conn.password },
-          timeout: 0,
-          maxBuffer: 1024 * 1024 * 50
+      // Cross-version portable SQL restore:
+      // 1. Inspect whether the .sql file has CREATE TABLE DDL or is data-only
+      const sqlStats = await inspectSqlFileStats(targetPath);
+      const isDataOnlySql = !sqlStats.hasSchemaDdl && (sqlStats.copyCount > 0 || sqlStats.insertCount > 0);
+      const sanitizedSqlPath = path.join(os.tmpdir(), `pg_restore_sanitized_${Date.now()}.sql`);
+
+      try {
+        // 2. Sanitize version-specific directives (\restrict, SET transaction_timeout, etc.)
+        await sanitizeSqlFileForCrossVersion(targetPath, sanitizedSqlPath, {
+          prependReplicaRole: isDataOnlySql,
+        });
+
+        // 3. If data-only SQL, truncate operational tables cleanly before loading
+        if (isDataOnlySql) {
+          const skipTables = new Set<string>(['_prisma_migrations', 'sync_queue']);
+          const allTables = await prisma.$queryRaw<Array<{ table_name: string }>>`
+            SELECT table_name
+            FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+            ORDER BY table_name;
+          `;
+          const toTruncate = allTables.map(t => t.table_name).filter(t => !skipTables.has(t));
+          await prisma.$transaction(async (tx) => {
+            await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica';`);
+            if (toTruncate.length > 0) {
+              const quoted = toTruncate.map(t => `"${t}"`).join(', ');
+              await tx.$executeRawUnsafe(`TRUNCATE TABLE ${quoted} RESTART IDENTITY CASCADE;`);
+            }
+          }, { maxWait: 120000, timeout: 3600000 });
         }
-      );
+
+        // 4. Execute sanitized SQL script via psql (cross-version safe, non-fatal warnings tolerated)
+        try {
+          await execFileAsync(
+            psqlPath,
+            [
+              '-h', String(conn.host),
+              '-p', String(conn.port),
+              '-U', String(conn.user),
+              '-d', String(conn.database),
+              '-v', 'ON_ERROR_STOP=0',
+              '-f', sanitizedSqlPath
+            ],
+            {
+              env: { ...process.env, PGPASSWORD: conn.password },
+              timeout: 0,
+              maxBuffer: 1024 * 1024 * 50
+            }
+          );
+        } catch (psqlErr: any) {
+          const stderrStr = String(psqlErr?.stderr || '');
+          const isFatalConnection = /FATAL:|could not connect|authentication failed|does not exist/i.test(stderrStr)
+            && !/DROP\s+.*does not exist/i.test(stderrStr);
+          if (isFatalConnection) {
+            throw psqlErr;
+          }
+          console.warn('psql SQL restore warning details:', stderrStr.slice(0, 600) || psqlErr.message);
+        }
+      } finally {
+        if (fs.existsSync(sanitizedSqlPath)) {
+          try { fs.unlinkSync(sanitizedSqlPath); } catch {}
+        }
+      }
     }
 
-    // 3. Clean up sync_queue and clear Hard Reset mode so restored data is live
+    // 3. Clean up sync_queue, clear Hard Reset mode, and reload ALL in-memory HR/Roster/Shift state from restored PostgreSQL
     await prisma.$executeRawUnsafe(`TRUNCATE TABLE "sync_queue" RESTART IDENTITY CASCADE;`).catch(() => {});
     setHardResetActive(false);
     await prisma.hospitalConfig.upsert({
@@ -969,6 +1115,12 @@ async function executeDatabaseRestoreFromFile(
       update: { description: 'false', isActive: false },
       create: { moduleKey: 'HARD_RESET_ACTIVE', description: 'false', isActive: false }
     }).catch(() => {});
+
+    // Immediately re-hydrate in-memory HR, Duty Roster, Attendance, Leave, Timesheets, Cashier Shifts, Finance Vouchers & Supervisor Metadata from the restored DB
+    await Promise.all([
+      reloadHRStateFromDb().catch((e: any) => console.warn('[Restore] HR state reload notice:', e?.message || e)),
+      hydrateFinanceVouchersFromDb(true).catch((e: any) => console.warn('[Restore] Finance vouchers reload notice:', e?.message || e)),
+    ]);
 
     // Invalidate schema cache so row counts update immediately
     schemaCache = null;
@@ -1026,11 +1178,38 @@ export async function createDatabaseBackupSnapshot(options: {
 
   let filename = '';
   let dumpArgs: string[] = [];
+  let rawSqlTempPath: string | null = null;
 
-  if (backupType === 'SCHEMA_CONFIG_DUMP') {
+  if (backupType === 'FULL_DATABASE_SQL_EXPORT') {
+    filename = `ff_mission_hospital_portable_${timestampStr}.sql`;
+    rawSqlTempPath = path.join(os.tmpdir(), `pg_dump_raw_${Date.now()}.sql`);
+    dumpArgs = [
+      '-h', String(conn.host),
+      '-p', String(conn.port),
+      '-U', String(conn.user),
+      '-d', String(conn.database),
+      '--format=plain',
+      '--clean',
+      '--if-exists',
+      '--no-owner',
+      '--no-privileges',
+      '--no-comments',
+      '--exclude-table-data=sync_queue',
+      '-f', rawSqlTempPath
+    ];
+  } else if (backupType === 'SCHEMA_CONFIG_DUMP') {
     filename = `ff_mission_hospital_schema_${timestampStr}.sql`;
     const fullPath = path.join(BACKUPS_DIR, filename);
-    dumpArgs = ['-h', String(conn.host), '-p', String(conn.port), '-U', String(conn.user), '-d', String(conn.database), '--schema-only', '-f', fullPath];
+    dumpArgs = [
+      '-h', String(conn.host),
+      '-p', String(conn.port),
+      '-U', String(conn.user),
+      '-d', String(conn.database),
+      '--schema-only',
+      '--no-owner',
+      '--no-privileges',
+      '-f', fullPath
+    ];
   } else {
     filename = isAutomatedDaily
       ? `auto_daily_backup_${timestampStr}.dump`
@@ -1049,6 +1228,16 @@ export async function createDatabaseBackupSnapshot(options: {
 
   let sizeMb = 1;
   let tocEntries = 0;
+
+  if (rawSqlTempPath && fs.existsSync(rawSqlTempPath)) {
+    try {
+      const sqlStats = await sanitizeSqlFileForCrossVersion(rawSqlTempPath, fullPath);
+      tocEntries = Math.max(sqlStats.tableCount + sqlStats.copyCount, 1);
+    } finally {
+      try { fs.unlinkSync(rawSqlTempPath); } catch {}
+    }
+  }
+
   if (fs.existsSync(fullPath)) {
     const stats = fs.statSync(fullPath);
     sizeMb = Number((stats.size / 1024 / 1024).toFixed(1)) || 1;
@@ -1063,6 +1252,9 @@ export async function createDatabaseBackupSnapshot(options: {
       } catch (e: any) {
         console.warn('Archive list verification warning:', e.message);
       }
+    } else if (filename.endsWith('.sql') && tocEntries === 0) {
+      const sqlStats = await inspectSqlFileStats(fullPath);
+      tocEntries = Math.max(sqlStats.tableCount + sqlStats.copyCount, 1);
     }
   }
 

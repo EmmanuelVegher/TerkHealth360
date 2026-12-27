@@ -2,8 +2,8 @@ import { Router, Request, Response } from 'express';
 import { logAudit } from '../utils/auditHelper.js';
 import { prisma } from '../prisma.js';
 import bcrypt from 'bcryptjs';
-import { loadEmployeeMetadata, saveEmployeeMetadata } from '../utils/metadataHelper.js';
-import { cashierShifts, syncShiftBalances, ensureShiftsInitialized, hydrateBillingShiftsFromDb, persistCashierShifts } from './billing.js';
+import { loadEmployeeMetadata, saveEmployeeMetadata, restoreEmployeeMetadataFromDb } from '../utils/metadataHelper.js';
+import { cashierShifts, syncShiftBalances, ensureShiftsInitialized, hydrateBillingShiftsFromDb, reloadBillingShiftsFromDb, persistCashierShifts } from './billing.js';
 import { addPayrollJournalVoucher } from './finance.js';
 import { isHardResetActive } from '../utils/resetState.js';
 import { HR_STATE_KEYS, loadPersistedArray, savePersistedArray, clearPersistedKey } from '../utils/hrStateStore.js';
@@ -13,24 +13,47 @@ const router = Router();
 let hrStateHydrated = false;
 let hrStateHydrationPromise: Promise<void> | null = null;
 
-export async function hydrateHRStateFromDb(): Promise<void> {
-  if (hrStateHydrated) return;
+export async function hydrateHRStateFromDb(forceReload = false): Promise<void> {
+  if (hrStateHydrated && !forceReload) return;
+  if (forceReload) {
+    hrStateHydrated = false;
+    hrStateHydrationPromise = null;
+  }
   if (!hrStateHydrationPromise) {
     hrStateHydrationPromise = (async () => {
-      const [savedAttendance, savedRoster, savedTimesheets] = await Promise.all([
+      const [savedAttendance, savedRoster, savedTimesheets, savedLeaves, savedAppraisals] = await Promise.all([
         loadPersistedArray(HR_STATE_KEYS.ATTENDANCE_LOGS),
         loadPersistedArray(HR_STATE_KEYS.ROSTER_SHIFTS),
         loadPersistedArray(HR_STATE_KEYS.TIMESHEETS),
-        hydrateBillingShiftsFromDb(),
+        loadPersistedArray(HR_STATE_KEYS.LEAVE_REQUESTS),
+        loadPersistedArray(HR_STATE_KEYS.APPRAISALS),
+        forceReload ? reloadBillingShiftsFromDb() : hydrateBillingShiftsFromDb(),
+        restoreEmployeeMetadataFromDb(),
       ]);
-      if (savedAttendance && savedAttendance.length > 0) {
+      if (savedAttendance) {
         attendanceLogs.splice(0, attendanceLogs.length, ...savedAttendance);
+      } else if (forceReload) {
+        attendanceLogs.length = 0;
       }
-      if (savedRoster && savedRoster.length > 0) {
+      if (savedRoster) {
         rosterShifts.splice(0, rosterShifts.length, ...savedRoster);
+      } else if (forceReload) {
+        rosterShifts.length = 0;
       }
-      if (savedTimesheets && savedTimesheets.length > 0) {
+      if (savedTimesheets) {
         timesheets.splice(0, timesheets.length, ...savedTimesheets);
+      } else if (forceReload) {
+        timesheets.length = 0;
+      }
+      if (savedLeaves) {
+        leaveRequests.splice(0, leaveRequests.length, ...savedLeaves);
+      } else if (forceReload) {
+        leaveRequests.length = 0;
+      }
+      if (savedAppraisals) {
+        appraisals.splice(0, appraisals.length, ...savedAppraisals);
+      } else if (forceReload) {
+        appraisals.length = 0;
       }
       hrStateHydrated = true;
     })().finally(() => {
@@ -38,6 +61,10 @@ export async function hydrateHRStateFromDb(): Promise<void> {
     });
   }
   await hrStateHydrationPromise;
+}
+
+export async function reloadHRStateFromDb(): Promise<void> {
+  await hydrateHRStateFromDb(true);
 }
 
 function persistAttendanceLogs(): void {
@@ -52,8 +79,13 @@ function persistTimesheets(): void {
   savePersistedArray(HR_STATE_KEYS.TIMESHEETS, timesheets).catch(() => {});
 }
 
+function persistLeaveRequests(): void {
+  savePersistedArray(HR_STATE_KEYS.LEAVE_REQUESTS, leaveRequests).catch(() => {});
+}
+
 router.use(async (_req, _res, next) => {
   await hydrateHRStateFromDb();
+  enforcePerStaffAutoClockOutAndRollover();
   next();
 });
 
@@ -61,763 +93,22 @@ router.use(async (_req, _res, next) => {
 // STATE STORES (Mock Database)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const employees: any[] = [
-  {
-    id: 'ADM-02',
-    firstName: 'Most Rev. Dr. C.V.C.',
-    lastName: 'Onaga',
-    email: 'bishop.onaga@hospital.com',
-    phone: '080-1122-3344',
-    role: 'Bishop',
-    designation: 'Catholic Diocesan Bishop & Patron',
-    department: 'Executive & Diocesan Board',
-    unit: 'Episcopal Oversight & Governance',
-    status: 'ACTIVE',
-    salaryGrade: 'EXECUTIVE',
-    baseSalary: 0,
-    bankName: 'Zenith Bank',
-    accountNo: '1000000001',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'N/A',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'DIOCESAN_PATRON',
-    hierarchyLevel: 1,
-    approvalTier: 'TIER_5_BOARD',
-    supervisorId: null,
-    supervisorName: 'Diocesan Synod & Board of Trustees',
-    supervisorRole: 'Diocesan Board of Trustees',
-    supervisorEmail: 'synod@diocese.org'
-  },
-  {
-    id: 'ADM-03',
-    firstName: 'Rev. Fr. Dr.',
-    lastName: 'Emmanuel',
-    email: 'fr.emmanuel@hospital.com',
-    phone: '080-2233-4455',
-    role: 'Doctor',
-    designation: 'Diocesan Health Director / Bishop Representative',
-    department: 'Executive & Diocesan Board',
-    unit: 'Health Commission & Quality Governance',
-    status: 'ACTIVE',
-    salaryGrade: 'EXECUTIVE',
-    baseSalary: 350000,
-    bankName: 'Zenith Bank',
-    accountNo: '1000000002',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'MDCN-L-10293',
-    licenseExpiry: '2030-01-01',
-    fundingSource: 'DIOCESAN_HEALTH',
-    hierarchyLevel: 2,
-    approvalTier: 'TIER_4_EXECUTIVE',
-    supervisorId: 'ADM-02',
-    supervisorName: 'Most Rev. Dr. C.V.C. Onaga',
-    supervisorRole: 'Catholic Diocesan Bishop & Patron',
-    supervisorEmail: 'bishop.onaga@hospital.com'
-  },
-  {
-    id: 'ADM-04',
-    firstName: 'Dr.',
-    lastName: 'Nwachukwu',
-    email: 'cmd.nwachukwu@hospital.com',
-    phone: '080-3344-5566',
-    role: 'Doctor',
-    designation: 'Chief Medical Director / Board Chair',
-    department: 'Executive & Medical Board',
-    unit: 'Clinical Governance & Medical Directorate',
-    status: 'ACTIVE',
-    salaryGrade: 'L15-Step 5',
-    baseSalary: 550000,
-    bankName: 'First Bank',
-    accountNo: '3019283746',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'MDCN-L-00192',
-    licenseExpiry: '2029-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 2,
-    approvalTier: 'TIER_4_EXECUTIVE',
-    supervisorId: 'ADM-02',
-    supervisorName: 'Most Rev. Dr. C.V.C. Onaga',
-    supervisorRole: 'Catholic Diocesan Bishop & Patron',
-    supervisorEmail: 'bishop.onaga@hospital.com',
-    secondarySupervisorId: 'ADM-03',
-    secondarySupervisorName: 'Rev. Fr. Dr. Emmanuel'
-  },
-  {
-    id: 'ADM-01',
-    firstName: 'Amedu',
-    lastName: 'Alapa',
-    email: 'amedu.admin@hospital.com',
-    phone: '080-9988-7766',
-    role: 'Admin',
-    designation: 'Hospital Administrator & CEO',
-    department: 'Hospital Administration',
-    unit: 'Executive Management & Operations',
-    status: 'ACTIVE',
-    salaryGrade: 'L14-Step 2',
-    baseSalary: 450000,
-    bankName: 'Zenith Bank',
-    accountNo: '1012938475',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'N/A',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 2,
-    approvalTier: 'TIER_4_EXECUTIVE',
-    supervisorId: 'ADM-03',
-    supervisorName: 'Rev. Fr. Dr. Emmanuel',
-    supervisorRole: 'Diocesan Health Director',
-    supervisorEmail: 'fr.emmanuel@hospital.com',
-    secondarySupervisorId: 'ADM-02',
-    secondarySupervisorName: 'Most Rev. Dr. C.V.C. Onaga'
-  },
-  {
-    id: 'EMP-004',
-    firstName: 'Aisha',
-    lastName: 'Bello',
-    email: 'aisha@hospital.com',
-    phone: '080-7777-4321',
-    role: 'Doctor',
-    designation: 'Clinical Services Director & Consultant',
-    department: 'Clinical Services',
-    unit: 'Medical Directorate & Clinical Practice',
-    status: 'ACTIVE',
-    salaryGrade: 'L12-Step 5',
-    baseSalary: 380000,
-    bankName: 'UBA Bank',
-    accountNo: '2029983191',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'MDCN-L-1992',
-    licenseExpiry: '2026-08-30',
-    fundingSource: 'DONOR_FUNDED',
-    donorProgramme: 'CDC/CARITAS',
-    hierarchyLevel: 3,
-    approvalTier: 'TIER_1_CLINICAL',
-    supervisorId: 'ADM-04',
-    supervisorName: 'Dr. Nwachukwu',
-    supervisorRole: 'Chief Medical Director',
-    supervisorEmail: 'cmd.nwachukwu@hospital.com'
-  },
-  {
-    id: 'EMP-011',
-    firstName: 'Ngozi',
-    lastName: 'Eze',
-    email: 'ngozi.eze@hospital.com',
-    phone: '070-3322-1100',
-    role: 'Nurse',
-    designation: 'Chief Nursing Officer / Directorate Head',
-    department: 'Nursing & Inpatient',
-    unit: 'Nursing Services & Ward Oversight',
-    status: 'ACTIVE',
-    salaryGrade: 'L11-Step 4',
-    baseSalary: 280000,
-    bankName: 'First Bank',
-    accountNo: '3088192039',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'NMCN-L-49201',
-    licenseExpiry: '2028-05-20',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 3,
-    approvalTier: 'TIER_1_CLINICAL',
-    supervisorId: 'ADM-04',
-    supervisorName: 'Dr. Nwachukwu',
-    supervisorRole: 'Chief Medical Director',
-    supervisorEmail: 'cmd.nwachukwu@hospital.com'
-  },
-  {
-    id: 'EMP-009',
-    firstName: 'Chinedu',
-    lastName: 'Okafor',
-    email: 'chinedu.okafor@hospital.com',
-    phone: '080-5544-3322',
-    role: 'Accountant',
-    designation: 'Senior Financial Accountant',
-    department: 'Finance & Revenue',
-    unit: 'General Ledger, Financial Reporting & Payroll',
-    status: 'ACTIVE',
-    salaryGrade: 'L9-Step 3',
-    baseSalary: 195000,
-    bankName: 'Zenith Bank',
-    accountNo: '1099238471',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'ICAN-78901',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 3,
-    approvalTier: 'TIER_2_FINANCE',
-    supervisorId: 'EMP-012',
-    supervisorName: 'David Adeleke',
-    supervisorRole: 'Head of Internal Audit & Compliance',
-    supervisorEmail: 'david.adeleke@hospital.com',
-    secondarySupervisorId: 'ADM-01',
-    secondarySupervisorName: 'Amedu Alapa',
-    secondarySupervisorRole: 'Hospital Administrator & CEO',
-    secondarySupervisorEmail: 'amedu.admin@hospital.com'
-  },
-  {
-    id: 'EMP-010',
-    firstName: 'Ekwedike',
-    lastName: 'Dennis',
-    email: 'ekwedike.dennis@hospital.com',
-    phone: '081-7788-9900',
-    role: 'Admin',
-    designation: 'Hospital Projects & Caritas Coordinator',
-    department: 'Administration',
-    unit: 'Donor Grants & Public Health Programmes',
-    status: 'ACTIVE',
-    salaryGrade: 'L10-Step 2',
-    baseSalary: 230000,
-    bankName: 'GTBank',
-    accountNo: '0188293012',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'N/A',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'DONOR_FUNDED',
-    donorProgramme: 'CARITAS_NIGERIA',
-    hierarchyLevel: 3,
-    approvalTier: 'TIER_3_ADMIN',
-    supervisorId: 'ADM-01',
-    supervisorName: 'Amedu Alapa',
-    supervisorRole: 'Hospital Administrator & CEO',
-    supervisorEmail: 'amedu.admin@hospital.com'
-  },
-  {
-    id: 'EMP-005',
-    firstName: 'Tunde',
-    lastName: 'Fashola',
-    email: 'tunde@hospital.com',
-    phone: '090-2222-8765',
-    role: 'Admin',
-    designation: 'Operations & Facilities Manager',
-    department: 'Administration',
-    unit: 'Hospital Facilities, Logistics & Assets',
-    status: 'ACTIVE',
-    salaryGrade: 'L10-Step 5',
-    baseSalary: 250000,
-    bankName: 'Zenith Bank',
-    accountNo: '1018892312',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'N/A',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 3,
-    approvalTier: 'TIER_3_ADMIN',
-    supervisorId: 'ADM-01',
-    supervisorName: 'Amedu Alapa',
-    supervisorRole: 'Hospital Administrator & CEO',
-    supervisorEmail: 'amedu.admin@hospital.com'
-  },
-  {
-    id: 'EMP-003',
-    firstName: 'Chidi',
-    lastName: 'Nwosu',
-    email: 'chidi@hospital.com',
-    phone: '070-5555-1234',
-    role: 'Pharmacist',
-    designation: 'Head of Pharmacy / Chief Pharmacist',
-    department: 'Pharmacy',
-    unit: 'Pharmacy & Dispensary Services',
-    status: 'ACTIVE',
-    salaryGrade: 'L9-Step 1',
-    baseSalary: 180000,
-    bankName: 'GTBank',
-    accountNo: '0118833912',
-    pensionPin: 'PEN1009849201 (Stanbic IBTC)',
-    taxId: 'TIN-BEN-2026-9941',
-    licenseNo: 'PCN-L-8821',
-    licenseExpiry: '2025-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 4,
-    approvalTier: 'TIER_1_CLINICAL',
-    supervisorId: 'EMP-004',
-    supervisorName: 'Dr. Aisha Bello',
-    supervisorRole: 'Clinical Services Director',
-    supervisorEmail: 'aisha@hospital.com'
-  },
-  {
-    id: 'EMP-001',
-    firstName: 'Emeka',
-    lastName: 'Okafor',
-    email: 'emeka@hospital.com',
-    phone: '080-1234-5678',
-    role: 'Doctor / Consultant Physician (OPD Lead)',
-    department: 'OPD / Internal Medicine',
-    unit: 'Outpatient Consultations & Special Clinic',
-    status: 'ACTIVE',
-    salaryGrade: 'L12-Step 4',
-    baseSalary: 350000,
-    bankName: 'Zenith Bank',
-    accountNo: '1029381829',
-    licenseNo: 'MDCN-L-44910',
-    licenseExpiry: '2027-04-12',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 4,
-    approvalTier: 'TIER_1_CLINICAL',
-    supervisorId: 'EMP-004',
-    supervisorName: 'Dr. Aisha Bello',
-    supervisorRole: 'Clinical Services Director',
-    supervisorEmail: 'aisha@hospital.com'
-  },
-  {
-    id: 'EMP-002',
-    firstName: 'Ngozi',
-    lastName: 'Adeyemi',
-    email: 'ngozi@hospital.com',
-    phone: '081-9876-5432',
-    role: 'Nurse / ICU & Critical Care Matron',
-    department: 'ICU',
-    unit: 'Intensive Care Unit & Critical Wards',
-    status: 'ACTIVE',
-    salaryGrade: 'L8-Step 2',
-    baseSalary: 120000,
-    bankName: 'Access Bank',
-    accountNo: '0029312198',
-    licenseNo: 'NMCN-L-38821',
-    licenseExpiry: '2026-10-15',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 4,
-    approvalTier: 'TIER_1_CLINICAL',
-    supervisorId: 'EMP-011',
-    supervisorName: 'Ngozi Eze',
-    supervisorRole: 'Chief Nursing Officer',
-    supervisorEmail: 'ngozi.eze@hospital.com'
-  },
-  {
-    id: 'EMP-012',
-    firstName: 'David',
-    lastName: 'Adeleke',
-    email: 'david.adeleke@hospital.com',
-    phone: '080-7788-1122',
-    role: 'Head of Internal Audit & Compliance',
-    department: 'Internal Audit & Compliance',
-    unit: 'General Ledger Audit, Risk Assurance & Forensic Control',
-    status: 'ACTIVE',
-    salaryGrade: 'L10-Step 2',
-    baseSalary: 220000,
-    bankName: 'Zenith Bank',
-    accountNo: '1029384756',
-    licenseNo: 'ICAN-91044',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 2,
-    approvalTier: 'TIER_2_FINANCE',
-    supervisorId: 'ADM-01',
-    supervisorName: 'Amedu Alapa',
-    supervisorRole: 'Hospital Administrator & CEO',
-    supervisorEmail: 'amedu.admin@hospital.com'
-  },
-  {
-    id: 'EMP-013',
-    firstName: 'Emmanuel',
-    lastName: 'Vegher',
-    email: 'emmanuel.vegher@hospital.com',
-    phone: '080-9922-3344',
-    role: 'Tracking Assistant & Lab Scientist',
-    department: 'Prevention & Diagnostics',
-    unit: 'AYP Hub & Laboratory Diagnostics',
-    status: 'ACTIVE',
-    salaryGrade: 'L8-Step 1',
-    baseSalary: 135000,
-    bankName: 'First Bank',
-    accountNo: '3029182736',
-    licenseNo: 'MLSCN-2021-99',
-    licenseExpiry: '2028-12-31',
-    fundingSource: 'DONOR_FUNDED',
-    donorProgramme: 'AYP_HUB',
-    hierarchyLevel: 4,
-    approvalTier: 'TIER_3_ADMIN',
-    supervisorId: 'EMP-010',
-    supervisorName: 'Ekwedike Dennis',
-    supervisorRole: 'Hospital Projects & Caritas Coordinator',
-    supervisorEmail: 'ekwedike.dennis@hospital.com',
-    secondarySupervisorId: 'EMP-004',
-    secondarySupervisorName: 'Dr. Aisha Bello'
-  },
-  {
-    id: 'EMP-006',
-    firstName: 'Mary',
-    lastName: 'Okon',
-    email: 'mary.okon@hospital.com',
-    phone: '080-3333-1122',
-    role: 'Senior Cashier & Revenue Officer',
-    department: 'Finance & Revenue',
-    unit: 'Main Outpatient Till #01',
-    status: 'ACTIVE',
-    salaryGrade: 'L7-Step 2',
-    baseSalary: 145000,
-    bankName: 'First Bank',
-    accountNo: '3091182390',
-    licenseNo: 'N/A',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 5,
-    approvalTier: 'TIER_2_FINANCE',
-    supervisorId: 'EMP-009',
-    supervisorName: 'Chinedu Okafor',
-    supervisorRole: 'Revenue Unit Lead & Senior Finance Supervisor',
-    supervisorEmail: 'chinedu.okafor@hospital.com'
-  },
-  {
-    id: 'EMP-007',
-    firstName: 'Blessing',
-    lastName: 'Ugwu',
-    email: 'blessing.ugwu@hospital.com',
-    phone: '081-4444-2233',
-    role: 'Senior Cashier & Shift Lead',
-    department: 'Finance & Revenue',
-    unit: 'Emergency & IPD Till #02',
-    status: 'ACTIVE',
-    salaryGrade: 'L6-Step 3',
-    baseSalary: 125000,
-    bankName: 'UBA Bank',
-    accountNo: '2081192341',
-    licenseNo: 'N/A',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 5,
-    approvalTier: 'TIER_2_FINANCE',
-    supervisorId: 'EMP-009',
-    supervisorName: 'Chinedu Okafor',
-    supervisorRole: 'Revenue Unit Lead & Senior Finance Supervisor',
-    supervisorEmail: 'chinedu.okafor@hospital.com'
-  },
-  {
-    id: 'EMP-008',
-    firstName: 'Ibrahim',
-    lastName: 'Danladi',
-    email: 'ibrahim.danladi@hospital.com',
-    phone: '070-6666-3344',
-    role: 'Weekend Cashier Till Supervisor',
-    department: 'Finance & Revenue',
-    unit: 'Pharmacy & Weekend Tills',
-    status: 'ACTIVE',
-    salaryGrade: 'L6-Step 2',
-    baseSalary: 125000,
-    bankName: 'Access Bank',
-    accountNo: '0077881923',
-    licenseNo: 'N/A',
-    licenseExpiry: '2099-12-31',
-    fundingSource: 'HOSPITAL_FUNDED',
-    hierarchyLevel: 5,
-    approvalTier: 'TIER_2_FINANCE',
-    supervisorId: 'EMP-009',
-    supervisorName: 'Chinedu Okafor',
-    supervisorRole: 'Revenue Unit Lead & Senior Finance Supervisor',
-    supervisorEmail: 'chinedu.okafor@hospital.com'
-  }
-];
+export const employees: any[] = [];
 
 export const getHREmployees = () => employees;
 
-let vacancies: any[] = [
-  { id: 'VAC-01', department: 'OPD', title: 'Senior Medical Officer', grade: 'L12', positions: 2, status: 'OPEN', datePosted: '2026-06-20' },
-  { id: 'VAC-02', department: 'Laboratory', title: 'Medical Laboratory Scientist', grade: 'L8', positions: 1, status: 'SHORTLISTING', datePosted: '2026-06-22' },
-];
+let vacancies: any[] = [];
 
-let rosterShifts: any[] = [
-  { id: 'SHF-001', empId: 'EMP-001', name: 'Dr. Emeka Okafor', date: '2026-06-29', shiftType: 'DOCTOR_CALL_24H', start: '08:00', end: '08:00', location: 'OPD Desk', configuredBy: 'Admin (Workforce HR)' },
-  { id: 'SHF-002', empId: 'EMP-002', name: 'Ngozi Adeyemi', date: '2026-06-29', shiftType: 'NIGHT_SHIFT_12H', start: '20:00', end: '08:00', location: 'ICU Ward', configuredBy: 'Admin (Workforce HR)' },
-  { id: 'SHF-003', empId: 'EMP-003', name: 'Chidi Nwosu', date: '2026-06-29', shiftType: 'OFF_DUTY', start: '—', end: '—', location: '—', configuredBy: 'Admin (Workforce HR)' },
-  { id: 'SHF-004', empId: 'EMP-006', name: 'Mary Okon', date: new Date().toISOString().slice(0, 10), shiftType: 'CASHIER_MORNING_8H', start: '07:00', end: '15:00', location: 'Main Outpatient Cash Desk #01', cashDrawer: 'Drawer A', openingBalance: 20000, configuredBy: 'Admin (Workforce HR)' },
-  { id: 'SHF-005', empId: 'EMP-007', name: 'Blessing Ugwu', date: new Date().toISOString().slice(0, 10), shiftType: 'CASHIER_AFTERNOON_8H', start: '14:00', end: '22:00', location: 'Emergency & IPD Cash Desk #02', cashDrawer: 'Drawer B', openingBalance: 15000, configuredBy: 'Admin (Workforce HR)' },
-];
+let rosterShifts: any[] = [];
 
 const todayIso = new Date().toISOString().slice(0, 10);
 const yesterdayIso = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
 
-let attendanceLogs: any[] = [
-  { id: 'ATT-009', empId: 'EMP-009', userId: 'c1fd506d-d642-45bd-84c5-796c5ee31e1b', name: 'Chinedu Okafor', role: 'Chief Financial Officer (CFO)', department: 'Finance & Revenue', date: yesterdayIso, clockIn: '10:40', clockInIso: `${yesterdayIso}T10:40:00`, clockInTimestamp: new Date(`${yesterdayIso}T10:40:00`).getTime(), clockOut: '—', status: 'LATE', source: 'BIOMETRIC_PORTAL', shift: 'Standard Day Shift (07:00 – 15:00)', clockInLocation: 'Main Outpatient Cash Desk #01', clockOutLocation: '—', notes: 'Biometric shift clock-in at Main Outpatient Cash Desk / Finance Directorate' },
-  { id: 'ATT-001', empId: 'EMP-006', name: 'Mary Okon', role: 'Senior Cashier & Revenue Officer', department: 'Finance & Revenue', date: todayIso, clockIn: '—', clockOut: '—', status: 'ON_LEAVE', source: 'LEAVE_MANAGEMENT', shift: '07:00 – 15:00 (ON APPROVED ANNUAL LEAVE - RELIEVED BY BLESSING UGWU)', clockInLocation: '—', clockOutLocation: '—' },
-  { id: 'ATT-002', empId: 'EMP-007', name: 'Blessing Ugwu', role: 'Cashier / Billing Desk', department: 'Finance & Revenue', date: todayIso, clockIn: '—', clockOut: '—', status: 'SCHEDULED', source: 'ROSTER_SCHEDULE', shift: '07:00 – 15:00 (CASHIER MORNING RELIEF FOR MARY OKON)', clockInLocation: 'Main Outpatient Cash Desk #01', clockOutLocation: '—' },
-  { id: 'ATT-003', empId: 'EMP-001', name: 'Dr. Emeka Okafor', role: 'Consultant Physician', department: 'Internal Medicine', date: todayIso, clockIn: '07:55', clockOut: '16:10', status: 'PRESENT', source: 'BIOMETRIC', shift: '08:00 – 16:00 (CLINICAL DAY 8H)', clockInLocation: 'OPD Consulting Room #01', clockOutLocation: 'OPD Consulting Room #01', gpsLat: 6.5244, gpsLng: 3.3792 },
-  { id: 'ATT-004', empId: 'EMP-002', name: 'Ngozi Adeyemi', role: 'Chief Matron', department: 'Nursing & Inpatient', date: todayIso, clockIn: '07:50', clockOut: '16:00', status: 'PRESENT', source: 'QR_CODE', shift: '08:00 – 16:00 (NURSING MORNING 8H)', clockInLocation: 'Female Medical Ward / Nursing Station', clockOutLocation: 'Female Medical Ward / Nursing Station', gpsLat: 6.5246, gpsLng: 3.3790 },
-  { id: 'ATT-005', empId: 'EMP-004', name: 'Dr. David Adeleke', role: 'Medical Officer', department: 'Surgery & Trauma', date: todayIso, clockIn: '08:00', clockOut: '—', status: 'PRESENT', source: 'BIOMETRIC', shift: '08:00 – 16:00 (CLINICAL DAY 8H)', clockInLocation: 'Accident & Emergency (A&E) Bay', clockOutLocation: '—', gpsLat: 6.5245, gpsLng: 3.3791 },
-  { id: 'ATT-006', empId: 'EMP-008', name: 'Ibrahim Danladi', role: 'Pharmacy Cashier', department: 'Pharmacy & Billing', date: todayIso, clockIn: '08:05', clockOut: '—', status: 'PRESENT', source: 'BIOMETRIC', shift: '08:00 – 16:00 (FINANCE 8H)', clockInLocation: 'Pharmacy Dispensary #1', clockOutLocation: '—' },
-  { id: 'ATT-007', empId: 'EMP-013', name: 'Emmanuel Vegher', role: 'Chief Consultant Physician', department: 'Clinical & Medical Services', date: todayIso, clockIn: '07:58', clockOut: '16:02', status: 'PRESENT', source: 'BIOMETRIC', shift: '08:00 – 16:00 (CLINICAL CONSULTATION & WARD ROUNDS 8H)', clockInLocation: 'ICU / Critical Care Complex', clockOutLocation: 'ICU / Critical Care Complex', gpsLat: 6.5243, gpsLng: 3.3795 },
-  { id: 'ATT-008', empId: 'EMP-005', name: 'Tunde Fashola', role: 'Hospital Administrator', department: 'Hospital Administration', date: todayIso, clockIn: '07:45', clockOut: '—', status: 'PRESENT', source: 'BIOMETRIC', shift: '08:00 – 17:00 (EXECUTIVE ADMIN 9H)', clockInLocation: 'Administration Complex', clockOutLocation: '—' }
-];
+let attendanceLogs: any[] = [];
 
-let leaveRequests: any[] = [
-  {
-    id: 'LEV-011',
-    empId: 'EMP-006',
-    name: 'Mary Okon',
-    department: 'Finance & Revenue',
-    designation: 'Senior Cashier & Revenue Officer',
-    type: 'SICK',
-    startDate: '2026-09-07',
-    endDate: '2026-09-07',
-    days: 1,
-    reason: 'Medical recuperation and clinical doctor consultation with approved rest order',
-    status: 'APPROVED',
-    supervisorRecommended: 'Chinedu Okafor (Revenue Unit Lead)',
-    approvedBy: 'Amedu Alapa (Hospital Administrator)',
-    selectedSupervisor: 'Chinedu Okafor',
-    selectedSupervisorEmail: 'chinedu.revenue@faithfoundation.org',
-    reliefOfficer: 'Ngozi Adeyemi',
-    emergencyPhone: '08034567890',
-    createdAt: '2026-09-07T08:00:00Z'
-  },
-  {
-    id: 'LEV-010',
-    empId: 'EMP-006',
-    name: 'Mary Okon',
-    department: 'Finance & Revenue',
-    designation: 'Senior Cashier & Revenue Officer',
-    type: 'MATERNITY',
-    startDate: '2026-09-15',
-    endDate: '2026-09-16',
-    days: 2,
-    reason: 'Proceeding on statutory maternity leave for newborn childcare support. Full till custody, billing clearance keys, and handover briefing completed with relief officer.',
-    status: 'PENDING_SUPERVISOR',
-    supervisorRecommended: null,
-    approvedBy: null,
-    selectedSupervisor: 'Chinedu Okafor',
-    selectedSupervisorEmail: 'chinedu.revenue@faithfoundation.org',
-    reliefOfficer: 'Ngozi Adeyemi',
-    emergencyPhone: '08034567890',
-    createdAt: '2026-09-14T15:30:00Z'
-  },
-  {
-    id: 'LEV-001',
-    empId: 'EMP-006',
-    name: 'Mary Okon',
-    department: 'Finance & Revenue',
-    designation: 'Senior Cashier & Revenue Officer',
-    type: 'ANNUAL',
-    startDate: '2026-09-14',
-    endDate: '2026-09-18',
-    days: 5,
-    reason: 'Family engagement and annual scheduled personal recess',
-    status: 'APPROVED',
-    supervisorRecommended: 'Chinedu Okafor (Revenue Unit Lead)',
-    approvedBy: 'Amedu Alapa (Hospital Administrator)',
-    selectedSupervisor: 'Chinedu Okafor',
-    selectedSupervisorEmail: 'chinedu.revenue@faithfoundation.org',
-    reliefOfficer: 'Blessing Ugwu',
-    emergencyPhone: '08034567890',
-    createdAt: '2026-09-02T08:30:00Z'
-  },
-  {
-    id: 'LEV-002',
-    empId: 'EMP-002',
-    name: 'Ngozi Adeyemi',
-    department: 'Nursing Services',
-    designation: 'Staff Nurse',
-    type: 'SICK',
-    startDate: '2026-09-25',
-    endDate: '2026-09-26',
-    days: 2,
-    reason: 'Acute respiratory infection with attending doctor bed rest order',
-    status: 'PENDING_ADMIN',
-    supervisorRecommended: 'Sr. Beatrice Nwankwo',
-    approvedBy: null,
-    selectedSupervisor: 'Sr. Beatrice Nwankwo',
-    selectedSupervisorEmail: 'beatrice.nursing@faithfoundation.org',
-    reliefOfficer: 'Blessing Okafor',
-    emergencyPhone: '08076543210',
-    createdAt: '2026-09-10T14:15:00Z'
-  },
-  {
-    id: 'LEV-003',
-    empId: 'EMP-001',
-    name: 'Dr. Emeka Okafor',
-    department: 'Clinical Services',
-    designation: 'Senior Medical Officer',
-    type: 'ANNUAL',
-    startDate: '2026-09-08',
-    endDate: '2026-09-12',
-    days: 5,
-    reason: 'Annual scheduled professional leave & retreat',
-    status: 'APPROVED',
-    supervisorRecommended: 'Dr. Anthony Okonkwo',
-    approvedBy: 'Most Rev. Dr. C.V.C. Onaga',
-    selectedSupervisor: 'Dr. Anthony Okonkwo',
-    selectedSupervisorEmail: 'anthony.clinical@faithfoundation.org',
-    reliefOfficer: 'Dr. Chinwe Obi',
-    emergencyPhone: '08011223344',
-    createdAt: '2026-08-28T09:00:00Z'
-  },
-  {
-    id: 'LEV-004',
-    empId: 'EMP-003',
-    name: 'Ibrahim Musa',
-    department: 'Pharmacy & Therapeutics',
-    designation: 'Pharmacist',
-    type: 'CASUAL',
-    startDate: '2026-09-28',
-    endDate: '2026-09-29',
-    days: 2,
-    reason: 'Out-of-office professional certification workshop',
-    status: 'PENDING_SUPERVISOR',
-    supervisorRecommended: null,
-    approvedBy: null,
-    selectedSupervisor: 'Pharm. Kalu Uche',
-    selectedSupervisorEmail: 'kalu.pharm@faithfoundation.org',
-    reliefOfficer: 'Fatima Garba',
-    emergencyPhone: '08099887766',
-    createdAt: '2026-09-12T11:20:00Z'
-  },
-  {
-    id: 'LEV-005',
-    empId: 'EMP-008',
-    name: 'Sr. Blessing Eze',
-    department: 'Nursing Services',
-    designation: 'Senior Matron / Ward Lead',
-    type: 'MATERNITY',
-    startDate: '2026-09-02',
-    endDate: '2026-09-06',
-    days: 5,
-    reason: 'Statutory family welfare leave and medical checkup',
-    status: 'APPROVED',
-    supervisorRecommended: 'Sr. Beatrice Nwankwo',
-    approvedBy: 'Most Rev. Dr. C.V.C. Onaga',
-    selectedSupervisor: 'Sr. Beatrice Nwankwo',
-    selectedSupervisorEmail: 'beatrice.nursing@faithfoundation.org',
-    reliefOfficer: 'Ngozi Adeyemi',
-    emergencyPhone: '080-4433-2211',
-    createdAt: '2026-08-25T10:00:00Z'
-  },
-  {
-    id: 'LEV-006',
-    empId: 'EMP-009',
-    name: 'Pharm. Kalu Uche',
-    department: 'Pharmacy & Therapeutics',
-    designation: 'Chief Pharmacist',
-    type: 'ANNUAL',
-    startDate: '2026-09-14',
-    endDate: '2026-09-16',
-    days: 3,
-    reason: 'Scheduled annual leave & clinical procurement summit',
-    status: 'APPROVED',
-    supervisorRecommended: 'Dr. Anthony Okonkwo',
-    approvedBy: 'Amedu Alapa (Hospital Administrator)',
-    selectedSupervisor: 'Dr. Anthony Okonkwo',
-    selectedSupervisorEmail: 'anthony.clinical@faithfoundation.org',
-    reliefOfficer: 'Ibrahim Musa',
-    emergencyPhone: '080-5566-7788',
-    createdAt: '2026-09-01T09:00:00Z'
-  },
-  {
-    id: 'LEV-007',
-    empId: 'EMP-010',
-    name: 'Dr. Chinwe Obi',
-    department: 'Clinical Services',
-    designation: 'Consultant Paediatrician',
-    type: 'COMPASSIONATE',
-    startDate: '2026-09-21',
-    endDate: '2026-09-23',
-    days: 3,
-    reason: 'Family bereavement and funeral arrangements',
-    status: 'APPROVED',
-    supervisorRecommended: 'Dr. Anthony Okonkwo',
-    approvedBy: 'Most Rev. Dr. C.V.C. Onaga',
-    selectedSupervisor: 'Dr. Anthony Okonkwo',
-    selectedSupervisorEmail: 'anthony.clinical@faithfoundation.org',
-    reliefOfficer: 'Dr. Emeka Okafor',
-    emergencyPhone: '080-9900-1122',
-    createdAt: '2026-09-10T08:00:00Z'
-  },
-  {
-    id: 'LEV-008',
-    empId: 'EMP-011',
-    name: 'Chinedu Okafor',
-    department: 'Finance & Revenue',
-    designation: 'Revenue Unit Lead & Accountant',
-    type: 'STUDY',
-    startDate: '2026-09-22',
-    endDate: '2026-09-24',
-    days: 3,
-    reason: 'ICAN / Healthcare Financial Management Accreditation Conference',
-    status: 'APPROVED',
-    supervisorRecommended: 'Amedu Alapa',
-    approvedBy: 'Amedu Alapa (Hospital Administrator)',
-    selectedSupervisor: 'Amedu Alapa',
-    selectedSupervisorEmail: 'amedu.admin@faithfoundation.org',
-    reliefOfficer: 'Mary Okon',
-    emergencyPhone: '080-6677-8899',
-    createdAt: '2026-09-05T12:00:00Z'
-  },
-  {
-    id: 'LEV-009',
-    empId: 'EMP-013',
-    name: 'Emmanuel Vegher',
-    department: 'Clinical & Medical Services',
-    designation: 'Chief Consultant Physician',
-    type: 'SICK',
-    startDate: '2026-09-10',
-    endDate: '2026-09-12',
-    days: 3,
-    reason: 'Medical recuperation on doctor recommendation',
-    status: 'APPROVED',
-    supervisorRecommended: 'Dr. Anthony Okonkwo',
-    approvedBy: 'Amedu Alapa (Hospital Administrator)',
-    selectedSupervisor: 'Dr. Anthony Okonkwo',
-    selectedSupervisorEmail: 'anthony.clinical@faithfoundation.org',
-    reliefOfficer: 'Grace Danjuma',
-    emergencyPhone: '080-1234-5678',
-    createdAt: '2026-09-08T11:00:00Z'
-  }
-];
+let leaveRequests: any[] = [];
 
-let appraisals: any[] = [
-  {
-    id: 'APP-01',
-    empId: 'EMP-001',
-    name: 'Dr. Emeka Okafor',
-    designation: 'Senior Medical Consultant',
-    department: 'Clinical Services',
-    frequency: 'ANNUAL',
-    period: 'FY2025',
-    supervisorId: 'ADM-04',
-    supervisorName: 'Dr. Nwachukwu',
-    supervisorRole: 'Chief Medical Director',
-    rating: 4.8,
-    comments: 'Excellent clinical judgment, patient management, and team coordination.',
-    status: 'COMPLETED',
-    evaluatedAt: '2025-12-15'
-  },
-  {
-    id: 'APP-02',
-    empId: 'EMP-002',
-    name: 'Ngozi Adeyemi',
-    designation: 'Senior Staff Nurse',
-    department: 'Nursing & Inpatient',
-    frequency: 'BI_ANNUAL_H1',
-    period: 'H1-2025',
-    supervisorId: 'EMP-011',
-    supervisorName: 'Ngozi Eze',
-    supervisorRole: 'Chief Nursing Officer',
-    rating: 4.5,
-    comments: 'Highly dedicated, manages shift logs and patient medication adherence very well.',
-    status: 'COMPLETED',
-    evaluatedAt: '2025-06-28'
-  },
-  {
-    id: 'APP-03',
-    empId: 'EMP-003',
-    name: 'Kelechi Amadi',
-    designation: 'Revenue Officer / Cashier',
-    department: 'Finance & Revenue',
-    frequency: 'BI_ANNUAL_H2',
-    period: 'H2-2025',
-    supervisorId: 'EMP-009',
-    supervisorName: 'Chinedu Okafor',
-    supervisorRole: 'Revenue Unit Lead / Senior Supervisor',
-    rating: 4.6,
-    comments: 'Zero cashier discrepancy, prompt collection reconciliation and polite customer handling.',
-    status: 'COMPLETED',
-    evaluatedAt: '2025-12-20'
-  }
-];
+let appraisals: any[] = [];
 
 let cpdCourses: any[] = [
   {
@@ -1103,38 +394,7 @@ let payrollHistory: any[] = [
 
 // ─── EPISCOPAL WORKFLOW DATA STORES ───────────────────────────────────────────
 
-let adminTimesheets: any[] = [
-  {
-    id: 'TS-001',
-    month: 'June 2026',
-    submittedBy: 'Tunde Fashola',
-    submittedByRole: 'Hospital Administrator',
-    submittedAt: '2026-06-28T10:00:00Z',
-    daysWorked: 22,
-    overtimeHours: 5,
-    leavesTaken: 2,
-    totalHospitalDays: 26,
-    remarks: 'All administration duties completed for June. Monthly reports filed and archived. Budget variance report submitted to Finance. Staff coordination meetings conducted.',
-    status: 'PENDING_BISHOP_REVIEW',
-    bishopComment: null,
-    bishopDecisionDate: null
-  },
-  {
-    id: 'TS-002',
-    month: 'May 2026',
-    submittedBy: 'Tunde Fashola',
-    submittedByRole: 'Hospital Administrator',
-    submittedAt: '2026-05-30T09:30:00Z',
-    daysWorked: 21,
-    overtimeHours: 3,
-    leavesTaken: 0,
-    totalHospitalDays: 22,
-    remarks: 'Full attendance. Supervised hospital-wide audit exercise in collaboration with the Internal Auditor.',
-    status: 'APPROVED',
-    bishopComment: 'Excellent service delivery for May. Well done.',
-    bishopDecisionDate: '2026-05-31'
-  }
-];
+let adminTimesheets: any[] = [];
 
 let bishopAuditLog: any[] = [
   {
@@ -1236,6 +496,11 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
         secondarySupervisorName: m?.secondarySupervisorName !== undefined ? m.secondarySupervisorName : (list[index]?.secondarySupervisorName ?? null),
         hierarchyLevel: m?.hierarchyLevel !== undefined ? Number(m.hierarchyLevel) : (list[index]?.hierarchyLevel ?? defaultHierarchyLevel),
         approvalTier: m?.approvalTier || list[index]?.approvalTier || defaultApprovalTier,
+        employmentType: m?.employmentType || 'PERMANENT',
+        postingEndDate: m?.postingEndDate || '',
+        excludeFromPayroll: Boolean(m?.excludeFromPayroll),
+        institutionName: m?.institutionName || '',
+        isPostingExpired: Boolean(m?.postingEndDate && new Date().toISOString().slice(0, 10) > String(m.postingEndDate)),
         profilePicture: s.user?.profilePicture || undefined,
         queries: m?.queries || []
       };
@@ -1247,7 +512,7 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
           phone: m?.phone || list[index].phone || mappedEmp.phone,
           status: m?.status || list[index].status || mappedEmp.status,
           salaryGrade: m?.salaryGrade || list[index].salaryGrade || mappedEmp.salaryGrade,
-          baseSalary: m?.baseSalary || list[index].baseSalary || mappedEmp.baseSalary,
+          baseSalary: m?.baseSalary !== undefined ? m.baseSalary : (list[index].baseSalary ?? mappedEmp.baseSalary),
           bankName: m?.bankName || list[index].bankName || mappedEmp.bankName,
           accountNo: m?.accountNo || list[index].accountNo || mappedEmp.accountNo,
           licenseExpiry: m?.licenseExpiry || list[index].licenseExpiry || mappedEmp.licenseExpiry,
@@ -1257,6 +522,11 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
           taxId: m?.taxId || list[index].taxId || mappedEmp.taxId,
           designation: m?.designation || list[index].designation || mappedEmp.designation,
           unitLeadershipRole: m?.unitLeadershipRole || list[index].unitLeadershipRole || 'NONE',
+          employmentType: m?.employmentType || list[index].employmentType || 'PERMANENT',
+          postingEndDate: m?.postingEndDate !== undefined ? m.postingEndDate : (list[index].postingEndDate || ''),
+          excludeFromPayroll: m?.excludeFromPayroll !== undefined ? Boolean(m.excludeFromPayroll) : Boolean(list[index].excludeFromPayroll),
+          institutionName: m?.institutionName !== undefined ? m.institutionName : (list[index].institutionName || ''),
+          isPostingExpired: Boolean((m?.postingEndDate || list[index].postingEndDate) && new Date().toISOString().slice(0, 10) > String(m?.postingEndDate || list[index].postingEndDate)),
           profilePicture: s.user?.profilePicture || list[index].profilePicture || undefined,
           queries: m?.queries || list[index].queries || []
         };
@@ -1476,11 +746,16 @@ router.post('/employees', async (req: Request, res: Response) => {
     });
 
     const meta = loadEmployeeMetadata();
+    const empType = req.body.employmentType || 'PERMANENT';
+    const isUnpaidDefault = ['STUDENT_CLINICAL_POSTING', 'NYSC_CORPS', 'SIWES_INTERN'].includes(empType);
+    const excludePayroll = req.body.excludeFromPayroll !== undefined
+      ? (req.body.excludeFromPayroll === true || req.body.excludeFromPayroll === 'true')
+      : isUnpaidDefault;
     meta[empId] = {
       id: empId,
       phone: req.body.phone,
       salaryGrade: req.body.salaryGrade,
-      baseSalary: req.body.baseSalary ? Number(req.body.baseSalary) : undefined,
+      baseSalary: req.body.baseSalary !== undefined && req.body.baseSalary !== '' ? Number(req.body.baseSalary) : (excludePayroll ? 0 : undefined),
       bankName: req.body.bankName,
       accountNo: req.body.accountNo,
       fundingSource: req.body.fundingSource,
@@ -1490,6 +765,10 @@ router.post('/employees', async (req: Request, res: Response) => {
       taxId: req.body.taxId,
       designation: req.body.designation || req.body.role,
       unitLeadershipRole: requestedLeadership,
+      employmentType: empType,
+      postingEndDate: req.body.postingEndDate || '',
+      excludeFromPayroll: excludePayroll,
+      institutionName: req.body.institutionName || '',
     };
     saveEmployeeMetadata(meta);
 
@@ -1660,11 +939,17 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
     }
 
     const meta = loadEmployeeMetadata();
+    const existingMeta = meta[id] || meta[newId] || {};
+    const empType = req.body.employmentType || existingMeta.employmentType || 'PERMANENT';
+    const excludePayroll = req.body.excludeFromPayroll !== undefined
+      ? (req.body.excludeFromPayroll === true || req.body.excludeFromPayroll === 'true')
+      : Boolean(existingMeta.excludeFromPayroll);
     meta[newId] = {
+      ...existingMeta,
       id: newId,
       phone: req.body.phone,
       salaryGrade: req.body.salaryGrade,
-      baseSalary: req.body.baseSalary ? Number(req.body.baseSalary) : undefined,
+      baseSalary: req.body.baseSalary !== undefined && req.body.baseSalary !== '' ? Number(req.body.baseSalary) : (excludePayroll ? 0 : existingMeta.baseSalary),
       bankName: req.body.bankName,
       accountNo: req.body.accountNo,
       fundingSource: req.body.fundingSource,
@@ -1674,6 +959,10 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
       taxId: req.body.taxId,
       designation: req.body.designation || req.body.role,
       unitLeadershipRole: requestedLeadership,
+      employmentType: empType,
+      postingEndDate: req.body.postingEndDate !== undefined ? req.body.postingEndDate : (existingMeta.postingEndDate || ''),
+      excludeFromPayroll: excludePayroll,
+      institutionName: req.body.institutionName !== undefined ? req.body.institutionName : (existingMeta.institutionName || ''),
     };
     if (newId !== id) {
       delete meta[id];
@@ -1985,6 +1274,309 @@ export const isClockInLate = (clockInStr?: string, shiftStr?: string): boolean =
 
   return clockInMinutes > shiftStartMinutes + 5;
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PER-STAFF AUTO CLOCK-OUT (60-MIN GRACE) & BACK-TO-BACK SHIFT ROLLOVER ENGINE
+// ─────────────────────────────────────────────────────────────────────────────
+const AUTO_CLOCKOUT_GRACE_MS = 60 * 60 * 1000; // 60 minutes handover grace
+let lastAutoClockOutSweepMs = 0;
+
+function parseShiftTimesFromText(text?: string): { start: string; end: string } | null {
+  if (!text) return null;
+  const m = String(text).match(/(\d{1,2}:\d{2})\s*[–\-to]+\s*(\d{1,2}:\d{2})/i);
+  if (!m) return null;
+  const pad = (t: string) => {
+    const [h, min] = t.split(':');
+    return `${String(Number(h) || 0).padStart(2, '0')}:${String(Number(min) || 0).padStart(2, '0')}`;
+  };
+  return { start: pad(m[1]), end: pad(m[2]) };
+}
+
+function buildShiftDateBounds(dateIso: string, startHHMM: string, endHHMM: string): { startDt: Date; endDt: Date } | null {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return null;
+  const [y, mo, d] = dateIso.split('-').map(Number);
+  const [sh, sm] = startHHMM.split(':').map(Number);
+  const [eh, em] = endHHMM.split(':').map(Number);
+  if ([y, mo, d, sh, sm, eh, em].some(n => Number.isNaN(n))) return null;
+
+  const startDt = new Date(y, mo - 1, d, sh, sm, 0, 0);
+  const endDt = new Date(y, mo - 1, d, eh, em, 0, 0);
+  // Overnight (e.g. 20:00-08:00, 22:00-07:00) or 24h call (08:00-08:00) ends the next calendar day
+  if (endDt.getTime() <= startDt.getTime()) {
+    endDt.setDate(endDt.getDate() + 1);
+  }
+  return { startDt, endDt };
+}
+
+function formatLocalHHMM(dt: Date): string {
+  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatLocalDateIso(dt: Date): string {
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function staffMatchesRecord(
+  target: { empId?: string; userId?: string; name?: string },
+  candidate: { empId?: string; cashierId?: string; userId?: string; name?: string; cashierName?: string }
+): boolean {
+  const norm = (v?: string) => String(v || '').trim().toLowerCase();
+  const cleanName = (v?: string) => norm(v).replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+  const tIds = [norm(target.empId), norm(target.userId)].filter(Boolean);
+  const cIds = [norm(candidate.empId), norm(candidate.cashierId), norm(candidate.userId)].filter(Boolean);
+  if (tIds.some(id => cIds.includes(id))) return true;
+  const tName = cleanName(target.name);
+  const cName = cleanName(candidate.name || candidate.cashierName);
+  if (tName && cName && (tName === cName || tName.includes(cName) || cName.includes(tName))) return true;
+  return false;
+}
+
+/**
+ * Finds a contiguous or re-assigned follow-up shift for the SAME staff member
+ * starting before or within the 60-min grace window of `currentEndDt` and ending
+ * strictly later than `currentEndDt`.
+ */
+function findContiguousNextShiftForStaff(
+  staff: { empId?: string; userId?: string; name?: string },
+  currentEndDt: Date,
+  excludeShiftId?: string
+): {
+  source: 'cashierShift' | 'rosterShift';
+  record: any;
+  startDt: Date;
+  endDt: Date;
+  label: string;
+  location: string;
+} | null {
+  const graceDeadlineMs = currentEndDt.getTime() + AUTO_CLOCKOUT_GRACE_MS;
+  const minExtensionMs = currentEndDt.getTime() + 30 * 60 * 1000;
+
+  // 1. Check SCHEDULED / re-assigned shifts in cashierShifts (used across all roles in Duty Roster)
+  for (const s of cashierShifts) {
+    if (!s || s.id === excludeShiftId) continue;
+    if (s.status !== 'SCHEDULED') continue;
+    if (!staffMatchesRecord(staff, s)) continue;
+    if (!s.scheduledDate || !s.startTime || !s.endTime) continue;
+    const bounds = buildShiftDateBounds(s.scheduledDate, s.startTime, s.endTime);
+    if (!bounds) continue;
+    if (bounds.startDt.getTime() <= graceDeadlineMs && bounds.endDt.getTime() >= minExtensionMs) {
+      return {
+        source: 'cashierShift',
+        record: s,
+        startDt: bounds.startDt,
+        endDt: bounds.endDt,
+        label: `${s.startTime} – ${s.endTime} (${s.shiftType || 'REASSIGNED SHIFT'})`,
+        location: s.location || 'Assigned Duty Station',
+      };
+    }
+  }
+
+  // 2. Check rosterShifts
+  for (const r of rosterShifts) {
+    if (!r || r.id === excludeShiftId || r.shiftType === 'OFF_DUTY') continue;
+    if (!staffMatchesRecord(staff, r)) continue;
+    if (!r.date || !r.start || !r.end || r.start === '—' || r.end === '—') continue;
+    const bounds = buildShiftDateBounds(r.date, r.start, r.end);
+    if (!bounds) continue;
+    if (bounds.startDt.getTime() <= graceDeadlineMs && bounds.endDt.getTime() >= minExtensionMs) {
+      return {
+        source: 'rosterShift',
+        record: r,
+        startDt: bounds.startDt,
+        endDt: bounds.endDt,
+        label: `${r.start} – ${r.end} (${r.shiftType || 'ROSTER SHIFT'})`,
+        location: r.location || 'Assigned Duty Station',
+      };
+    }
+  }
+
+  return null;
+}
+
+export function enforcePerStaffAutoClockOutAndRollover(force = false): { autoClosed: number; rolledOver: number } {
+  const nowMs = Date.now();
+  if (!force && nowMs - lastAutoClockOutSweepMs < 30_000) {
+    return { autoClosed: 0, rolledOver: 0 };
+  }
+  lastAutoClockOutSweepMs = nowMs;
+
+  let autoClosed = 0;
+  let rolledOver = 0;
+  let attendanceChanged = false;
+  let shiftsChanged = false;
+
+  // Snapshot current open attendance logs so newly appended rollover logs aren't re-evaluated in the same pass
+  const openLogs = attendanceLogs.filter(
+    (a) =>
+      a &&
+      a.status !== 'ABSENT' &&
+      a.status !== 'ON_LEAVE' &&
+      a.clockIn &&
+      a.clockIn !== '—' &&
+      (!a.clockOut || a.clockOut === '—' || a.clockOut === '')
+  );
+
+  for (const log of openLogs) {
+    const matchedOpenShift = cashierShifts.find(
+      (s) => s.status === 'OPEN' && staffMatchesRecord(log, s)
+    );
+
+    let shiftBounds: { startDt: Date; endDt: Date } | null = null;
+    if (matchedOpenShift?.scheduledDate && matchedOpenShift?.startTime && matchedOpenShift?.endTime) {
+      shiftBounds = buildShiftDateBounds(matchedOpenShift.scheduledDate, matchedOpenShift.startTime, matchedOpenShift.endTime);
+    }
+    if (!shiftBounds) {
+      const parsed = parseShiftTimesFromText(log.shift);
+      if (parsed && log.date) {
+        shiftBounds = buildShiftDateBounds(log.date, parsed.start, parsed.end);
+      }
+    }
+    if (!shiftBounds && log.date && log.clockIn && /^\d{1,2}:\d{2}/.test(log.clockIn)) {
+      // Fallback for unparsed custom shifts: default 12h max before grace
+      const clockInStart = new Date(`${log.date}T${log.clockIn}:00`);
+      if (!Number.isNaN(clockInStart.getTime())) {
+        shiftBounds = { startDt: clockInStart, endDt: new Date(clockInStart.getTime() + 12 * 60 * 60 * 1000) };
+      }
+    }
+    if (!shiftBounds) continue;
+
+    // Wait until scheduled shift end + 60-minute handover grace window has elapsed
+    if (nowMs < shiftBounds.endDt.getTime() + AUTO_CLOCKOUT_GRACE_MS) {
+      continue;
+    }
+
+    const closeTimeStr = formatLocalHHMM(shiftBounds.endDt);
+    const closeIsoStr = shiftBounds.endDt.toISOString();
+
+    // Check if THIS staff member has a contiguous / re-assigned follow-up shift
+    const nextShift = findContiguousNextShiftForStaff(log, shiftBounds.endDt, matchedOpenShift?.id);
+
+    if (nextShift) {
+      // ── SEAMLESS BACK-TO-BACK / RE-ASSIGNED SHIFT ROLLOVER ──
+      log.clockOut = closeTimeStr;
+      log.clockOutIso = closeIsoStr;
+      log.clockOutTimestamp = shiftBounds.endDt.getTime();
+      log.clockOutLocation = log.clockInLocation || 'Duty Station';
+      log.hours = computeAttendanceHours(log);
+      log.autoRollover = true;
+      log.notes = `${log.notes ? `${log.notes} · ` : ''}Auto-rollover at ${closeTimeStr} into contiguous/re-assigned shift (${nextShift.label})`;
+      attendanceChanged = true;
+
+      if (matchedOpenShift) {
+        syncShiftBalances();
+        matchedOpenShift.status = 'CLOSED';
+        matchedOpenShift.closedAt = closeIsoStr;
+        matchedOpenShift.actualClosingBalance = matchedOpenShift.expectedClosingBalance;
+        matchedOpenShift.autoRollover = true;
+        matchedOpenShift.pendingReconciliation = true;
+        matchedOpenShift.notes = `${matchedOpenShift.notes ? `${matchedOpenShift.notes} · ` : ''}Auto-sealed at ${closeTimeStr} on seamless rollover to next shift`;
+        shiftsChanged = true;
+      }
+
+      if (nextShift.source === 'cashierShift') {
+        nextShift.record.status = 'OPEN';
+        nextShift.record.openedAt = closeIsoStr;
+        nextShift.record.notes = `${nextShift.record.notes ? `${nextShift.record.notes} · ` : ''}Auto-started via seamless back-to-back shift rollover`;
+        shiftsChanged = true;
+      }
+
+      // Open the new active attendance leg for Shift 2 so staff stays ON DUTY without interruption
+      attendanceLogs.unshift({
+        id: `ATT-ROLL-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        empId: log.empId,
+        userId: log.userId,
+        name: log.name,
+        role: log.role,
+        department: log.department,
+        date: formatLocalDateIso(shiftBounds.endDt),
+        clockIn: closeTimeStr,
+        clockInIso: closeIsoStr,
+        clockInTimestamp: shiftBounds.endDt.getTime(),
+        clockOut: '—',
+        status: 'PRESENT',
+        source: 'AUTO_SHIFT_ROLLOVER',
+        shift: nextShift.label,
+        clockInLocation: nextShift.location || log.clockInLocation || 'Duty Station',
+        clockOutLocation: '—',
+        autoRolloverFromId: log.id,
+        notes: `Seamless rollover from previous shift into ${nextShift.label}`,
+      });
+      rolledOver++;
+      continue;
+    }
+
+    // ── STANDARD PER-STAFF AUTO CLOCK-OUT (NO FOLLOW-UP SHIFT ASSIGNED) ──
+    log.clockOut = closeTimeStr;
+    log.clockOutIso = closeIsoStr;
+    log.clockOutTimestamp = shiftBounds.endDt.getTime();
+    log.clockOutLocation = log.clockInLocation || 'Auto-Closed (System)';
+    log.hours = computeAttendanceHours(log);
+    log.autoClockedOut = true;
+    log.notes = `${log.notes ? `${log.notes} · ` : ''}Auto-closed at scheduled shift end (${closeTimeStr}) after 60m handover grace window (missed manual clock-out)`;
+    attendanceChanged = true;
+
+    if (matchedOpenShift) {
+      syncShiftBalances();
+      matchedOpenShift.status = 'CLOSED';
+      matchedOpenShift.closedAt = closeIsoStr;
+      matchedOpenShift.actualClosingBalance = matchedOpenShift.expectedClosingBalance;
+      matchedOpenShift.autoClosed = true;
+      matchedOpenShift.pendingReconciliation = true;
+      matchedOpenShift.notes = `${matchedOpenShift.notes ? `${matchedOpenShift.notes} · ` : ''}Auto-closed at ${closeTimeStr} after 60m grace window — pending physical till reconciliation`;
+      shiftsChanged = true;
+    }
+    autoClosed++;
+  }
+
+  // Also check any orphaned OPEN cashierShifts whose shift end + 60m grace has passed
+  for (const shift of cashierShifts) {
+    if (shift.status !== 'OPEN' || !shift.scheduledDate || !shift.startTime || !shift.endTime) continue;
+    const bounds = buildShiftDateBounds(shift.scheduledDate, shift.startTime, shift.endTime);
+    if (!bounds) continue;
+    if (nowMs < bounds.endDt.getTime() + AUTO_CLOCKOUT_GRACE_MS) continue;
+
+    const closeIsoStr = bounds.endDt.toISOString();
+    const closeTimeStr = formatLocalHHMM(bounds.endDt);
+    const nextShift = findContiguousNextShiftForStaff(
+      { empId: shift.cashierId, userId: shift.userId, name: shift.cashierName },
+      bounds.endDt,
+      shift.id
+    );
+
+    syncShiftBalances();
+    shift.status = 'CLOSED';
+    shift.closedAt = closeIsoStr;
+    shift.actualClosingBalance = shift.expectedClosingBalance;
+    shift.pendingReconciliation = true;
+
+    if (nextShift && nextShift.source === 'cashierShift') {
+      shift.autoRollover = true;
+      nextShift.record.status = 'OPEN';
+      nextShift.record.openedAt = closeIsoStr;
+      rolledOver++;
+    } else {
+      shift.autoClosed = true;
+      shift.notes = `${shift.notes ? `${shift.notes} · ` : ''}Auto-closed at ${closeTimeStr} after 60m grace window — pending till reconciliation`;
+      autoClosed++;
+    }
+    shiftsChanged = true;
+  }
+
+  if (attendanceChanged) persistAttendanceLogs();
+  if (shiftsChanged) persistCashierShifts();
+
+  if (autoClosed > 0 || rolledOver > 0) {
+    console.log(`[AutoClockOut] Swept expired shifts: ${autoClosed} auto-closed, ${rolledOver} seamlessly rolled over.`);
+  }
+  return { autoClosed, rolledOver };
+}
+
+// Background sweep every 60 seconds so expired shifts close even when nobody clicks
+setInterval(() => {
+  if (hrStateHydrated) {
+    enforcePerStaffAutoClockOutAndRollover(true);
+  }
+}, 60_000);
 
 router.get('/attendance', (req: Request, res: Response) => {
   const { date, dept, search, all, month } = req.query;
@@ -4148,337 +3740,7 @@ export function generateMonthlyTimesheetGrid(
   };
 }
 
-let timesheets: any[] = [
-  {
-    id: 'TSH-001',
-    empId: 'EMP-013',
-    name: 'Emmanuel Vegher',
-    department: 'Prevention & Diagnostics',
-    designation: 'Tracking Assistant & Lab Scientist',
-    location: 'Asata Poly Clinic (Sub District Hospital)',
-    state: 'Enugu',
-    projectName: 'AYP HUB (Prevention & Public Health)',
-    month: 'September',
-    year: '2026',
-    monthStr: 'September 2026',
-    periodType: 'FULL_MONTH_1_TO_30',
-    grid: generateMonthlyTimesheetGrid('September', 2026, 'AYP HUB (Prevention & Public Health)', [1], 'clinical', 'EMP-013'),
-    hoursWorked: 96,
-    expectedHours: 176,
-    compliancePercentage: 100,
-    submittedAt: '2026-09-13',
-    status: 'APPROVED',
-    // 3-Tier Signatures
-    staffSignature: {
-      signed: true,
-      name: 'Emmanuel Vegher',
-      date: 'September 13, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M15 35 C30 10, 45 40, 60 15 C75 35, 90 20, 110 30 C125 15, 140 35, 150 25" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M20 40 L140 38" stroke="%231e3a8a" stroke-width="1.2" fill="none"/></svg>'
-    },
-    supervisorSignature: {
-      signed: true,
-      name: 'Ekwedike Dennis',
-      role: 'Project Coordinator',
-      date: 'September 13, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M10 25 C30 5, 50 45, 80 15 C100 35, 120 15, 150 25" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>'
-    },
-    adminSignature: {
-      signed: true,
-      name: 'Amedu Alapa',
-      role: 'Hospital Administrator',
-      date: 'September 13, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M15 20 Q40 5 60 30 T110 20 T145 30" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>'
-    },
-    comments: 'All assigned roster shifts successfully completed and verified for September 2026. 100% compliance achieved.'
-  },
-  {
-    id: 'TSH-012',
-    empId: 'EMP-012',
-    name: 'David Adeleke',
-    department: 'Billing & Finance',
-    designation: 'Senior Accountant & Auditor',
-    location: 'Faith Foundation Mission Hospital',
-    state: 'Enugu',
-    projectName: 'Financial Accounting, Auditing & Ledger Reconciliation',
-    month: 'September',
-    year: '2026',
-    monthStr: 'September 2026',
-    periodType: 'FULL_MONTH_1_TO_30',
-    grid: generateMonthlyTimesheetGrid('September', 2026, 'Financial Accounting, Auditing & Ledger Reconciliation', [1], 'accountant', 'EMP-012'),
-    hoursWorked: 112,
-    expectedHours: 176,
-    compliancePercentage: 64,
-    submittedAt: '2026-09-14',
-    status: 'SUBMITTED',
-    staffSignature: {
-      signed: true,
-      name: 'David Adeleke',
-      date: 'September 14, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 30 C30 12, 50 35, 75 16 C95 32, 115 15, 140 28" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">David Adeleke</text></svg>'
-    },
-    supervisorSignature: {
-      signed: false,
-      name: 'Chinedu Okafor',
-      role: 'Chief Financial Officer (CFO) / Revenue Unit Lead',
-      date: null,
-      signatureData: null
-    },
-    adminSignature: {
-      signed: false,
-      name: 'Amedu Alapa',
-      role: 'Hospital Administrator',
-      date: null,
-      signatureData: null
-    },
-    comments: 'Hospital billing ledger audits, monthly reconciliation, and bank statements verified.'
-  },
-  {
-    id: 'TSH-009',
-    empId: 'EMP-009',
-    name: 'Chinedu Okafor',
-    department: 'Finance & Revenue',
-    designation: 'Revenue Unit Lead & Accountant',
-    location: 'Faith Foundation Mission Hospital',
-    state: 'Enugu',
-    projectName: 'Hospital Revenue Management & Financial Control',
-    month: 'September',
-    year: '2026',
-    monthStr: 'September 2026',
-    periodType: 'FULL_MONTH_1_TO_30',
-    grid: generateMonthlyTimesheetGrid('September', 2026, 'Hospital Revenue Management & Financial Control', [1], 'accountant', 'EMP-009'),
-    hoursWorked: 120,
-    expectedHours: 176,
-    compliancePercentage: 68,
-    submittedAt: '2026-09-14',
-    status: 'SUBMITTED',
-    staffSignature: {
-      signed: true,
-      name: 'Chinedu Okafor',
-      date: 'September 14, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C30 5, 50 45, 80 15 C100 35, 120 15, 150 25" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="15" y="45" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Chinedu Okafor</text></svg>'
-    },
-    supervisorSignature: {
-      signed: false,
-      name: 'Amedu Alapa',
-      role: 'Hospital Administrator',
-      date: null,
-      signatureData: null
-    },
-    adminSignature: {
-      signed: false,
-      name: 'Amedu Alapa',
-      role: 'Hospital Administrator',
-      date: null,
-      signatureData: null
-    },
-    comments: 'Financial unit operations, revenue reconciliations, and payroll draft reviews.'
-  },
-  {
-    id: 'TSH-002',
-    empId: 'EMP-006',
-    name: 'Mary Okon',
-    department: 'Finance & Revenue',
-    designation: 'Senior Cashier & Revenue Officer',
-    location: 'Faith Foundation Mission Hospital',
-    state: 'Enugu',
-    projectName: 'Revenue & Cash Desk Operations',
-    month: 'September',
-    year: '2026',
-    monthStr: 'September 2026',
-    periodType: 'FULL_MONTH_1_TO_30',
-    grid: generateMonthlyTimesheetGrid('September', 2026, 'Revenue & Cash Desk Operations', [1], 'cashier', 'EMP-006'),
-    hoursWorked: 112,
-    expectedHours: 192,
-    compliancePercentage: 58,
-    submittedAt: '2026-09-15',
-    status: 'SUBMITTED',
-    staffSignature: {
-      signed: true,
-      name: 'Mary Okon',
-      date: 'September 15, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 32 C28 10, 48 38, 70 16 C88 32, 110 14, 130 26 C145 18, 160 30, 170 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Mary Okon</text></svg>'
-    },
-    supervisorSignature: {
-      signed: false,
-      name: 'Chinedu Okafor',
-      role: 'Revenue Unit Lead',
-      date: null,
-      signatureData: null
-    },
-    adminSignature: {
-      signed: false,
-      name: 'Amedu Alapa',
-      role: 'Hospital Administrator',
-      date: null,
-      signatureData: null
-    },
-    comments: 'All 23 scheduled cashier shifts and morning/afternoon till balances reconciled. Ready for Supervisor verification.'
-  },
-  {
-    id: 'TSH-003',
-    empId: 'EMP-010',
-    name: 'Amarachi Duru',
-    department: 'Strategic Information',
-    designation: 'Senior SI Assistant',
-    location: 'Okigwe General Hospital',
-    state: 'Imo',
-    projectName: 'Access Project',
-    month: 'May',
-    year: '2026',
-    monthStr: 'May 2026',
-    periodType: 'FULL_MONTH_1_TO_31',
-    grid: generateMonthlyTimesheetGrid('May', 2026, 'Access Project', [1], 'clinical', 'EMP-010'),
-    hoursWorked: 176,
-    expectedHours: 176,
-    compliancePercentage: 100,
-    submittedAt: '2026-05-19',
-    status: 'APPROVED',
-    staffSignature: {
-      signed: true,
-      name: 'AMARACHI DURU',
-      date: 'May 19, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M20 35 C40 10, 60 40, 90 15 C115 35, 135 15, 145 30" stroke="%23111827" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>'
-    },
-    supervisorSignature: {
-      signed: true,
-      name: 'EKWEDIKE DENNIS',
-      role: 'Project Coordinator',
-      date: 'June 02, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M10 25 C30 5, 50 45, 80 15 C100 35, 120 15, 150 25" stroke="%23111827" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>'
-    },
-    adminSignature: {
-      signed: true,
-      name: 'AMEDU ALAPA',
-      role: 'CARITAS Supervisor',
-      date: 'June 03, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M15 20 Q40 5 60 30 T110 20 T145 30" stroke="%23111827" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>'
-    },
-    comments: 'Monthly Time Report May 2026. 100% compliance achieved.'
-  },
-  {
-    id: 'TSH-004',
-    empId: 'EMP-007',
-    name: 'Blessing Ugwu',
-    department: 'Finance & Revenue',
-    designation: 'Cashier / Billing Desk',
-    location: 'Faith Foundation Mission Hospital',
-    state: 'Enugu',
-    projectName: 'Revenue & Emergency IPD Till Operations',
-    month: 'September',
-    year: '2026',
-    monthStr: 'September 2026',
-    periodType: 'FULL_MONTH_1_TO_30',
-    grid: generateMonthlyTimesheetGrid('September', 2026, 'Revenue & Emergency IPD Till Operations', [1], 'cashier', 'EMP-007'),
-    hoursWorked: 112,
-    expectedHours: 192,
-    compliancePercentage: 58,
-    submittedAt: '2026-09-13',
-    status: 'SUBMITTED',
-    staffSignature: {
-      signed: true,
-      name: 'Blessing Ugwu',
-      date: 'September 13, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M15 32 C35 15, 55 42, 85 18 C110 32, 130 18, 145 28" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>'
-    },
-    supervisorSignature: {
-      signed: false,
-      name: 'Ekwedike Dennis',
-      role: 'Project Coordinator / Unit Lead',
-      date: null,
-      signatureData: null
-    },
-    adminSignature: {
-      signed: false,
-      name: 'Tunde Fashola',
-      role: 'Hospital Administrator',
-      date: null,
-      signatureData: null
-    },
-    comments: 'Submitted for Project Coordinator review.'
-  },
-  {
-    id: 'TSH-005',
-    empId: 'EMP-008',
-    name: 'Ibrahim Danladi',
-    department: 'Finance & Revenue',
-    designation: 'Cashier / Emergency Desk',
-    location: 'Faith Foundation Mission Hospital',
-    state: 'Enugu',
-    projectName: 'Revenue & Cash Desk Operations',
-    month: 'September',
-    year: '2026',
-    monthStr: 'September 2026',
-    periodType: 'FULL_MONTH_1_TO_30',
-    grid: generateMonthlyTimesheetGrid('September', 2026, 'Revenue & Cash Desk Operations', [1], 'cashier', 'EMP-008'),
-    hoursWorked: 112,
-    expectedHours: 192,
-    compliancePercentage: 58,
-    submittedAt: '2026-09-14',
-    status: 'SUBMITTED',
-    staffSignature: {
-      signed: true,
-      name: 'Ibrahim Danladi',
-      date: 'September 14, 2026',
-      signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="48" viewBox="0 0 160 48"><path d="M12 28 C30 12, 50 38, 75 14 C95 32, 120 16, 140 26" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/></svg>'
-    },
-    supervisorSignature: {
-      signed: false,
-      name: 'Mary Okon',
-      role: 'Senior Cashier & Shift Supervisor',
-      date: null,
-      signatureData: null
-    },
-    adminSignature: {
-      signed: false,
-      name: 'Amedu Alapa',
-      role: 'Hospital Administrator',
-      date: null,
-      signatureData: null
-    },
-    comments: 'All emergency till shift collections balanced. Submitted to Senior Supervisor Mary Okon for verification.'
-  },
-  {
-    id: 'TSH-ADM-001',
-    empId: 'EMP-ADM-001',
-    name: 'System Administrator',
-    department: 'Administration & Medical Direction',
-    designation: 'Hospital Administrator & Medical Director',
-    location: 'Faith Foundation Mission Hospital',
-    state: 'Enugu',
-    projectName: 'Hospital Administration, Governance & Clinical Oversight',
-    month: 'September',
-    year: '2026',
-    monthStr: 'September 2026',
-    periodType: 'FULL_MONTH_1_TO_30',
-    grid: generateMonthlyTimesheetGrid('September', 2026, 'Hospital Administration, Governance & Clinical Oversight', [1], 'admin', 'EMP-ADM-001'),
-    hoursWorked: 168,
-    expectedHours: 168,
-    compliancePercentage: 100,
-    status: 'DRAFT',
-    staffSignature: {
-      signed: false,
-      name: 'System Administrator',
-      role: 'Hospital Administrator & Medical Director',
-      date: null,
-      signatureData: null
-    },
-    supervisorSignature: {
-      signed: false,
-      name: 'Most Rev. Dr. C.V.C. Onaga',
-      role: 'Catholic Diocesan Bishop & Patron',
-      date: null,
-      signatureData: null
-    },
-    adminSignature: {
-      signed: false,
-      name: 'Most Rev. Dr. C.V.C. Onaga',
-      role: 'Catholic Diocesan Bishop & Patron',
-      date: null,
-      signatureData: null
-    },
-    comments: 'Executive Administration & Medical Directorate Monthly Time & Activity Report.'
-  }
-];
+let timesheets: any[] = [];
 
 const TS_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -4605,263 +3867,7 @@ router.post('/timesheets', async (req: Request, res: Response) => {
 // ─────────────────────────────────────────────────────────────────────────────
 // User Digital Signatures Store & Endpoints (Strictly Per-Account Mapping)
 // ─────────────────────────────────────────────────────────────────────────────
-const userSignatures: Record<string, { signatureData: string; signatureType: string; signatureName: string; updatedAt: string }> = {
-  // Mary Okon (Senior Cashier & Revenue Officer)
-  'EMP-006': {
-    signatureName: 'Mary Okon',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 32 C28 10, 48 38, 70 16 C88 32, 110 14, 130 26 C145 18, 160 30, 170 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Mary Okon</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'mary.okon': {
-    signatureName: 'Mary Okon',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 32 C28 10, 48 38, 70 16 C88 32, 110 14, 130 26 C145 18, 160 30, 170 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Mary Okon</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'mary.okon@hospital.com': {
-    signatureName: 'Mary Okon',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 32 C28 10, 48 38, 70 16 C88 32, 110 14, 130 26 C145 18, 160 30, 170 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Mary Okon</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'cashier': {
-    signatureName: 'Mary Okon',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 32 C28 10, 48 38, 70 16 C88 32, 110 14, 130 26 C145 18, 160 30, 170 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Mary Okon</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Chinedu Okafor (Revenue Unit Lead / Senior Supervisor)
-  'EMP-009': {
-    signatureName: 'Chinedu Okafor',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C25 8, 42 42, 68 14 C90 36, 115 12, 140 28 C155 18, 168 32, 175 20" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="16" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%230f766e">Chinedu Okafor</text><line x1="12" y1="46" x2="168" y2="46" stroke="%230f766e" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'chinedu.okafor': {
-    signatureName: 'Chinedu Okafor',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C25 8, 42 42, 68 14 C90 36, 115 12, 140 28 C155 18, 168 32, 175 20" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="16" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%230f766e">Chinedu Okafor</text><line x1="12" y1="46" x2="168" y2="46" stroke="%230f766e" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'chinedu.okafor@hospital.com': {
-    signatureName: 'Chinedu Okafor',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C25 8, 42 42, 68 14 C90 36, 115 12, 140 28 C155 18, 168 32, 175 20" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="16" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%230f766e">Chinedu Okafor</text><line x1="12" y1="46" x2="168" y2="46" stroke="%230f766e" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'Chinedu Okafor': {
-    signatureName: 'Chinedu Okafor',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C25 8, 42 42, 68 14 C90 36, 115 12, 140 28 C155 18, 168 32, 175 20" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="16" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%230f766e">Chinedu Okafor</text><line x1="12" y1="46" x2="168" y2="46" stroke="%230f766e" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'SUP-01': {
-    signatureName: 'Chinedu Okafor',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C25 8, 42 42, 68 14 C90 36, 115 12, 140 28 C155 18, 168 32, 175 20" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="16" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%230f766e">Chinedu Okafor</text><line x1="12" y1="46" x2="168" y2="46" stroke="%230f766e" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Blessing Ugwu (Senior Cashier & Shift Lead)
-  'EMP-007': {
-    signatureName: 'Blessing Ugwu',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 28 C30 12, 50 38, 78 15 C100 32, 125 15, 145 28 C158 20, 168 28, 172 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Blessing Ugwu</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'blessing.ugwu': {
-    signatureName: 'Blessing Ugwu',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 28 C30 12, 50 38, 78 15 C100 32, 125 15, 145 28 C158 20, 168 28, 172 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Blessing Ugwu</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'blessing.ugwu@hospital.com': {
-    signatureName: 'Blessing Ugwu',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 28 C30 12, 50 38, 78 15 C100 32, 125 15, 145 28 C158 20, 168 28, 172 22" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Blessing Ugwu</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Ibrahim Danladi (Weekend Cashier Till Supervisor)
-  'EMP-008': {
-    signatureName: 'Ibrahim Danladi',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 28 C30 12, 50 38, 75 14 C95 32, 120 16, 140 26 C155 18, 165 28, 172 20" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Ibrahim Danladi</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'ibrahim.danladi': {
-    signatureName: 'Ibrahim Danladi',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 28 C30 12, 50 38, 75 14 C95 32, 120 16, 140 26 C155 18, 165 28, 172 20" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Ibrahim Danladi</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'ibrahim.danladi@hospital.com': {
-    signatureName: 'Ibrahim Danladi',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M12 28 C30 12, 50 38, 75 14 C95 32, 120 16, 140 26 C155 18, 165 28, 172 20" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Ibrahim Danladi</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Ekwedike Dennis (Hospital Projects & Caritas Coordinator)
-  'EMP-010': {
-    signatureName: 'Ekwedike Dennis',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C30 5, 50 45, 80 15 C100 35, 120 15, 150 25 C160 18, 170 26, 175 20" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="16" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%230f766e">Ekwedike Dennis</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'ekwedike.dennis': {
-    signatureName: 'Ekwedike Dennis',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M10 25 C30 5, 50 45, 80 15 C100 35, 120 15, 150 25 C160 18, 170 26, 175 20" stroke="%230f766e" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="16" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%230f766e">Ekwedike Dennis</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Ngozi Eze (Chief Nursing Officer / Ward Supervisor)
-  'EMP-011': {
-    signatureName: 'Ngozi Eze',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M14 26 C32 10, 52 38, 80 16 C102 34, 128 14, 148 26" stroke="%237c3aed" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%237c3aed">Ngozi Eze</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'ngozi.eze': {
-    signatureName: 'Ngozi Eze',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M14 26 C32 10, 52 38, 80 16 C102 34, 128 14, 148 26" stroke="%237c3aed" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%237c3aed">Ngozi Eze</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Amedu Alapa (Hospital Administrator)
-  'ADM-01': {
-    signatureName: 'Amedu Alapa',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 22 Q40 6 65 32 T115 18 T155 28" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%23047857">Amedu Alapa</text><line x1="15" y1="47" x2="165" y2="47" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'EMP-ADM-001': {
-    signatureName: 'Amedu Alapa',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 22 Q40 6 65 32 T115 18 T155 28" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%23047857">Amedu Alapa</text><line x1="15" y1="47" x2="165" y2="47" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'amedu.admin': {
-    signatureName: 'Amedu Alapa',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 22 Q40 6 65 32 T115 18 T155 28" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%23047857">Amedu Alapa</text><line x1="15" y1="47" x2="165" y2="47" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'amedu.admin@hospital.com': {
-    signatureName: 'Amedu Alapa',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 22 Q40 6 65 32 T115 18 T155 28" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%23047857">Amedu Alapa</text><line x1="15" y1="47" x2="165" y2="47" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'Amedu Alapa': {
-    signatureName: 'Amedu Alapa',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 22 Q40 6 65 32 T115 18 T155 28" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="19" font-style="italic" fill="%23047857">Amedu Alapa</text><line x1="15" y1="47" x2="165" y2="47" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Most Rev. Dr. C.V.C. Onaga (Catholic Diocesan Bishop & Patron)
-  'ADM-02': {
-    signatureName: 'Most Rev. Dr. C.V.C. Onaga',
-    signatureType: 'type',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="260" height="60" viewBox="0 0 260 60"><text x="10" y="40" font-family="Brush Script MT, cursive, sans-serif" font-size="26" font-style="italic" fill="%235c1a2e">+ Most Rev. C.V.C. Onaga</text><line x1="10" y1="46" x2="250" y2="46" stroke="%235c1a2e" stroke-width="1.5"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'bishop.onaga': {
-    signatureName: 'Most Rev. Dr. C.V.C. Onaga',
-    signatureType: 'type',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="260" height="60" viewBox="0 0 260 60"><text x="10" y="40" font-family="Brush Script MT, cursive, sans-serif" font-size="26" font-style="italic" fill="%235c1a2e">+ Most Rev. C.V.C. Onaga</text><line x1="10" y1="46" x2="250" y2="46" stroke="%235c1a2e" stroke-width="1.5"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'bishop': {
-    signatureName: 'Most Rev. Dr. C.V.C. Onaga',
-    signatureType: 'type',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="260" height="60" viewBox="0 0 260 60"><text x="10" y="40" font-family="Brush Script MT, cursive, sans-serif" font-size="26" font-style="italic" fill="%235c1a2e">+ Most Rev. C.V.C. Onaga</text><line x1="10" y1="46" x2="250" y2="46" stroke="%235c1a2e" stroke-width="1.5"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // David Adeleke (Senior Accountant & Auditor)
-  'EMP-012': {
-    signatureName: 'David Adeleke',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 30 C30 12, 50 35, 75 16 C95 32, 115 15, 140 28" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">David Adeleke</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'accountant': {
-    signatureName: 'David Adeleke',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 30 C30 12, 50 35, 75 16 C95 32, 115 15, 140 28" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">David Adeleke</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'accountant@hospital.com': {
-    signatureName: 'David Adeleke',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 30 C30 12, 50 35, 75 16 C95 32, 115 15, 140 28" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">David Adeleke</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'David Adeleke': {
-    signatureName: 'David Adeleke',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 30 C30 12, 50 35, 75 16 C95 32, 115 15, 140 28" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">David Adeleke</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Emmanuel Vegher (Tracking Assistant & Lab Scientist)
-  'EMP-013': {
-    signatureName: 'Emmanuel Vegher',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 35 C30 10, 45 40, 60 15 C75 35, 90 20, 110 30 C125 15, 140 35, 150 25" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Emmanuel Vegher</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'emmanuel.vegher': {
-    signatureName: 'Emmanuel Vegher',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 35 C30 10, 45 40, 60 15 C75 35, 90 20, 110 30 C125 15, 140 35, 150 25" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Emmanuel Vegher</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'emmanuel.vegher@hospital.com': {
-    signatureName: 'Emmanuel Vegher',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 35 C30 10, 45 40, 60 15 C75 35, 90 20, 110 30 C125 15, 140 35, 150 25" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Emmanuel Vegher</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'Emmanuel Vegher': {
-    signatureName: 'Emmanuel Vegher',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="180" height="50" viewBox="0 0 180 50"><path d="M15 35 C30 10, 45 40, 60 15 C75 35, 90 20, 110 30 C125 15, 140 35, 150 25" stroke="%231e3a8a" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="18" y="44" font-family="Brush Script MT, cursive, sans-serif" font-size="18" font-style="italic" fill="%231e3a8a">Emmanuel Vegher</text></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'Most Rev. Dr. C.V.C. Onaga': {
-    signatureName: 'Most Rev. Dr. C.V.C. Onaga',
-    signatureType: 'type',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="260" height="60" viewBox="0 0 260 60"><text x="10" y="40" font-family="Brush Script MT, cursive, sans-serif" font-size="26" font-style="italic" fill="%235c1a2e">+ Most Rev. C.V.C. Onaga</text><line x1="10" y1="46" x2="250" y2="46" stroke="%235c1a2e" stroke-width="1.5"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-
-  // Tunde Fashola
-  'admin': {
-    signatureName: 'Tunde Fashola',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="220" height="60" viewBox="0 0 220 60"><path d="M15 25 C30 10, 45 40, 75 15 C95 35, 115 15, 140 25 C155 35, 175 15, 195 25" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="15" y="52" font-family="Brush Script MT, cursive, sans-serif" font-size="22" font-style="italic" fill="%23047857">Tunde Fashola</text><line x1="10" y1="56" x2="200" y2="56" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'tunde.fashola': {
-    signatureName: 'Tunde Fashola',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="220" height="60" viewBox="0 0 220 60"><path d="M15 25 C30 10, 45 40, 75 15 C95 35, 115 15, 140 25 C155 35, 175 15, 195 25" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="15" y="52" font-family="Brush Script MT, cursive, sans-serif" font-size="22" font-style="italic" fill="%23047857">Tunde Fashola</text><line x1="10" y1="56" x2="200" y2="56" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  },
-  'EMP-005': {
-    signatureName: 'Tunde Fashola',
-    signatureType: 'draw',
-    signatureData: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="220" height="60" viewBox="0 0 220 60"><path d="M15 25 C30 10, 45 40, 75 15 C95 35, 115 15, 140 25 C155 35, 175 15, 195 25" stroke="%23047857" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="15" y="52" font-family="Brush Script MT, cursive, sans-serif" font-size="22" font-style="italic" fill="%23047857">Tunde Fashola</text><line x1="10" y1="56" x2="200" y2="56" stroke="%23047857" stroke-width="1.2"/></svg>',
-    updatedAt: new Date().toISOString()
-  }
-};
+const userSignatures: Record<string, { signatureData: string; signatureType: string; signatureName: string; updatedAt: string }> = {};
 
 // ─── Digital Signatures Store & PostgreSQL Table ─────────────────────────────
 async function initSignatureTable() {
@@ -5322,9 +4328,16 @@ router.delete('/timesheets/:id', async (req: Request, res: Response) => {
 // §19.3 - PAYROLL, PERFORMANCE & CPD
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Helper to generate granular employee breakdown for a payroll run
+// Helper to generate granular employee breakdown for a payroll run (excludes unpaid Adhoc / Student Postings)
 export function calculateStaffPayrollBreakdown(payPeriod: string = 'June 2026') {
-  return employees.map((emp) => {
+  const meta = loadEmployeeMetadata();
+  return employees
+    .filter((emp) => {
+      const m = meta[emp.id];
+      const excluded = Boolean(emp.excludeFromPayroll || m?.excludeFromPayroll);
+      return !excluded;
+    })
+    .map((emp) => {
     const ts = timesheets.find(t => t.empId === emp.id || t.name === `${emp.firstName} ${emp.lastName}`);
     const expectedHours = ts?.expectedHours || 176;
     const hoursWorked = ts?.hoursWorked || 176;
@@ -6435,6 +5448,9 @@ export function resetHRMemoryState(options?: { clearPersisted?: boolean }) {
     clearPersistedKey(HR_STATE_KEYS.ATTENDANCE_LOGS).catch(() => {});
     clearPersistedKey(HR_STATE_KEYS.ROSTER_SHIFTS).catch(() => {});
     clearPersistedKey(HR_STATE_KEYS.TIMESHEETS).catch(() => {});
+    clearPersistedKey(HR_STATE_KEYS.LEAVE_REQUESTS).catch(() => {});
+    clearPersistedKey(HR_STATE_KEYS.APPRAISALS).catch(() => {});
+    clearPersistedKey(HR_STATE_KEYS.EMPLOYEES_METADATA).catch(() => {});
     try {
       saveEmployeeMetadata({});
     } catch (e) {

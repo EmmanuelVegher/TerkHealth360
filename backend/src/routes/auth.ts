@@ -272,6 +272,22 @@ router.post('/login', async (req, res, next) => {
       return res.status(403).json({ message: 'Account is deactivated. Contact HR or Administrator.' });
     }
 
+    // Auto-enforce clinical posting / adhoc contract expiry date (Super Admin exempt)
+    if (user.role !== 'SUPER_ADMIN') {
+      const staffRec = await prisma.staff.findFirst({ where: { userId: user.id } }).catch(() => null);
+      if (staffRec?.employeeId) {
+        const meta = loadEmployeeMetadata();
+        const empMeta = meta[staffRec.employeeId];
+        const postingEndDate = String(empMeta?.postingEndDate || '').trim();
+        const todayIso = new Date().toISOString().slice(0, 10);
+        if (postingEndDate && /^\d{4}-\d{2}-\d{2}$/.test(postingEndDate) && todayIso > postingEndDate) {
+          return res.status(403).json({
+            message: `Your clinical posting / adhoc contract ended on ${postingEndDate}. Please contact Hospital Administration / HR to extend or renew your access.`
+          });
+        }
+      }
+    }
+
     const passwordMatch = await bcrypt.compare(password, user.passwordHash);
     if (!passwordMatch) {
       // Increment failed attempts

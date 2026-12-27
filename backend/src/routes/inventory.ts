@@ -279,6 +279,10 @@ router.get('/items', async (req: Request, res: Response) => {
   try {
     await ensureMasterCatalogueAndControlledSubstances();
     const items = await prisma.pharmacyInventoryItem.findMany({
+      where: {
+        itemCode: { not: 'EXT-PURCHASE-MED' },
+        classification: { not: 'EXTERNAL' },
+      },
       include: { batches: true },
       orderBy: { itemCode: 'asc' }
     });
@@ -311,16 +315,23 @@ router.get('/items', async (req: Request, res: Response) => {
 
 router.post('/items', authMiddleware, async (req: any, res: Response) => {
   try {
-    const { code, name, genericName, category, uom, valuationPrice, coldChain, tempRange } = req.body;
+    const {
+      code, name, genericName, category, uom, valuationPrice, coldChain, tempRange,
+      dosageForm, strength, unitsPerPack, allowSplitDispensing, baseDispensingUnit
+    } = req.body;
+    const packQty = Math.max(1, Number(unitsPerPack || 1));
     const item = await prisma.pharmacyInventoryItem.create({
       data: {
         itemCode: code,
         brandName: name,
-        genericName: genericName || 'Unknown',
+        genericName: genericName || name || 'Unknown',
         classification: category || 'General',
         unitOfMeasure: uom || 'Unit',
-        dosageForm: 'Unknown',
-        strength: 'Unknown',
+        unitsPerPack: packQty,
+        allowSplitDispensing: Boolean(allowSplitDispensing) && packQty > 1,
+        baseDispensingUnit: baseDispensingUnit || (packQty > 1 ? 'Tablet' : (uom || 'Unit')),
+        dosageForm: dosageForm || 'Tablet',
+        strength: strength || '',
         price: valuationPrice || 0,
         storageRequirements: coldChain ? tempRange : null,
       }
@@ -335,16 +346,25 @@ router.post('/items', authMiddleware, async (req: any, res: Response) => {
 router.put('/items/:id', authMiddleware, async (req: any, res: Response) => {
   try {
     const { id } = req.params;
-    const { code, name, genericName, category, uom, valuationPrice, coldChain, tempRange } = req.body;
+    const {
+      code, name, genericName, category, uom, valuationPrice, coldChain, tempRange,
+      dosageForm, strength, unitsPerPack, allowSplitDispensing, baseDispensingUnit
+    } = req.body;
+    const packQty = unitsPerPack !== undefined ? Math.max(1, Number(unitsPerPack || 1)) : undefined;
     const item = await prisma.pharmacyInventoryItem.update({
       where: { id },
       data: {
-        itemCode: code,
-        brandName: name,
-        genericName: genericName || 'Unknown',
-        classification: category || 'General',
-        unitOfMeasure: uom || 'Unit',
-        price: valuationPrice || 0,
+        ...(code !== undefined ? { itemCode: code } : {}),
+        ...(name !== undefined ? { brandName: name } : {}),
+        ...(genericName !== undefined ? { genericName } : {}),
+        ...(category !== undefined ? { classification: category } : {}),
+        ...(uom !== undefined ? { unitOfMeasure: uom } : {}),
+        ...(packQty !== undefined ? { unitsPerPack: packQty } : {}),
+        ...(allowSplitDispensing !== undefined ? { allowSplitDispensing: Boolean(allowSplitDispensing) && (packQty ?? 2) > 1 } : {}),
+        ...(baseDispensingUnit !== undefined ? { baseDispensingUnit } : {}),
+        ...(dosageForm !== undefined ? { dosageForm } : {}),
+        ...(strength !== undefined ? { strength } : {}),
+        ...(valuationPrice !== undefined ? { price: valuationPrice } : {}),
         storageRequirements: coldChain ? tempRange : null,
       }
     });
@@ -561,7 +581,7 @@ router.get('/batches', async (req: Request, res: Response) => {
 
 router.post('/batches', authMiddleware, async (req: any, res: Response) => {
   try {
-    const { itemId, warehouseId, batchNo, mfgDate, expDate, quantity, supplier } = req.body;
+    const { itemId, warehouseId, batchNo, mfgDate, expDate, quantity, supplier, receiveInPacks } = req.body;
     let supplierRecord = null;
     if (supplier) {
       supplierRecord = await prisma.pharmacySupplier.findFirst({ where: { supplierName: supplier } });
@@ -569,13 +589,18 @@ router.post('/batches', authMiddleware, async (req: any, res: Response) => {
          supplierRecord = await prisma.pharmacySupplier.create({ data: { supplierName: supplier }});
       }
     }
+    const parentItem = await prisma.pharmacyInventoryItem.findUnique({ where: { id: itemId } });
+    const packMultiplier = receiveInPacks && parentItem?.allowSplitDispensing && (parentItem.unitsPerPack || 1) > 1
+      ? Number(parentItem.unitsPerPack)
+      : 1;
+    const finalUnits = Math.max(1, Math.round(Number(quantity) * packMultiplier));
     const batch = await prisma.pharmacyStockBatch.create({
       data: {
         inventoryItemId: itemId,
         warehouseId: warehouseId || null,
         batchNumber: batchNo,
-        receivedQuantity: Number(quantity),
-        currentQuantity: Number(quantity),
+        receivedQuantity: finalUnits,
+        currentQuantity: finalUnits,
         expiryDate: new Date(expDate),
         manufacturerDate: mfgDate ? new Date(mfgDate) : null,
         supplierId: supplierRecord?.id || null,
@@ -583,9 +608,9 @@ router.post('/batches', authMiddleware, async (req: any, res: Response) => {
     });
     await prisma.pharmacyInventoryItem.update({
       where: { id: itemId },
-      data: { stockLeft: { increment: Number(quantity) } }
+      data: { stockLeft: { increment: finalUnits } }
     });
-    res.json({ success: true, data: batch });
+    res.json({ success: true, data: batch, unitsAdded: finalUnits, packMultiplier });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }

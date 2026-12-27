@@ -5,7 +5,7 @@ import {
   MenuItem, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Paper, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Alert, AlertTitle,
   LinearProgress, Divider, IconButton, Stack, Avatar, Tooltip,
-  InputAdornment, CardHeader, FormControl, InputLabel, Select, CircularProgress,
+  InputAdornment, CardHeader, FormControl, FormControlLabel, InputLabel, Select, Switch, CircularProgress,
 } from '@mui/material';
 import {
   AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
@@ -391,6 +391,9 @@ const InventorySCM = () => {
     genericName: '',
     category: 'Pharmaceuticals',
     uom: 'Pack of 100',
+    unitsPerPack: '100',
+    baseDispensingUnit: 'Tablet',
+    allowSplitDispensing: true,
     valuationPrice: '1000',
     minStock: '10',
     maxStock: '100',
@@ -403,12 +406,16 @@ const InventorySCM = () => {
   useEffect(() => {
     if (itemDialogOpen) {
       if (editingItem) {
+        const existingPack = Number(editingItem.unitsPerPack || 1);
         setItemForm({
           code: editingItem.itemCode || editingItem.code || '',
           name: editingItem.name || editingItem.brandName || '',
           genericName: editingItem.genericName || '',
           category: editingItem.category || editingItem.classification || 'Pharmaceuticals',
           uom: editingItem.uom || editingItem.unitOfMeasure || 'Pack of 100',
+          unitsPerPack: String(existingPack),
+          baseDispensingUnit: editingItem.baseDispensingUnit || (existingPack > 1 ? 'Tablet' : 'Unit'),
+          allowSplitDispensing: Boolean(editingItem.allowSplitDispensing),
           valuationPrice: String(editingItem.valuationPrice || editingItem.price || '1000'),
           minStock: String(editingItem.minStock || '10'),
           maxStock: String(editingItem.maxStock || '100'),
@@ -424,7 +431,10 @@ const InventorySCM = () => {
           name: '',
           genericName: '',
           category: 'Pharmaceuticals',
-          uom: 'Pack of 100',
+          uom: 'Pack of 10',
+          unitsPerPack: '10',
+          baseDispensingUnit: 'Tablet',
+          allowSplitDispensing: true,
           valuationPrice: '1000',
           minStock: '10',
           maxStock: '100',
@@ -596,6 +606,9 @@ const InventorySCM = () => {
       genericName: itemForm.genericName || (fd.get('genericName') as string),
       category: itemForm.category || (fd.get('category') as string),
       uom: itemForm.uom || (fd.get('uom') as string),
+      unitsPerPack: Math.max(1, Number(itemForm.unitsPerPack || 1)),
+      baseDispensingUnit: itemForm.baseDispensingUnit || 'Tablet',
+      allowSplitDispensing: Boolean(itemForm.allowSplitDispensing) && Number(itemForm.unitsPerPack || 1) > 1,
       minStock: Number(itemForm.minStock || fd.get('minStock') || 10),
       maxStock: Number(itemForm.maxStock || fd.get('maxStock') || 100),
       valuationPrice: Number(itemForm.valuationPrice || fd.get('valuationPrice') || 1000),
@@ -841,6 +854,9 @@ const InventorySCM = () => {
       genericName: extractedDrug.genericName || '',
       category: extractedDrug.category || 'Pharmaceuticals',
       uom: extractedDrug.uom || 'Pack of 100',
+      unitsPerPack: String(extractedDrug.unitsPerPack || 10),
+      baseDispensingUnit: extractedDrug.baseDispensingUnit || 'Tablet',
+      allowSplitDispensing: Boolean(extractedDrug.allowSplitDispensing ?? true),
       valuationPrice: String(extractedDrug.valuationPrice || '1000'),
       minStock: String(extractedDrug.minStock || '10'),
       maxStock: String(extractedDrug.maxStock || '100'),
@@ -3700,19 +3716,29 @@ const InventorySCM = () => {
               <Grid item xs={6}>
                 <TextField
                   select
-                  label="Unit of Measure"
+                  label="Unit of Measure (Pack / Container)"
                   name="uom"
                   size="small"
                   fullWidth
                   value={itemForm.uom}
-                  onChange={e => setItemForm({ ...itemForm, uom: e.target.value })}
+                  onChange={e => {
+                    const nextUom = e.target.value;
+                    const m = nextUom.match(/pack of (\d+)/i);
+                    const inferredUnits = m ? Number(m[1]) : /card/i.test(nextUom) ? 10 : 1;
+                    setItemForm({
+                      ...itemForm,
+                      uom: nextUom,
+                      unitsPerPack: String(inferredUnits),
+                      allowSplitDispensing: inferredUnits > 1,
+                    });
+                  }}
                 >
                   {UOM_OPTIONS.map(u => <MenuItem key={u} value={u}>{u}</MenuItem>)}
                 </TextField>
               </Grid>
               <Grid item xs={6}>
                 <TextField
-                  label="Valuation Unit Price (₦) *"
+                  label="Pack / Unit Selling Price (₦) *"
                   name="valuationPrice"
                   type="number"
                   size="small"
@@ -3722,6 +3748,61 @@ const InventorySCM = () => {
                   onChange={e => setItemForm({ ...itemForm, valuationPrice: e.target.value })}
                 />
               </Grid>
+              <Grid item xs={4}>
+                <TextField
+                  label="Qty Inside Pack/Card"
+                  type="number"
+                  size="small"
+                  fullWidth
+                  inputProps={{ min: 1 }}
+                  value={itemForm.unitsPerPack}
+                  onChange={e => setItemForm({ ...itemForm, unitsPerPack: e.target.value })}
+                  helperText="e.g. 10 tabs/card, 24/pack"
+                />
+              </Grid>
+              <Grid item xs={4}>
+                <TextField
+                  select
+                  label="Inner Dispensing Unit"
+                  size="small"
+                  fullWidth
+                  value={itemForm.baseDispensingUnit}
+                  onChange={e => setItemForm({ ...itemForm, baseDispensingUnit: e.target.value })}
+                >
+                  {['Tablet', 'Capsule', 'Vial', 'Ampoule', 'Bottle', 'Sachet', 'Tube', 'Unit'].map(u => (
+                    <MenuItem key={u} value={u}>{u}</MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              <Grid item xs={4} sx={{ display: 'flex', alignItems: 'center' }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      checked={itemForm.allowSplitDispensing && Number(itemForm.unitsPerPack || 1) > 1}
+                      disabled={Number(itemForm.unitsPerPack || 1) <= 1}
+                      onChange={e => setItemForm({ ...itemForm, allowSplitDispensing: e.target.checked })}
+                    />
+                  }
+                  label={<Typography variant="caption" fontWeight={700}>Allow Loose Split</Typography>}
+                />
+              </Grid>
+              {Number(itemForm.unitsPerPack || 1) > 1 && (
+                <Grid item xs={12}>
+                  <Alert severity={itemForm.allowSplitDispensing ? 'success' : 'info'} sx={{ py: 0.3, borderRadius: 2 }}>
+                    {itemForm.allowSplitDispensing ? (
+                      <>
+                        <strong>Loose Dispensing Enabled:</strong> 1 {itemForm.uom} = <strong>{itemForm.unitsPerPack} {itemForm.baseDispensingUnit}s</strong> ·
+                        Auto Unit Price = <strong>₦{Math.round((Number(itemForm.valuationPrice) || 0) / Math.max(1, Number(itemForm.unitsPerPack) || 1)).toLocaleString()} / {itemForm.baseDispensingUnit}</strong> (prorated automatically for OPD/IPD day-based prescriptions).
+                      </>
+                    ) : (
+                      <>
+                        <strong>Whole-Pack Only:</strong> Dispensed & billed as sealed full <strong>{itemForm.uom}</strong> ({itemForm.unitsPerPack} {itemForm.baseDispensingUnit}s inside) at <strong>₦{(Number(itemForm.valuationPrice) || 0).toLocaleString()}</strong>.
+                      </>
+                    )}
+                  </Alert>
+                </Grid>
+              )}
               <Grid item xs={6}>
                 <TextField
                   label="Min Stock Alert Level"

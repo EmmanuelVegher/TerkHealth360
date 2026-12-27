@@ -2025,6 +2025,9 @@ model PharmacyInventoryItem {
   supplierPreferred   String?
   storageRequirements String?
   unitOfMeasure       String
+  unitsPerPack        Int                              @default(1) @map("units_per_pack")
+  allowSplitDispensing Boolean                         @default(false) @map("allow_split_dispensing")
+  baseDispensingUnit  String                           @default("Unit") @map("base_dispensing_unit")
   classification      String                           @default("PRESCRIPTION")
   price               Decimal                          @default(0) @db.Decimal(12, 2)
   requiresFasting     Boolean                          @default(false)

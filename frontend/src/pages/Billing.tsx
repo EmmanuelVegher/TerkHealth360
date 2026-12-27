@@ -152,12 +152,50 @@ const Billing = () => {
   const [newCatName, setNewCatName] = useState('');
   const [newCatFee, setNewCatFee] = useState('');
   const [openAddCat, setOpenAddCat] = useState(false);
+  const [editingRegCatCode, setEditingRegCatCode] = useState<string | null>(null);
+  const [chargeMasterSearch, setChargeMasterSearch] = useState('');
+  const [chargeMasterPage, setChargeMasterPage] = useState(0);
+  const [chargeMasterRowsPerPage, setChargeMasterRowsPerPage] = useState(15);
+  const [addSvcForm, setAddSvcForm] = useState({
+    code: '',
+    name: '',
+    category: 'Consultation',
+    unit: 'Per Visit',
+    basePrice: '',
+    nhiaPrice: '',
+    hmoPrice: '',
+    vat: '0',
+    standardCode: '',
+    unitsPerPack: '1',
+    baseDispensingUnit: 'Tablet',
+    allowSplitDispensing: false,
+  });
+  const [dictQuery, setDictQuery] = useState('');
+  const [dictOptions, setDictOptions] = useState<any[]>([]);
+  const [dictLoading, setDictLoading] = useState(false);
+
+  // Hydrate Registration Categories from PostgreSQL so edits sync across all workstations & backups
+  useEffect(() => {
+    api.get('/billing/registration-categories')
+      .then((res) => {
+        if (Array.isArray(res.data?.data) && res.data.data.length > 0) {
+          setRegCategories(res.data.data);
+          localStorage.setItem('registration_categories', JSON.stringify(res.data.data));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const persistRegCategoriesToDb = (updated: any[]) => {
+    localStorage.setItem('registration_categories', JSON.stringify(updated));
+    api.put('/billing/registration-categories', { categories: updated }).catch(() => {});
+  };
 
   const handleUpdateRegFee = (code: string, feeStr: string) => {
     const fee = parseFloat(feeStr) || 0;
     const updated = regCategories.map((c: any) => (c.code === code ? { ...c, fee } : c));
     setRegCategories(updated);
-    localStorage.setItem('registration_categories', JSON.stringify(updated));
+    persistRegCategoriesToDb(updated);
     enqueueSnackbar('Registration fee updated', { variant: 'success' });
   };
 
@@ -167,14 +205,26 @@ const Billing = () => {
       return;
     }
     const cleanCode = newCatCode.trim().toUpperCase().replace(/\s+/g, '_');
-    const updated = [...regCategories, { code: cleanCode, name: newCatName.trim(), fee: parseFloat(newCatFee) || 0 }];
+    const feeVal = parseFloat(newCatFee) || 0;
+    let updated: any[];
+    if (editingRegCatCode) {
+      updated = regCategories.map((c: any) =>
+        c.code === editingRegCatCode
+          ? { ...c, code: cleanCode, name: newCatName.trim(), fee: feeVal }
+          : c
+      );
+      enqueueSnackbar('Registration category updated', { variant: 'success' });
+    } else {
+      updated = [...regCategories, { code: cleanCode, name: newCatName.trim(), fee: feeVal }];
+      enqueueSnackbar('Registration category added', { variant: 'success' });
+    }
     setRegCategories(updated);
-    localStorage.setItem('registration_categories', JSON.stringify(updated));
+    persistRegCategoriesToDb(updated);
     setNewCatCode('');
     setNewCatName('');
     setNewCatFee('');
+    setEditingRegCatCode(null);
     setOpenAddCat(false);
-    enqueueSnackbar('Registration category added', { variant: 'success' });
   };
 
   const handleDeleteRegCategory = (code: string) => {
@@ -184,7 +234,7 @@ const Billing = () => {
     }
     const updated = regCategories.filter((c: any) => c.code !== code);
     setRegCategories(updated);
-    localStorage.setItem('registration_categories', JSON.stringify(updated));
+    persistRegCategoriesToDb(updated);
     enqueueSnackbar('Registration category deleted', { variant: 'info' });
   };
 
@@ -311,6 +361,32 @@ const Billing = () => {
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
   const [chargeItemDialogOpen, setChargeItemDialogOpen] = useState(false);
+
+  // Live Data Dictionary search when adding Laboratory, Pharmacy, or Radiology services in Charge Master
+  useEffect(() => {
+    const syncable = ['Laboratory', 'Pharmacy', 'Radiology'].includes(addSvcForm.category);
+    if (!chargeItemDialogOpen || !syncable) {
+      setDictOptions([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setDictLoading(true);
+      try {
+        const sys = addSvcForm.category === 'Laboratory' ? 'LOINC' : addSvcForm.category === 'Pharmacy' ? 'ATC' : 'ALL';
+        const params: any = { limit: 20 };
+        if (dictQuery.trim()) params.search = dictQuery.trim();
+        if (sys !== 'ALL') params.system = sys;
+        const res = await api.get('/terminology/concepts', { params });
+        const list = res.data?.data || res.data?.concepts || (Array.isArray(res.data) ? res.data : []);
+        setDictOptions(Array.isArray(list) ? list : []);
+      } catch {
+        setDictOptions([]);
+      } finally {
+        setDictLoading(false);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [chargeItemDialogOpen, addSvcForm.category, dictQuery]);
   const [editChargeItemDialogOpen, setEditChargeItemDialogOpen] = useState(false);
   const [editingChargeItem, setEditingChargeItem] = useState<any>(null);
   const [chargeItemForm, setChargeItemForm] = useState({
@@ -4393,9 +4469,27 @@ const Billing = () => {
       ...chargeMaster.filter((cm: any) => !existingCodes.has(cm.code))
     ];
 
-    const filteredMasterList = selectedCategoryFilter === 'All'
+    const categoryFilteredList = selectedCategoryFilter === 'All'
       ? combinedMasterList
       : combinedMasterList.filter((item: any) => item.category === selectedCategoryFilter);
+
+    const searchQuery = chargeMasterSearch.trim().toLowerCase();
+    const filteredMasterList = searchQuery
+      ? categoryFilteredList.filter((item: any) =>
+          String(item.code || '').toLowerCase().includes(searchQuery) ||
+          String(item.name || '').toLowerCase().includes(searchQuery) ||
+          String(item.category || '').toLowerCase().includes(searchQuery) ||
+          String(item.unit || '').toLowerCase().includes(searchQuery) ||
+          String(item.donorProgramme || '').toLowerCase().includes(searchQuery)
+        )
+      : categoryFilteredList;
+
+    const maxPage = Math.max(0, Math.ceil(filteredMasterList.length / chargeMasterRowsPerPage) - 1);
+    const safeChargeMasterPage = Math.min(chargeMasterPage, maxPage);
+    const paginatedMasterList = filteredMasterList.slice(
+      safeChargeMasterPage * chargeMasterRowsPerPage,
+      safeChargeMasterPage * chargeMasterRowsPerPage + chargeMasterRowsPerPage
+    );
 
     return (
       <Box>
@@ -4425,7 +4519,13 @@ const Billing = () => {
                   variant="outlined"
                   size="small"
                   startIcon={<Add />}
-                  onClick={() => setOpenAddCat(true)}
+                  onClick={() => {
+                    setEditingRegCatCode(null);
+                    setNewCatCode('');
+                    setNewCatName('');
+                    setNewCatFee('');
+                    setOpenAddCat(true);
+                  }}
                   sx={{ borderRadius: 2 }}
                 >
                   Add Reg Category
@@ -4457,7 +4557,7 @@ const Billing = () => {
 
             {/* Category Filter Cards */}
             <Grid container spacing={1.5} sx={{ mb: 3 }}>
-              {['All', 'Registration', 'Consultation', 'Laboratory', 'Radiology', 'Theatre', 'Maternity', 'Admission', 'Emergency', 'ART Programme'].map(cat => {
+              {['All', 'Registration', 'Consultation', 'Laboratory', 'Radiology', 'Pharmacy', 'Theatre', 'Maternity', 'Admission', 'Emergency', 'ART Programme'].map(cat => {
                 const count = cat === 'All'
                   ? combinedMasterList.length
                   : combinedMasterList.filter(c => c.category === cat).length;
@@ -4465,7 +4565,10 @@ const Billing = () => {
                 return (
                   <Grid item xs={6} sm={4} md={2.4} key={cat}>
                     <Card
-                      onClick={() => setSelectedCategoryFilter(cat)}
+                      onClick={() => {
+                        setSelectedCategoryFilter(cat);
+                        setChargeMasterPage(0);
+                      }}
                       sx={{
                         textAlign: 'center',
                         p: 1.5,
@@ -4486,6 +4589,47 @@ const Billing = () => {
               })}
             </Grid>
 
+            {/* Search Bar & Results Summary */}
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, mb: 2, flexWrap: 'wrap' }}>
+              <TextField
+                size="small"
+                placeholder="Search bills by code, service name, category, or unit..."
+                value={chargeMasterSearch}
+                onChange={(e) => {
+                  setChargeMasterSearch(e.target.value);
+                  setChargeMasterPage(0);
+                }}
+                sx={{ minWidth: { xs: '100%', sm: 380 }, bgcolor: '#ffffff', borderRadius: 2 }}
+                InputProps={{
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <Search fontSize="small" color="action" />
+                    </InputAdornment>
+                  ),
+                  endAdornment: chargeMasterSearch ? (
+                    <InputAdornment position="end">
+                      <IconButton
+                        size="small"
+                        onClick={() => {
+                          setChargeMasterSearch('');
+                          setChargeMasterPage(0);
+                        }}
+                      >
+                        <Cancel fontSize="small" />
+                      </IconButton>
+                    </InputAdornment>
+                  ) : null,
+                }}
+              />
+              <Chip
+                size="small"
+                variant="outlined"
+                color="primary"
+                label={`Showing ${filteredMasterList.length === 0 ? 0 : safeChargeMasterPage * chargeMasterRowsPerPage + 1}–${Math.min((safeChargeMasterPage + 1) * chargeMasterRowsPerPage, filteredMasterList.length)} of ${filteredMasterList.length} billable items`}
+                sx={{ fontWeight: 700 }}
+              />
+            </Box>
+
             {/* Unified Table */}
             <TableContainer component={Paper} sx={{ borderRadius: 2, boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
               <Table size="small">
@@ -4497,10 +4641,26 @@ const Billing = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {filteredMasterList.map((item: any) => (
+                  {paginatedMasterList.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={11} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                        No billable items match "{chargeMasterSearch}"{selectedCategoryFilter !== 'All' ? ` in ${selectedCategoryFilter}` : ''}.
+                      </TableCell>
+                    </TableRow>
+                  ) : paginatedMasterList.map((item: any) => (
                     <TableRow key={item.id || item.code} hover sx={{ '&:hover': { bgcolor: '#f0f4ff' } }}>
                       <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.8rem', color: SECONDARY, fontWeight: 700 }}>{item.code}</TableCell>
-                      <TableCell sx={{ fontWeight: 600 }}>{item.name}</TableCell>
+                      <TableCell sx={{ fontWeight: 600 }}>
+                        {item.name}
+                        {item.linkedDepartment && (
+                          <Typography variant="caption" sx={{ display: 'block', fontSize: '0.67rem', color: TEAL, fontWeight: 700 }}>
+                            Synced: {item.linkedDepartment}
+                            {item.category === 'Pharmacy' && item.stockLeft !== undefined ? ` · Stock: ${item.stockLeft}` : ''}
+                            {item.loincCode ? ` · LOINC ${item.loincCode}` : ''}
+                            {item.atcCode ? ` · ATC ${item.atcCode}` : ''}
+                          </Typography>
+                        )}
+                      </TableCell>
                       <TableCell>
                         <Chip
                           label={item.category}
@@ -4515,11 +4675,25 @@ const Billing = () => {
                           sx={{ fontSize: '0.7rem', fontWeight: 700 }}
                         />
                       </TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>{formatNGN(item.basePrice)}</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>
+                        {formatNGN(item.basePrice)}
+                        {item.category === 'Pharmacy' && item.allowSplitDispensing && (item.unitsPerPack || 1) > 1 && (
+                          <Typography variant="caption" sx={{ display: 'block', fontSize: '0.67rem', color: TEAL, fontWeight: 700 }}>
+                            {formatNGN(item.perUnitPrice || Math.round(item.basePrice / item.unitsPerPack))} / {item.baseDispensingUnit || 'Tablet'}
+                          </Typography>
+                        )}
+                      </TableCell>
                       <TableCell sx={{ color: TEAL }}>{formatNGN(item.nhiaPrice)}</TableCell>
                       <TableCell sx={{ color: PURPLE }}>{formatNGN(item.hmoPrice)}</TableCell>
                       <TableCell>{item.vat || 0}%</TableCell>
-                      <TableCell sx={{ fontSize: '0.75rem' }}>{item.unit}</TableCell>
+                      <TableCell sx={{ fontSize: '0.75rem' }}>
+                        {item.unit}
+                        {item.category === 'Pharmacy' && (item.unitsPerPack || 1) > 1 && (
+                          <Typography variant="caption" sx={{ display: 'block', fontSize: '0.66rem', color: 'text.secondary' }}>
+                            {item.unitsPerPack} {item.baseDispensingUnit || 'Tab'}s/{item.unit} {item.allowSplitDispensing ? '(Split)' : '(Full)'}
+                          </Typography>
+                        )}
+                      </TableCell>
                       <TableCell>
                         {item.donorFunded ? <Chip label={item.donorProgramme || 'Donor'} size="small" color="warning" sx={{ fontSize: '0.65rem' }} /> : <Typography variant="caption" color="text.secondary">—</Typography>}
                       </TableCell>
@@ -4528,9 +4702,28 @@ const Billing = () => {
                       </TableCell>
                       <TableCell>
                         {item.isRegCat ? (
-                          <IconButton size="small" color="error" onClick={() => handleDeleteRegCategory(item.code)}>
-                            <Delete fontSize="small" />
-                          </IconButton>
+                          <Stack direction="row" spacing={0.5}>
+                            <Tooltip title="Edit Registration Fee & Details">
+                              <IconButton
+                                size="small"
+                                color="primary"
+                                onClick={() => {
+                                  setEditingRegCatCode(item.code);
+                                  setNewCatCode(item.code);
+                                  setNewCatName(item.rawCat?.name || item.name.replace(/\s*Registration Fee$/i, ''));
+                                  setNewCatFee(String(item.rawCat?.fee ?? item.basePrice ?? 0));
+                                  setOpenAddCat(true);
+                                }}
+                              >
+                                <Edit fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                            <Tooltip title="Delete Registration Category">
+                              <IconButton size="small" color="error" onClick={() => handleDeleteRegCategory(item.code)}>
+                                <Delete fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          </Stack>
                         ) : item.isConsultSvc ? (
                           <Stack direction="row" spacing={0.5}>
                             <IconButton size="small" color="primary" onClick={() => {
@@ -4552,8 +4745,11 @@ const Billing = () => {
                                   nhiaPrice: String(item.nhiaPrice || 0),
                                   hmoPrice: String(item.hmoPrice || 0),
                                   vat: String(item.vat || 0),
-                                  unit: item.unit || 'Per Item'
-                                });
+                                  unit: item.unit || 'Per Item',
+                                  unitsPerPack: String(item.unitsPerPack || 1),
+                                  baseDispensingUnit: item.baseDispensingUnit || 'Tablet',
+                                  allowSplitDispensing: Boolean(item.allowSplitDispensing),
+                                } as any);
                                 setEditChargeItemDialogOpen(true);
                               }}>
                                 <Edit fontSize="small" />
@@ -4571,6 +4767,18 @@ const Billing = () => {
                   ))}
                 </TableBody>
               </Table>
+              <TablePagination
+                component="div"
+                count={filteredMasterList.length}
+                page={safeChargeMasterPage}
+                onPageChange={(_, newPage) => setChargeMasterPage(newPage)}
+                rowsPerPage={chargeMasterRowsPerPage}
+                onRowsPerPageChange={(e) => {
+                  setChargeMasterRowsPerPage(parseInt(e.target.value, 10));
+                  setChargeMasterPage(0);
+                }}
+                rowsPerPageOptions={[10, 15, 25, 50, 100]}
+              />
             </TableContainer>
           </Box>
         )}
@@ -5108,23 +5316,245 @@ const Billing = () => {
         </DialogActions>
       </Dialog>
 
-      {/* ── Charge Item Dialog ── */}
+      {/* ── Charge Item Dialog (Two-Way Sync + Data Dictionary Autocomplete) ── */}
       <Dialog open={chargeItemDialogOpen} onClose={() => setChargeItemDialogOpen(false)} maxWidth="sm" fullWidth>
-        <form onSubmit={async (e) => { e.preventDefault(); const fd = new FormData(e.currentTarget); await api.post('/billing/charge-master', { code: fd.get('code'), name: fd.get('name'), category: fd.get('category'), basePrice: Number(fd.get('basePrice')), nhiaPrice: Number(fd.get('nhiaPrice')), hmoPrice: Number(fd.get('hmoPrice')), vat: Number(fd.get('vat')), unit: fd.get('unit') }); enqueueSnackbar('Service added to Charge Master', { variant: 'success' }); setChargeItemDialogOpen(false); fetchAll(); }}>
+        <form onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            const base = Number(addSvcForm.basePrice) || 0;
+            const res = await api.post('/billing/charge-master', {
+              code: addSvcForm.code,
+              name: addSvcForm.name,
+              category: addSvcForm.category,
+              basePrice: base,
+              nhiaPrice: Number(addSvcForm.nhiaPrice || Math.round(base * 0.7)),
+              hmoPrice: Number(addSvcForm.hmoPrice || Math.round(base * 0.85)),
+              vat: Number(addSvcForm.vat || 0),
+              unit: addSvcForm.unit || 'Per Visit',
+              standardCode: addSvcForm.standardCode || undefined,
+              unitsPerPack: Number(addSvcForm.unitsPerPack || 1),
+              baseDispensingUnit: addSvcForm.baseDispensingUnit || 'Tablet',
+              allowSplitDispensing: Boolean(addSvcForm.allowSplitDispensing),
+            });
+            enqueueSnackbar(res.data?.message || 'Service added to Charge Master', { variant: 'success' });
+            setAddSvcForm({ code: '', name: '', category: 'Consultation', unit: 'Per Visit', basePrice: '', nhiaPrice: '', hmoPrice: '', vat: '0', standardCode: '', unitsPerPack: '1', baseDispensingUnit: 'Tablet', allowSplitDispensing: false });
+            setDictQuery('');
+            setChargeItemDialogOpen(false);
+            fetchAll();
+          } catch (err: any) {
+            enqueueSnackbar(err.response?.data?.message || 'Failed to add service to Charge Master', { variant: 'error' });
+          }
+        }}>
           <DialogTitle sx={{ fontWeight: 800 }}>Add Service to Charge Master</DialogTitle>
           <DialogContent dividers>
             <Grid container spacing={2}>
-              <Grid item xs={6}><TextField label="Billing Code" name="code" size="small" fullWidth required placeholder="e.g. LAB-HIV001" /></Grid>
-              <Grid item xs={6}><TextField label="Service Name" name="name" size="small" fullWidth required /></Grid>
-              <Grid item xs={6}><TextField select label="Category" name="category" size="small" fullWidth defaultValue="Consultation">{['Mortuary & Pathology', 'Consultation', 'Laboratory', 'Radiology', 'Theatre', 'Pharmacy', 'Admission', 'Emergency', 'Transport', 'Medical Documentation', 'General'].map(c => <MenuItem key={c} value={c}>{c}</MenuItem>)}</TextField></Grid>
-              <Grid item xs={6}><TextField label="Unit" name="unit" size="small" fullWidth defaultValue="Per Visit" /></Grid>
-              <Grid item xs={4}><TextField label="Base Price (₦)" name="basePrice" size="small" type="number" fullWidth required inputProps={{ step: '100' }} /></Grid>
-              <Grid item xs={4}><TextField label="NHIA Price (₦)" name="nhiaPrice" size="small" type="number" fullWidth inputProps={{ step: '100' }} defaultValue="0" /></Grid>
-              <Grid item xs={4}><TextField label="HMO Price (₦)" name="hmoPrice" size="small" type="number" fullWidth inputProps={{ step: '100' }} defaultValue="0" /></Grid>
-              <Grid item xs={6}><TextField label="VAT (%)" name="vat" size="small" type="number" fullWidth defaultValue="0" inputProps={{ step: '0.5' }} /></Grid>
+              <Grid item xs={6}>
+                <TextField
+                  select
+                  label="Category"
+                  size="small"
+                  fullWidth
+                  value={addSvcForm.category}
+                  onChange={(e) => {
+                    const cat = e.target.value;
+                    const defaultUnit = cat === 'Laboratory' ? 'Per Test' : cat === 'Radiology' ? 'Per Study' : cat === 'Pharmacy' ? 'Unit' : 'Per Visit';
+                    setAddSvcForm(prev => ({ ...prev, category: cat, unit: defaultUnit }));
+                    setDictQuery('');
+                  }}
+                >
+                  {['Mortuary & Pathology', 'Consultation', 'Laboratory', 'Radiology', 'Theatre', 'Pharmacy', 'Admission', 'Emergency', 'Transport', 'Medical Documentation', 'General'].map(c => (
+                    <MenuItem key={c} value={c}>{c}</MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              <Grid item xs={6}>
+                <TextField
+                  label="Unit"
+                  size="small"
+                  fullWidth
+                  value={addSvcForm.unit}
+                  onChange={(e) => setAddSvcForm(prev => ({ ...prev, unit: e.target.value }))}
+                />
+              </Grid>
+
+              {['Laboratory', 'Pharmacy', 'Radiology'].includes(addSvcForm.category) && (
+                <>
+                  <Grid item xs={12}>
+                    <Alert severity="success" sx={{ py: 0.4, borderRadius: 2 }}>
+                      <strong>Two-Way Department Sync Active:</strong> Saving this <strong>{addSvcForm.category}</strong> item will automatically create/update it in the live{' '}
+                      <strong>
+                        {addSvcForm.category === 'Laboratory'
+                          ? 'Laboratory Test Catalog (LIMS)'
+                          : addSvcForm.category === 'Pharmacy'
+                            ? 'Pharmacy Medication Catalog (Inventory)'
+                            : 'Radiology Imaging Catalog (PACS)'}
+                      </strong>.
+                    </Alert>
+                  </Grid>
+                  <Grid item xs={12}>
+                    <Autocomplete
+                      freeSolo
+                      options={dictOptions}
+                      loading={dictLoading}
+                      getOptionLabel={(opt: any) => typeof opt === 'string' ? opt : `${opt.display || opt.name} (${opt.system || 'STD'}: ${opt.code})`}
+                      onInputChange={(_, val) => setDictQuery(val)}
+                      onChange={(_, val: any) => {
+                        if (val && typeof val === 'object') {
+                          const prefix = addSvcForm.category === 'Laboratory' ? 'LAB' : addSvcForm.category === 'Pharmacy' ? 'PHM' : 'RAD';
+                          const slug = String(val.code || val.display || '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 14).toUpperCase();
+                          setAddSvcForm(prev => ({
+                            ...prev,
+                            name: val.display || prev.name,
+                            code: prev.code || `${prefix}-${slug}`,
+                            standardCode: val.code || '',
+                          }));
+                        }
+                      }}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          size="small"
+                          label={`Search Data Dictionary (${addSvcForm.category === 'Laboratory' ? 'LOINC Lab Tests' : addSvcForm.category === 'Pharmacy' ? 'WHO ATC Drugs' : 'Standard Imaging Terms'})`}
+                          placeholder="Type to search standardized names (optional — or type custom below)..."
+                        />
+                      )}
+                    />
+                  </Grid>
+                </>
+              )}
+
+              <Grid item xs={6}>
+                <TextField
+                  label="Billing Code"
+                  size="small"
+                  fullWidth
+                  required
+                  placeholder={addSvcForm.category === 'Laboratory' ? 'e.g. LAB-HIV001' : addSvcForm.category === 'Pharmacy' ? 'e.g. PHM-AMOX500' : 'e.g. SRV-001'}
+                  value={addSvcForm.code}
+                  onChange={(e) => setAddSvcForm(prev => ({ ...prev, code: e.target.value.toUpperCase() }))}
+                />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField
+                  label="Service Name"
+                  size="small"
+                  fullWidth
+                  required
+                  value={addSvcForm.name}
+                  onChange={(e) => setAddSvcForm(prev => ({ ...prev, name: e.target.value }))}
+                />
+              </Grid>
+              <Grid item xs={4}>
+                <TextField
+                  label="Base Price (₦)"
+                  size="small"
+                  type="number"
+                  fullWidth
+                  required
+                  inputProps={{ step: '100' }}
+                  value={addSvcForm.basePrice}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    const num = Number(v) || 0;
+                    setAddSvcForm(prev => ({
+                      ...prev,
+                      basePrice: v,
+                      nhiaPrice: String(Math.round(num * 0.7)),
+                      hmoPrice: String(Math.round(num * 0.85)),
+                    }));
+                  }}
+                />
+              </Grid>
+              <Grid item xs={4}>
+                <TextField
+                  label="NHIA Price (₦)"
+                  size="small"
+                  type="number"
+                  fullWidth
+                  inputProps={{ step: '100' }}
+                  value={addSvcForm.nhiaPrice}
+                  onChange={(e) => setAddSvcForm(prev => ({ ...prev, nhiaPrice: e.target.value }))}
+                />
+              </Grid>
+              <Grid item xs={4}>
+                <TextField
+                  label="HMO Price (₦)"
+                  size="small"
+                  type="number"
+                  fullWidth
+                  inputProps={{ step: '100' }}
+                  value={addSvcForm.hmoPrice}
+                  onChange={(e) => setAddSvcForm(prev => ({ ...prev, hmoPrice: e.target.value }))}
+                />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField
+                  label="VAT (%)"
+                  size="small"
+                  type="number"
+                  fullWidth
+                  inputProps={{ step: '0.5' }}
+                  value={addSvcForm.vat}
+                  onChange={(e) => setAddSvcForm(prev => ({ ...prev, vat: e.target.value }))}
+                />
+              </Grid>
+              {addSvcForm.category === 'Pharmacy' && (
+                <>
+                  <Grid item xs={4}>
+                    <TextField
+                      label="Qty Inside Pack/Card"
+                      size="small"
+                      type="number"
+                      fullWidth
+                      inputProps={{ min: 1 }}
+                      value={addSvcForm.unitsPerPack}
+                      onChange={(e) => setAddSvcForm(prev => ({ ...prev, unitsPerPack: e.target.value }))}
+                    />
+                  </Grid>
+                  <Grid item xs={4}>
+                    <TextField
+                      select
+                      label="Inner Unit"
+                      size="small"
+                      fullWidth
+                      value={addSvcForm.baseDispensingUnit}
+                      onChange={(e) => setAddSvcForm(prev => ({ ...prev, baseDispensingUnit: e.target.value }))}
+                    >
+                      {['Tablet', 'Capsule', 'Vial', 'Ampoule', 'Bottle', 'Sachet', 'Unit'].map(u => <MenuItem key={u} value={u}>{u}</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={4} sx={{ display: 'flex', alignItems: 'center' }}>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          size="small"
+                          checked={addSvcForm.allowSplitDispensing && Number(addSvcForm.unitsPerPack || 1) > 1}
+                          disabled={Number(addSvcForm.unitsPerPack || 1) <= 1}
+                          onChange={(e) => setAddSvcForm(prev => ({ ...prev, allowSplitDispensing: e.target.checked }))}
+                        />
+                      }
+                      label={<Typography variant="caption" fontWeight={700}>Allow Split</Typography>}
+                    />
+                  </Grid>
+                </>
+              )}
+              {['Laboratory', 'Pharmacy'].includes(addSvcForm.category) && (
+                <Grid item xs={6}>
+                  <TextField
+                    label={addSvcForm.category === 'Laboratory' ? 'LOINC Code (Optional)' : 'WHO ATC Code (Optional)'}
+                    size="small"
+                    fullWidth
+                    value={addSvcForm.standardCode}
+                    onChange={(e) => setAddSvcForm(prev => ({ ...prev, standardCode: e.target.value }))}
+                  />
+                </Grid>
+              )}
             </Grid>
           </DialogContent>
-          <DialogActions><Button onClick={() => setChargeItemDialogOpen(false)}>Cancel</Button><Button type="submit" variant="contained">Add Service</Button></DialogActions>
+          <DialogActions>
+            <Button onClick={() => setChargeItemDialogOpen(false)}>Cancel</Button>
+            <Button type="submit" variant="contained">Add & Sync Service</Button>
+          </DialogActions>
         </form>
       </Dialog>
 
@@ -5141,7 +5571,12 @@ const Billing = () => {
               nhiaPrice: Number(chargeItemForm.nhiaPrice),
               hmoPrice: Number(chargeItemForm.hmoPrice),
               vat: Number(chargeItemForm.vat),
-              unit: chargeItemForm.unit
+              unit: chargeItemForm.unit,
+              ...(chargeItemForm.category === 'Pharmacy' ? {
+                unitsPerPack: Math.max(1, Number((chargeItemForm as any).unitsPerPack || 1)),
+                baseDispensingUnit: (chargeItemForm as any).baseDispensingUnit || 'Tablet',
+                allowSplitDispensing: Boolean((chargeItemForm as any).allowSplitDispensing),
+              } : {}),
             });
             enqueueSnackbar('Charge Master item updated successfully', { variant: 'success' });
             setEditChargeItemDialogOpen(false);
@@ -5161,6 +5596,46 @@ const Billing = () => {
               <Grid item xs={4}><TextField label="NHIA Price (₦)" value={chargeItemForm.nhiaPrice} onChange={e => setChargeItemForm(prev => ({ ...prev, nhiaPrice: e.target.value }))} size="small" type="number" fullWidth inputProps={{ step: '100' }} /></Grid>
               <Grid item xs={4}><TextField label="HMO Price (₦)" value={chargeItemForm.hmoPrice} onChange={e => setChargeItemForm(prev => ({ ...prev, hmoPrice: e.target.value }))} size="small" type="number" fullWidth inputProps={{ step: '100' }} /></Grid>
               <Grid item xs={6}><TextField label="VAT (%)" value={chargeItemForm.vat} onChange={e => setChargeItemForm(prev => ({ ...prev, vat: e.target.value }))} size="small" type="number" fullWidth inputProps={{ step: '0.5' }} /></Grid>
+              {chargeItemForm.category === 'Pharmacy' && (
+                <>
+                  <Grid item xs={4}>
+                    <TextField
+                      label="Qty Inside Pack/Card"
+                      size="small"
+                      type="number"
+                      fullWidth
+                      inputProps={{ min: 1 }}
+                      value={(chargeItemForm as any).unitsPerPack ?? '1'}
+                      onChange={e => setChargeItemForm(prev => ({ ...prev, unitsPerPack: e.target.value } as any))}
+                    />
+                  </Grid>
+                  <Grid item xs={4}>
+                    <TextField
+                      select
+                      label="Inner Unit"
+                      size="small"
+                      fullWidth
+                      value={(chargeItemForm as any).baseDispensingUnit || 'Tablet'}
+                      onChange={e => setChargeItemForm(prev => ({ ...prev, baseDispensingUnit: e.target.value } as any))}
+                    >
+                      {['Tablet', 'Capsule', 'Vial', 'Ampoule', 'Bottle', 'Sachet', 'Unit'].map(u => <MenuItem key={u} value={u}>{u}</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={4} sx={{ display: 'flex', alignItems: 'center' }}>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          size="small"
+                          checked={Boolean((chargeItemForm as any).allowSplitDispensing) && Number((chargeItemForm as any).unitsPerPack || 1) > 1}
+                          disabled={Number((chargeItemForm as any).unitsPerPack || 1) <= 1}
+                          onChange={e => setChargeItemForm(prev => ({ ...prev, allowSplitDispensing: e.target.checked } as any))}
+                        />
+                      }
+                      label={<Typography variant="caption" fontWeight={700}>Allow Split</Typography>}
+                    />
+                  </Grid>
+                </>
+              )}
             </Grid>
           </DialogContent>
           <DialogActions>
@@ -5841,9 +6316,11 @@ const Billing = () => {
         </DialogActions>
       </Dialog>
 
-      {/* ── Add Registration Category Dialog ── */}
-      <Dialog open={openAddCat} onClose={() => setOpenAddCat(false)} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ fontWeight: 800 }}>Add Registration Category</DialogTitle>
+      {/* ── Add / Edit Registration Category Dialog ── */}
+      <Dialog open={openAddCat} onClose={() => { setOpenAddCat(false); setEditingRegCatCode(null); }} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ fontWeight: 800 }}>
+          {editingRegCatCode ? 'Edit Registration Category & Fee' : 'Add Registration Category'}
+        </DialogTitle>
         <DialogContent>
           <Stack spacing={2.5} sx={{ mt: 1 }}>
             <TextField
@@ -5857,9 +6334,10 @@ const Billing = () => {
               label="Unique Code (Alphanumeric)"
               placeholder="e.g. VIP_SPECIAL"
               fullWidth
+              disabled={Boolean(editingRegCatCode)}
               value={newCatCode}
               onChange={(e) => setNewCatCode(e.target.value.toUpperCase())}
-              helperText="Only letters, numbers and underscores."
+              helperText={editingRegCatCode ? 'Category code is fixed to preserve existing billing links.' : 'Only letters, numbers and underscores.'}
             />
             <TextField
               label="Registration Fee (₦)"
@@ -5872,8 +6350,10 @@ const Billing = () => {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setOpenAddCat(false)}>Cancel</Button>
-          <Button onClick={handleAddRegCategory} variant="contained">Add Category</Button>
+          <Button onClick={() => { setOpenAddCat(false); setEditingRegCatCode(null); }}>Cancel</Button>
+          <Button onClick={handleAddRegCategory} variant="contained">
+            {editingRegCatCode ? 'Save Changes' : 'Add Category'}
+          </Button>
         </DialogActions>
       </Dialog>
 

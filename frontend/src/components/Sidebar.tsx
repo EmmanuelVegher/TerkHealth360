@@ -1184,6 +1184,15 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
 
     if (!user) return false;
 
+    // Operational Manual is universally visible in the sidebar for EVERY staff role
+    if (
+      item.path === '/manual' ||
+      item.path?.startsWith('/manual') ||
+      item.text === 'Operational Manual'
+    ) {
+      return true;
+    }
+
     // 0. Bishop Role:
     // Strictly show Dashboard, Bishop Module, Staff Management, Finance Management, and Reports (and all subpages) on his sidebar
     const isBishopUser = userRole === 'BISHOP' || user?.roles?.includes('BISHOP') || (userDesignation || '').toLowerCase().includes('bishop') || (userRole || '').toLowerCase() === 'bishop';

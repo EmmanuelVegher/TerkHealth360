@@ -532,6 +532,9 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
   const [paySimulatorOpen, setPaySimulatorOpen] = useState(false);
   const [supplierInvoiceDialogOpen, setSupplierInvoiceDialogOpen] = useState(false);
   const [supplierInvoiceFormData, setSupplierInvoiceFormData] = useState({
+    voucherType: 'VENDOR_INVOICE',
+    payeeStaffId: '',
+    payeeRole: '',
     vendor: 'Chi Pharmaceuticals Ltd',
     customVendor: '',
     invoiceNo: '',
@@ -1714,6 +1717,9 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
     const initialTerms = dynamicSuppliers[0]?.paymentTerms || 'Net 30 Days';
 
     setSupplierInvoiceFormData({
+      voucherType: 'VENDOR_INVOICE',
+      payeeStaffId: '',
+      payeeRole: '',
       vendor: initialVendor,
       customVendor: '',
       invoiceNo: `INV-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -1803,6 +1809,48 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
       notes: `Payment voucher settlement for ${payable.vendor} (Invoice: ${payable.invoiceNo || payable.id})`
     });
     setDisburseDialogOpen(true);
+  };
+
+  const handleAdminApproveVoucher = async (voucher: any) => {
+    try {
+      const res = await api.post(`/finance/payables/${voucher.id}/admin-approve`, {
+        notes: 'Endorsed by Hospital Administration for Episcopal Executive Seal',
+      });
+      if (res.data?.success && res.data?.data) {
+        setVendorPayables(prev => prev.map(item => item.id === voucher.id ? res.data.data : item));
+        enqueueSnackbar(res.data.message || 'Voucher endorsed and forwarded to Bishop.', { variant: 'success' });
+      }
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to endorse payment voucher', { variant: 'error' });
+    }
+  };
+
+  const handleBishopApproveVoucher = async (voucher: any) => {
+    try {
+      const res = await api.post(`/finance/payables/${voucher.id}/bishop-approve`, {
+        notes: 'Approved & Sealed by Diocesan Bishop for disbursement',
+      });
+      if (res.data?.success && res.data?.data) {
+        setVendorPayables(prev => prev.map(item => item.id === voucher.id ? res.data.data : item));
+        enqueueSnackbar(res.data.message || 'Bishop Executive Seal applied — ready for disbursement.', { variant: 'success' });
+      }
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to apply Bishop approval seal', { variant: 'error' });
+    }
+  };
+
+  const handleRejectVoucher = async (voucher: any) => {
+    const reason = window.prompt(`Enter rejection/return reason for ${voucher.invoiceNo || voucher.id}:`, 'Clarification required');
+    if (!reason) return;
+    try {
+      const res = await api.post(`/finance/payables/${voucher.id}/reject`, { reason });
+      if (res.data?.success && res.data?.data) {
+        setVendorPayables(prev => prev.map(item => item.id === voucher.id ? res.data.data : item));
+        enqueueSnackbar(res.data.message || 'Payment voucher rejected.', { variant: 'warning' });
+      }
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to reject payment voucher', { variant: 'error' });
+    }
   };
 
   const handleConfirmDisbursement = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -4555,10 +4603,10 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
             <Box>
               <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>
-                Supplier & Vendor Accounts Payable Ledger (FR-PAY-001–010)
+                Payment Vouchers, Visiting Consultants, Stipends &amp; Accounts Payable (FR-PAY-001–010)
               </Typography>
               <Typography variant="caption" color="text.secondary">
-                Track supplier invoices, vendor payables aging, and authorize treasury disbursals.
+                3-Stage Approval Gate: Finance Raises Voucher → Hospital Admin Endorses → Bishop Executive Seal → Treasury Disburses &amp; Posts to GL.
               </Typography>
             </Box>
             <Button
@@ -4567,7 +4615,7 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
               sx={{ bgcolor: PRIMARY, fontWeight: 700, textTransform: 'none' }}
               onClick={handleOpenLogSupplierInvoice}
             >
-              Log Supplier Invoice
+              Raise Payment Voucher / Invoice
             </Button>
           </Box>
 
@@ -4595,6 +4643,19 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.82rem' }}>{v.vendor}</Typography>
+                      {v.voucherType && v.voucherType !== 'VENDOR_INVOICE' && (
+                        <Chip
+                          size="small"
+                          color="info"
+                          variant="outlined"
+                          label={
+                            v.voucherType === 'VISITING_CONSULTANT_HONORARIUM' ? 'Visiting Consultant' :
+                            v.voucherType === 'NYSC_STUDENT_STIPEND' ? 'NYSC / Student Stipend' :
+                            v.voucherType === 'LOCUM_SHIFT_FEE' ? 'Locum / Adhoc Fee' : 'Expense Voucher'
+                          }
+                          sx={{ height: 18, fontSize: '0.62rem', fontWeight: 800, mt: 0.3 }}
+                        />
+                      )}
                       {v.poNumber && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.68rem' }}>PO: {v.poNumber}</Typography>}
                     </TableCell>
                     <TableCell>
@@ -4623,27 +4684,107 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
                     </TableCell>
                     <TableCell><StatusChip label={v.status} /></TableCell>
                     <TableCell>
-                      {v.status !== 'SETTLED' ? (
-                        <Button
-                          size="small"
-                          variant="contained"
-                          color="primary"
-                          startIcon={<Payment sx={{ fontSize: '0.85rem' }} />}
-                          sx={{ textTransform: 'none', py: 0.3, px: 1.2, fontSize: '0.72rem', fontWeight: 700 }}
-                          onClick={() => handleOpenDisburseDialog(v)}
-                        >
-                          Disburse
-                        </Button>
-                      ) : (
-                        <Stack spacing={0.3}>
-                          <Chip label="SETTLED" size="small" color="success" sx={{ fontSize: '0.65rem', fontWeight: 800 }} />
-                          {v.disbursedBank && (
-                            <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.62rem', maxWidth: 120, lineHeight: 1.1 }}>
-                              {v.disbursedBank}
-                            </Typography>
-                          )}
-                        </Stack>
-                      )}
+                      {(() => {
+                        const roleUpper = String(user?.role || '').toUpperCase();
+                        const canAdminEndorse = ['ADMIN', 'SUPER_ADMIN', 'DIRECTOR'].includes(roleUpper);
+                        const canBishopSeal = ['BISHOP', 'SUPER_ADMIN'].includes(roleUpper);
+
+                        if (v.status === 'SETTLED') {
+                          return (
+                            <Stack spacing={0.3}>
+                              <Chip label="SETTLED" size="small" color="success" sx={{ fontSize: '0.65rem', fontWeight: 800 }} />
+                              {v.disbursedBank && (
+                                <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.62rem', maxWidth: 140, lineHeight: 1.1 }}>
+                                  {v.disbursedBank}
+                                </Typography>
+                              )}
+                              {v.bishopApprovedBy && (
+                                <Typography variant="caption" sx={{ fontSize: '0.6rem', color: '#0f766e', fontWeight: 700 }}>
+                                  Sealed: {v.bishopApprovedBy}
+                                </Typography>
+                              )}
+                            </Stack>
+                          );
+                        }
+
+                        if (v.status === 'REJECTED') {
+                          return (
+                            <Tooltip title={v.rejectionReason || 'Voucher returned'} arrow>
+                              <Chip label="REJECTED" size="small" color="error" sx={{ fontSize: '0.65rem', fontWeight: 800 }} />
+                            </Tooltip>
+                          );
+                        }
+
+                        if (v.status === 'APPROVED_FOR_PAYMENT') {
+                          return (
+                            <Stack spacing={0.4}>
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                startIcon={<Payment sx={{ fontSize: '0.85rem' }} />}
+                                sx={{ textTransform: 'none', py: 0.3, px: 1.2, fontSize: '0.72rem', fontWeight: 800 }}
+                                onClick={() => handleOpenDisburseDialog(v)}
+                              >
+                                Disburse Funds
+                              </Button>
+                              {v.bishopApprovedBy && (
+                                <Typography variant="caption" sx={{ fontSize: '0.6rem', color: '#047857', fontWeight: 700 }}>
+                                  ✓ Bishop Sealed
+                                </Typography>
+                              )}
+                            </Stack>
+                          );
+                        }
+
+                        if (v.status === 'PENDING_BISHOP_APPROVAL') {
+                          return (
+                            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                              {canBishopSeal ? (
+                                <>
+                                  <Button
+                                    size="small"
+                                    variant="contained"
+                                    sx={{ bgcolor: '#7e22ce', '&:hover': { bgcolor: '#6b21a8' }, textTransform: 'none', py: 0.25, px: 1, fontSize: '0.68rem', fontWeight: 800 }}
+                                    onClick={() => handleBishopApproveVoucher(v)}
+                                  >
+                                    Bishop Seal
+                                  </Button>
+                                  <Button size="small" variant="outlined" color="error" sx={{ textTransform: 'none', py: 0.2, px: 0.8, fontSize: '0.66rem' }} onClick={() => handleRejectVoucher(v)}>
+                                    Reject
+                                  </Button>
+                                </>
+                              ) : (
+                                <Chip label="Awaiting Bishop Seal" size="small" color="secondary" variant="outlined" sx={{ fontSize: '0.64rem', fontWeight: 700 }} />
+                              )}
+                            </Stack>
+                          );
+                        }
+
+                        // PENDING_ADMIN_APPROVAL or legacy PENDING_PAYMENT
+                        return (
+                          <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                            {canAdminEndorse ? (
+                              <>
+                                <Button
+                                  size="small"
+                                  variant="contained"
+                                  color="primary"
+                                  sx={{ textTransform: 'none', py: 0.25, px: 1, fontSize: '0.68rem', fontWeight: 800 }}
+                                  onClick={() => handleAdminApproveVoucher(v)}
+                                >
+                                  Endorse (Admin)
+                                </Button>
+                                <Button size="small" variant="outlined" color="error" sx={{ textTransform: 'none', py: 0.2, px: 0.8, fontSize: '0.66rem' }} onClick={() => handleRejectVoucher(v)}>
+                                  Reject
+                                </Button>
+                              </>
+                            ) : (
+                              <Chip label="Awaiting Admin" size="small" color="warning" variant="outlined" sx={{ fontSize: '0.64rem', fontWeight: 700 }} />
+                            )}
+                          </Stack>
+                        );
+                      })()}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -6514,46 +6655,123 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
       >
         <form onSubmit={handleSaveSupplierInvoice}>
           <DialogTitle sx={{ fontWeight: 800, bgcolor: PRIMARY, color: '#ffffff' }}>
-            Log Supplier / Vendor Invoice (Accounts Payable)
+            Raise Payment Voucher (Vendor, Visiting Consultant, Locum or NYSC Stipend)
           </DialogTitle>
           <DialogContent dividers sx={{ p: 3 }}>
+            <Alert severity="info" sx={{ mb: 2, py: 0.4, borderRadius: 2 }}>
+              <strong>3-Stage Episcopal Control:</strong> Raised vouchers route to <strong>Hospital Admin</strong> for endorsement, then to the <strong>Bishop's Desk</strong> for Executive Seal before funds can be disbursed.
+            </Alert>
             <Grid container spacing={2}>
-              <Grid item xs={12} sm={7}>
+              <Grid item xs={12}>
                 <TextField
                   select
-                  label="Vendor / Supplier Name"
+                  label="Payment Voucher Type"
                   size="small"
                   fullWidth
-                  required
-                  value={supplierInvoiceFormData.vendor}
+                  value={supplierInvoiceFormData.voucherType}
                   onChange={e => {
-                    const selected = e.target.value;
-                    const matched = dynamicSuppliers.find(s => s.name === selected);
+                    const nextType = e.target.value;
+                    const defaultCat =
+                      nextType === 'VISITING_CONSULTANT_HONORARIUM' ? 'Visiting Consultant Honorarium' :
+                      nextType === 'NYSC_STUDENT_STIPEND' ? 'NYSC / Student Clinical Stipend' :
+                      nextType === 'LOCUM_SHIFT_FEE' ? 'Adhoc / Locum Shift Fee' :
+                      'Pharmacy Bulk Drugs';
+                    const defaultWht = nextType === 'VISITING_CONSULTANT_HONORARIUM' ? 5 : 0;
                     setSupplierInvoiceFormData(prev => ({
                       ...prev,
-                      vendor: selected,
-                      paymentTerms: matched?.paymentTerms && matched.paymentTerms.trim() !== '' ? matched.paymentTerms : prev.paymentTerms
+                      voucherType: nextType,
+                      category: defaultCat,
+                      whtRate: defaultWht,
+                      vendor: nextType === 'VENDOR_INVOICE' ? (dynamicSuppliers[0]?.name || 'Other / Direct Vendor') : '',
+                      payeeStaffId: '',
                     }));
                   }}
-                  helperText="Dynamically synced with Inventory & Procurement Supplier database"
                 >
-                  {dynamicSuppliers.map(supp => (
-                    <MenuItem key={supp.name} value={supp.name}>
-                      <Box sx={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600 }}>{supp.name}</Typography>
-                        {supp.category && (
-                          <Typography variant="caption" sx={{ color: 'text.secondary', ml: 1, fontSize: '0.72rem', bgcolor: '#f1f5f9', px: 0.8, py: 0.2, borderRadius: 1 }}>
-                            {supp.category}
-                          </Typography>
-                        )}
-                      </Box>
-                    </MenuItem>
-                  ))}
-                  <MenuItem value="Other / Direct Vendor" sx={{ fontStyle: 'italic', color: 'primary.main', borderTop: '1px dashed #e2e8f0', mt: 0.5 }}>
-                    + Other / Direct Vendor (Custom Entry)
-                  </MenuItem>
+                  <MenuItem value="VENDOR_INVOICE">Supplier / Vendor Invoice</MenuItem>
+                  <MenuItem value="VISITING_CONSULTANT_HONORARIUM">Visiting Consultant Honorarium (Per-Visit / Procedure)</MenuItem>
+                  <MenuItem value="NYSC_STUDENT_STIPEND">NYSC Corps / Student Nurse Clinical Stipend</MenuItem>
+                  <MenuItem value="LOCUM_SHIFT_FEE">Adhoc / Locum Shift Allowance</MenuItem>
+                  <MenuItem value="GENERAL_EXPENSE">General Hospital Operating Expense</MenuItem>
                 </TextField>
               </Grid>
+
+              {['VISITING_CONSULTANT_HONORARIUM', 'NYSC_STUDENT_STIPEND', 'LOCUM_SHIFT_FEE'].includes(supplierInvoiceFormData.voucherType) ? (
+                <Grid item xs={12} sm={7}>
+                  <TextField
+                    select
+                    label="Select Non-Permanent / Hospital Staff Payee"
+                    size="small"
+                    fullWidth
+                    required
+                    value={supplierInvoiceFormData.vendor}
+                    onChange={e => {
+                      const val = e.target.value;
+                      const matched = employees.find((emp: any) => {
+                        const nm = `${emp.firstName || ''} ${emp.lastName || ''}`.trim();
+                        return nm === val;
+                      });
+                      setSupplierInvoiceFormData(prev => ({
+                        ...prev,
+                        vendor: val,
+                        payeeStaffId: matched?.id || '',
+                        payeeRole: matched?.designation || matched?.role || '',
+                        costCentre: matched?.department || prev.costCentre,
+                      }));
+                    }}
+                    helperText="Lists onboarded Visiting Consultants, NYSC, Student & Adhoc staff"
+                  >
+                    {employees.map((emp: any) => {
+                      const nm = `${emp.firstName || ''} ${emp.lastName || ''}`.trim();
+                      const tag = emp.employmentType && emp.employmentType !== 'PERMANENT' ? ` [${emp.employmentType.replace(/_/g, ' ')}]` : '';
+                      return (
+                        <MenuItem key={emp.id || nm} value={nm}>
+                          {nm} — {emp.designation || emp.role}{tag}
+                        </MenuItem>
+                      );
+                    })}
+                    <MenuItem value="Other / Direct Vendor" sx={{ fontStyle: 'italic', color: 'primary.main', borderTop: '1px dashed #e2e8f0' }}>
+                      + Enter External Consultant / Payee Manually
+                    </MenuItem>
+                  </TextField>
+                </Grid>
+              ) : (
+                <Grid item xs={12} sm={7}>
+                  <TextField
+                    select
+                    label="Vendor / Supplier Name"
+                    size="small"
+                    fullWidth
+                    required
+                    value={supplierInvoiceFormData.vendor}
+                    onChange={e => {
+                      const selected = e.target.value;
+                      const matched = dynamicSuppliers.find(s => s.name === selected);
+                      setSupplierInvoiceFormData(prev => ({
+                        ...prev,
+                        vendor: selected,
+                        paymentTerms: matched?.paymentTerms && matched.paymentTerms.trim() !== '' ? matched.paymentTerms : prev.paymentTerms
+                      }));
+                    }}
+                    helperText="Dynamically synced with Inventory & Procurement Supplier database"
+                  >
+                    {dynamicSuppliers.map(supp => (
+                      <MenuItem key={supp.name} value={supp.name}>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>{supp.name}</Typography>
+                          {supp.category && (
+                            <Typography variant="caption" sx={{ color: 'text.secondary', ml: 1, fontSize: '0.72rem', bgcolor: '#f1f5f9', px: 0.8, py: 0.2, borderRadius: 1 }}>
+                              {supp.category}
+                            </Typography>
+                          )}
+                        </Box>
+                      </MenuItem>
+                    ))}
+                    <MenuItem value="Other / Direct Vendor" sx={{ fontStyle: 'italic', color: 'primary.main', borderTop: '1px dashed #e2e8f0', mt: 0.5 }}>
+                      + Other / Direct Vendor (Custom Entry)
+                    </MenuItem>
+                  </TextField>
+                </Grid>
+              )}
               <Grid item xs={12} sm={5}>
                 <TextField
                   label="Invoice Number / Ref"

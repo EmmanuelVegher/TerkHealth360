@@ -31,10 +31,13 @@ export async function ensureSchemaSync(): Promise<void> {
     )`,
     `CREATE INDEX IF NOT EXISTS user_biometric_credentials_user_id_idx ON user_biometric_credentials(user_id)`,
 
-    // 2. Pharmacy inventory classifications
+    // 2. Pharmacy inventory classifications & Pack-to-Tablet dispensing metadata
     `ALTER TABLE pharmacy_inventory_items ADD COLUMN IF NOT EXISTS atc_code TEXT`,
     `ALTER TABLE pharmacy_inventory_items ADD COLUMN IF NOT EXISTS atc_name TEXT`,
     `ALTER TABLE pharmacy_inventory_items ADD COLUMN IF NOT EXISTS therapeutic_class TEXT`,
+    `ALTER TABLE pharmacy_inventory_items ADD COLUMN IF NOT EXISTS units_per_pack INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE pharmacy_inventory_items ADD COLUMN IF NOT EXISTS allow_split_dispensing BOOLEAN NOT NULL DEFAULT FALSE`,
+    `ALTER TABLE pharmacy_inventory_items ADD COLUMN IF NOT EXISTS base_dispensing_unit TEXT NOT NULL DEFAULT 'Unit'`,
 
     // 3. NMRS / NHTDAO Facility identifiers
     `ALTER TABLE nmrs_configs ADD COLUMN IF NOT EXISTS facility_dhprs_code TEXT DEFAULT 'DHPRS-FCT-0482'`,

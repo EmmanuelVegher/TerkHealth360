@@ -2,8 +2,43 @@ import { Router, Request, Response } from 'express';
 import { logAudit } from '../utils/auditHelper.js';
 import { prisma } from '../prisma.js';
 import { isHardResetActive } from '../utils/resetState.js';
+import { HR_STATE_KEYS, loadPersistedArray, savePersistedArray } from '../utils/hrStateStore.js';
 
 const router = Router();
+
+let financeVouchersHydrated = false;
+let financeVouchersPromise: Promise<void> | null = null;
+
+export async function hydrateFinanceVouchersFromDb(forceReload = false): Promise<void> {
+  if (financeVouchersHydrated && !forceReload) return;
+  if (forceReload) {
+    financeVouchersHydrated = false;
+    financeVouchersPromise = null;
+  }
+  if (!financeVouchersPromise) {
+    financeVouchersPromise = (async () => {
+      const saved = await loadPersistedArray(HR_STATE_KEYS.FINANCE_PAYMENT_VOUCHERS);
+      if (saved) {
+        vendorPayables.splice(0, vendorPayables.length, ...saved);
+      } else if (forceReload) {
+        vendorPayables.length = 0;
+      }
+      financeVouchersHydrated = true;
+    })().finally(() => {
+      financeVouchersPromise = null;
+    });
+  }
+  await financeVouchersPromise;
+}
+
+function persistFinanceVouchers(): void {
+  savePersistedArray(HR_STATE_KEYS.FINANCE_PAYMENT_VOUCHERS, vendorPayables).catch(() => {});
+}
+
+router.use(async (_req, _res, next) => {
+  await hydrateFinanceVouchersFromDb();
+  next();
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STATE STORES (Mock Database)
@@ -1336,16 +1371,23 @@ router.delete('/bank-accounts/:id', async (req: Request, res: Response) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.get('/payables', (req: Request, res: Response) => {
-  const totalPayables = vendorPayables.filter(v => v.status !== 'SETTLED').reduce((s, v) => s + (v.amount || 0), 0);
-  const settledDisbursals = vendorPayables.filter(v => v.status === 'SETTLED').reduce((s, v) => s + (v.paid || v.amount || 0), 0);
-  const pendingCount = vendorPayables.filter(v => v.status !== 'SETTLED').length;
+  const activeVouchers = vendorPayables.filter(v => v.status !== 'SETTLED' && v.status !== 'REJECTED');
+  const totalPayables = activeVouchers.reduce((s, v) => s + (v.netPayable ?? v.amount ?? 0), 0);
+  const settledDisbursals = vendorPayables.filter(v => v.status === 'SETTLED').reduce((s, v) => s + (v.paid || v.netPayable || v.amount || 0), 0);
+  const pendingCount = activeVouchers.length;
+  const pendingAdminCount = vendorPayables.filter(v => v.status === 'PENDING_ADMIN_APPROVAL' || v.status === 'PENDING_PAYMENT').length;
+  const pendingBishopCount = vendorPayables.filter(v => v.status === 'PENDING_BISHOP_APPROVAL').length;
+  const approvedReadyCount = vendorPayables.filter(v => v.status === 'APPROVED_FOR_PAYMENT').length;
   res.json({
     success: true,
     data: vendorPayables,
     total: vendorPayables.length,
     totalPayables,
     settledDisbursals,
-    pendingCount
+    pendingCount,
+    pendingAdminCount,
+    pendingBishopCount,
+    approvedReadyCount,
   });
 });
 
@@ -1354,6 +1396,9 @@ router.post('/payables', async (req: Request, res: Response) => {
     const {
       vendor,
       invoiceNo,
+      voucherType = 'VENDOR_INVOICE',
+      payeeStaffId = '',
+      payeeRole = '',
       category = 'Pharmacy Bulk Drugs',
       costCentre = 'Pharmacy',
       invoiceDate = new Date().toISOString().slice(0, 10),
@@ -1367,10 +1412,10 @@ router.post('/payables', async (req: Request, res: Response) => {
     } = req.body;
 
     if (!vendor || !amount) {
-      return res.status(400).json({ success: false, message: 'Vendor name and invoice amount are required.' });
+      return res.status(400).json({ success: false, message: 'Payee / Vendor name and amount are required.' });
     }
     if (!notes || !String(notes).trim()) {
-      return res.status(400).json({ success: false, message: 'Invoice description & line item notes are required.' });
+      return res.status(400).json({ success: false, message: 'Payment voucher description & justification notes are required.' });
     }
 
     const numAmount = Number(amount);
@@ -1378,7 +1423,6 @@ router.post('/payables', async (req: Request, res: Response) => {
     const whtAmount = Math.round((numAmount * numWht) / 100);
     const netPayable = numAmount - whtAmount;
 
-    // Calculate due date if not provided
     let calculatedDueDate = dueDate;
     if (!calculatedDueDate) {
       const d = new Date(invoiceDate);
@@ -1389,10 +1433,20 @@ router.post('/payables', async (req: Request, res: Response) => {
       calculatedDueDate = d.toISOString().slice(0, 10);
     }
 
-    const newId = `VND-INV-${Math.floor(1000 + Math.random() * 9000)}`;
+    const reqUser = (req as any).user;
+    const raisedByName = `${reqUser?.firstName || ''} ${reqUser?.lastName || ''}`.trim() || reqUser?.username || 'Finance Officer';
+    const prefix =
+      voucherType === 'VISITING_CONSULTANT_HONORARIUM' ? 'PV-CONS' :
+      voucherType === 'NYSC_STUDENT_STIPEND' ? 'PV-STIP' :
+      voucherType === 'LOCUM_SHIFT_FEE' ? 'PV-LOCUM' : 'PV-VND';
+    const newId = `${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
+
     const newPayable = {
       id: newId,
-      invoiceNo: invoiceNo || `INV-${newId}`,
+      invoiceNo: invoiceNo || `VCH-${newId}`,
+      voucherType,
+      payeeStaffId: payeeStaffId || null,
+      payeeRole: payeeRole || null,
       vendor,
       category,
       costCentre,
@@ -1406,24 +1460,164 @@ router.post('/payables', async (req: Request, res: Response) => {
       poNumber,
       preferredBank,
       paid: 0,
-      status: 'PENDING_PAYMENT',
-      aging: 'Current (0-30d)',
+      status: 'PENDING_ADMIN_APPROVAL',
+      aging: 'Awaiting Admin Approval',
       notes,
+      raisedBy: raisedByName,
+      raisedAt: new Date().toISOString(),
+      adminApproved: false,
+      adminApprovedBy: null,
+      adminApprovedAt: null,
+      adminNotes: null,
+      bishopApproved: false,
+      bishopApprovedBy: null,
+      bishopApprovedAt: null,
+      bishopNotes: null,
+      rejectedBy: null,
+      rejectedAt: null,
+      rejectionReason: null,
       createdAt: new Date().toISOString()
     };
 
     vendorPayables.unshift(newPayable);
+    persistFinanceVouchers();
     await logAudit({
-      userId: (req as any).user?.id,
-      action: 'LOG_SUPPLIER_INVOICE',
+      userId: reqUser?.id,
+      action: 'CREATE_PAYMENT_VOUCHER',
       resourceType: 'AccountsPayable',
       resourceId: newId,
       changes: newPayable
     });
 
-    res.status(201).json({ success: true, data: newPayable, message: `Supplier invoice ${newPayable.invoiceNo} logged successfully` });
+    res.status(201).json({
+      success: true,
+      data: newPayable,
+      message: `Payment Voucher ${newPayable.invoiceNo} raised and routed to Hospital Administration for Stage 1 endorsement.`
+    });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to log supplier invoice' });
+    res.status(500).json({ success: false, message: 'Failed to create payment voucher' });
+  }
+});
+
+// Stage 1: Hospital Administrator Review & Endorsement -> routes to Bishop
+router.post('/payables/:id/admin-approve', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const reqUser = (req as any).user;
+    const roleUpper = String(reqUser?.role || '').toUpperCase();
+    const isAuthorizedAdmin = ['ADMIN', 'SUPER_ADMIN', 'BISHOP', 'DIRECTOR'].includes(roleUpper);
+    if (!isAuthorizedAdmin) {
+      return res.status(403).json({ success: false, message: 'Only Hospital Administrator or Super Admin can grant Stage 1 endorsement.' });
+    }
+    const payable = vendorPayables.find(v => v.id === id);
+    if (!payable) return res.status(404).json({ success: false, message: 'Payment voucher not found.' });
+    if (payable.status === 'SETTLED') return res.status(400).json({ success: false, message: 'Payment voucher is already settled.' });
+
+    const approverName = `${reqUser?.firstName || ''} ${reqUser?.lastName || ''}`.trim() || reqUser?.username || 'Hospital Administrator';
+    payable.adminApproved = true;
+    payable.adminApprovedBy = req.body?.approverName || approverName;
+    payable.adminApprovedAt = new Date().toISOString();
+    payable.adminNotes = req.body?.notes || 'Verified against budget & operational records';
+    payable.status = 'PENDING_BISHOP_APPROVAL';
+    payable.aging = 'Awaiting Bishop Seal';
+    persistFinanceVouchers();
+
+    await logAudit({
+      userId: reqUser?.id,
+      action: 'ADMIN_APPROVE_PAYMENT_VOUCHER',
+      resourceType: 'AccountsPayable',
+      resourceId: id,
+      changes: { adminApprovedBy: payable.adminApprovedBy, notes: payable.adminNotes }
+    });
+
+    res.json({
+      success: true,
+      data: payable,
+      message: `Voucher ${payable.invoiceNo} endorsed by Administration and forwarded to the Bishop's Desk for Executive Seal.`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to endorse payment voucher' });
+  }
+});
+
+// Stage 2: Bishop Executive Approval & Seal -> unlocks Finance Disbursement
+router.post('/payables/:id/bishop-approve', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const reqUser = (req as any).user;
+    const roleUpper = String(reqUser?.role || '').toUpperCase();
+    const isAuthorizedBishop = ['BISHOP', 'SUPER_ADMIN'].includes(roleUpper);
+    if (!isAuthorizedBishop) {
+      return res.status(403).json({ success: false, message: 'Only the Diocesan Bishop or Super Admin can apply the Executive Approval Seal.' });
+    }
+    const payable = vendorPayables.find(v => v.id === id);
+    if (!payable) return res.status(404).json({ success: false, message: 'Payment voucher not found.' });
+    if (payable.status === 'SETTLED') return res.status(400).json({ success: false, message: 'Payment voucher is already settled.' });
+
+    const bishopName = `${reqUser?.firstName || ''} ${reqUser?.lastName || ''}`.trim() || reqUser?.username || 'Diocesan Bishop';
+    if (!payable.adminApproved) {
+      payable.adminApproved = true;
+      payable.adminApprovedBy = bishopName;
+      payable.adminApprovedAt = new Date().toISOString();
+    }
+    payable.bishopApproved = true;
+    payable.bishopApprovedBy = req.body?.approverName || bishopName;
+    payable.bishopApprovedAt = new Date().toISOString();
+    payable.bishopNotes = req.body?.notes || 'Episcopal Executive Seal granted for disbursement';
+    payable.status = 'APPROVED_FOR_PAYMENT';
+    payable.aging = 'Approved — Ready to Disburse';
+    persistFinanceVouchers();
+
+    await logAudit({
+      userId: reqUser?.id,
+      action: 'BISHOP_APPROVE_PAYMENT_VOUCHER',
+      resourceType: 'AccountsPayable',
+      resourceId: id,
+      changes: { bishopApprovedBy: payable.bishopApprovedBy, notes: payable.bishopNotes }
+    });
+
+    res.json({
+      success: true,
+      data: payable,
+      message: `Executive Approval Seal applied to ${payable.invoiceNo}. Finance can now disburse ₦${Number(payable.netPayable || payable.amount || 0).toLocaleString()}.`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to apply Bishop approval seal' });
+  }
+});
+
+// Reject / Return Voucher
+router.post('/payables/:id/reject', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const reqUser = (req as any).user;
+    const roleUpper = String(reqUser?.role || '').toUpperCase();
+    if (!['ADMIN', 'SUPER_ADMIN', 'BISHOP', 'DIRECTOR'].includes(roleUpper)) {
+      return res.status(403).json({ success: false, message: 'Insufficient permission to reject payment vouchers.' });
+    }
+    const payable = vendorPayables.find(v => v.id === id);
+    if (!payable) return res.status(404).json({ success: false, message: 'Payment voucher not found.' });
+    if (payable.status === 'SETTLED') return res.status(400).json({ success: false, message: 'Cannot reject an already settled voucher.' });
+
+    const rejectorName = `${reqUser?.firstName || ''} ${reqUser?.lastName || ''}`.trim() || reqUser?.username || 'Approver';
+    payable.status = 'REJECTED';
+    payable.aging = 'Rejected';
+    payable.rejectedBy = rejectorName;
+    payable.rejectedAt = new Date().toISOString();
+    payable.rejectionReason = req.body?.reason || 'Returned for clarification / revision';
+    persistFinanceVouchers();
+
+    await logAudit({
+      userId: reqUser?.id,
+      action: 'REJECT_PAYMENT_VOUCHER',
+      resourceType: 'AccountsPayable',
+      resourceId: id,
+      changes: { rejectedBy: rejectorName, reason: payable.rejectionReason }
+    });
+
+    res.json({ success: true, data: payable, message: `Payment voucher ${payable.invoiceNo} rejected.` });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to reject payment voucher' });
   }
 });
 
@@ -1434,10 +1628,19 @@ router.post('/payables/:id/disburse', async (req: Request, res: Response) => {
 
     const payableIndex = vendorPayables.findIndex(v => v.id === id);
     if (payableIndex === -1) {
-      return res.status(404).json({ success: false, message: 'Supplier invoice payable not found.' });
+      return res.status(404).json({ success: false, message: 'Payment voucher not found.' });
     }
 
     const payable = vendorPayables[payableIndex];
+
+    // Enforce mandatory Bishop Executive Approval Gate before funds leave the hospital bank
+    if (payable.status !== 'APPROVED_FOR_PAYMENT') {
+      return res.status(403).json({
+        success: false,
+        message: `Disbursement blocked: Payment Voucher ${payable.invoiceNo} requires both Hospital Admin Endorsement and Bishop Executive Seal before disbursement (Current status: ${payable.status}).`
+      });
+    }
+
     const disburseAmount = payable.netPayable || payable.amount;
 
     // Find bank account to deduct balance
@@ -1451,19 +1654,48 @@ router.post('/payables/:id/disburse', async (req: Request, res: Response) => {
     }
 
     const refNo = voucherRef || `DISB-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const reqUser = (req as any).user;
+    const disbursingOfficer = `${reqUser?.firstName || ''} ${reqUser?.lastName || ''}`.trim() || reqUser?.username || 'Finance Accountant';
 
     payable.status = 'SETTLED';
-    payable.paid = payable.amount;
+    payable.paid = disburseAmount;
     payable.aging = 'Paid';
     payable.disbursedAt = new Date().toISOString().slice(0, 10);
+    payable.disbursedBy = disbursingOfficer;
     payable.disbursedBank = matchedBank ? `${matchedBank.bankName} (${matchedBank.accountNo})` : 'Primary Operating Bank';
     payable.disbursementRef = refNo;
     payable.paymentMethod = paymentMethod || 'NIBSS Instant Payment (NIP)';
-    payable.authorizedBy = authorizedBy || 'Dr. Emmanuel Vegher';
+    payable.authorizedBy = authorizedBy || payable.bishopApprovedBy || 'Diocesan Bishop';
     if (notes) payable.disbursementNotes = notes;
 
+    // Auto-post double-entry Journal Voucher to the General Ledger
+    const expAccountName =
+      payable.voucherType === 'VISITING_CONSULTANT_HONORARIUM' ? '5015 - Visiting Consultant Honoraria' :
+      payable.voucherType === 'NYSC_STUDENT_STIPEND' ? '5018 - NYSC & Student Clinical Stipends' :
+      payable.voucherType === 'LOCUM_SHIFT_FEE' ? '5016 - Adhoc & Locum Shift Allowances' :
+      '2010 - Accounts Payable (Suppliers)';
+    const glJournalId = `JV-PV-${Date.now().toString().slice(-6)}`;
+    journalVouchers.unshift({
+      id: glJournalId,
+      date: payable.disbursedAt,
+      reference: refNo,
+      description: `Settled ${payable.invoiceNo} (${payable.vendor}) — ${payable.category} [Bishop Sealed: ${payable.bishopApprovedBy || 'Approved'}]`,
+      debitAccount: expAccountName,
+      creditAccount: `1010 - ${matchedBank?.bankName || 'Cash and Bank Balances'}`,
+      amount: disburseAmount,
+      status: 'POSTED',
+      postedBy: disbursingOfficer,
+      lines: [
+        { account: expAccountName, debit: disburseAmount, credit: 0 },
+        ...(payable.whtAmount > 0 ? [{ account: '2030 - Withholding Tax (WHT) Payable', debit: 0, credit: payable.whtAmount }] : []),
+        { account: `1010 - ${matchedBank?.bankName || 'Cash and Bank Balances'}`, debit: 0, credit: disburseAmount },
+      ],
+    });
+    payable.glJournalId = glJournalId;
+    persistFinanceVouchers();
+
     await logAudit({
-      userId: (req as any).user?.id,
+      userId: reqUser?.id,
       action: 'DISBURSE_VENDOR_PAYMENT',
       resourceType: 'AccountsPayable',
       resourceId: id,
@@ -1471,7 +1703,9 @@ router.post('/payables/:id/disburse', async (req: Request, res: Response) => {
         disburseAmount,
         bank: matchedBank?.bankName,
         voucherRef: refNo,
-        authorizedBy
+        glJournalId,
+        adminApprovedBy: payable.adminApprovedBy,
+        bishopApprovedBy: payable.bishopApprovedBy,
       }
     });
 
@@ -1479,10 +1713,10 @@ router.post('/payables/:id/disburse', async (req: Request, res: Response) => {
       success: true,
       data: payable,
       bankAccounts,
-      message: `Disbursement of ₦${disburseAmount.toLocaleString()} successfully processed from ${matchedBank?.bankName || 'Hospital Bank'}.`
+      message: `Disbursement of ₦${disburseAmount.toLocaleString()} settled from ${matchedBank?.bankName || 'Hospital Bank'} & posted to GL (${glJournalId}).`
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to process vendor disbursement' });
+    res.status(500).json({ success: false, message: 'Failed to process disbursement' });
   }
 });
 
@@ -1491,9 +1725,10 @@ router.delete('/payables/:id', async (req: Request, res: Response) => {
     const { id } = req.params;
     const index = vendorPayables.findIndex(v => v.id === id);
     if (index === -1) {
-      return res.status(404).json({ success: false, message: 'Supplier invoice not found' });
+      return res.status(404).json({ success: false, message: 'Payment voucher not found' });
     }
     const removed = vendorPayables.splice(index, 1)[0];
+    persistFinanceVouchers();
     await logAudit({
       userId: (req as any).user?.id,
       action: 'DELETE_SUPPLIER_INVOICE',
@@ -1501,7 +1736,7 @@ router.delete('/payables/:id', async (req: Request, res: Response) => {
       resourceId: id,
       changes: removed
     });
-    res.json({ success: true, data: removed, message: 'Supplier invoice removed successfully' });
+    res.json({ success: true, data: removed, message: 'Payment voucher removed successfully' });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to remove supplier invoice' });
   }

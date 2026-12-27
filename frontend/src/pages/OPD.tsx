@@ -21,6 +21,7 @@ import {
 } from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from 'react-query';
 import { api } from '../services/api';
+import { calculateRxQuantityAndCost } from '../utils/rxCalculator';
 import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
@@ -1333,6 +1334,7 @@ const OPD = () => {
     const liveStock = (med.batches || []).reduce((sum: number, b: any) => sum + (b.currentQuantity || 0), 0);
     const stockQty = liveStock > 0 ? liveStock : Number(med.stockQty || med.quantityInStock || med.stock || 0);
     const isExt = Boolean(med.isExternal || (!med.inStock && stockQty === 0));
+    const calc = calculateRxQuantityAndCost(med, medDose, medFreq, medDuration);
     setPresCart(prev => [
       ...prev,
       {
@@ -1347,14 +1349,19 @@ const OPD = () => {
         inStock: !isExt && stockQty > 0,
         stockQty,
         isExternal: isExt,
-        unitPrice: isExt ? 0 : (med.unitPrice || med.price || 0),
-        rational: isExt ? 'External purchase / Pharmacy Data Dictionary' : 'Prescribed by clinician',
+        quantityPrescribed: calc.quantityPrescribed,
+        unitLabel: calc.unitLabel,
+        unitPrice: isExt ? 0 : calc.estimatedCost,
+        rational: isExt ? 'External purchase / Pharmacy Data Dictionary' : `${calc.quantityPrescribed} ${calc.unitLabel}(s) · Est. ₦${calc.estimatedCost.toLocaleString()}`,
       }
     ]);
     setSelectedMedId('');
-    enqueueSnackbar(`Added ${med.name} to prescription cart ${isExt ? '(External Purchase)' : ''}`, {
-      variant: isExt ? 'warning' : 'success'
-    });
+    enqueueSnackbar(
+      isExt
+        ? `Added ${med.name} to prescription cart (External Purchase)`
+        : `Added ${med.name} — ${calc.quantityPrescribed} ${calc.unitLabel}(s) (Est. ₦${calc.estimatedCost.toLocaleString()})`,
+      { variant: isExt ? 'warning' : 'success' }
+    );
   };
 
   const handleSubmitPrescription = async () => {
@@ -1375,7 +1382,7 @@ const OPD = () => {
           inStock: item.inStock,
           isExternalPurchase: item.isExternal || !item.inStock,
           unitPrice: item.isExternal || !item.inStock ? 0 : (item.unitPrice || 0),
-          quantityPrescribed: 1,
+          quantityPrescribed: item.quantityPrescribed || 1,
           instructions: `${item.dose} ${item.frequency} for ${item.duration} (${item.route})`,
         })),
         notes: `Outpatient OPD Consultation Prescription`,

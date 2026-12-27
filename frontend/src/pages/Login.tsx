@@ -1547,28 +1547,29 @@ const Login = () => {
                 </Box>
               </Box>
 
-              <Box sx={{ display: 'flex', gap: 1 }}>
-                <Link
-                  href="/docs/manual.html"
-                  target="_blank"
-                  rel="noopener noreferrer"
+              <Box sx={{ display: 'flex', gap: 1, flexShrink: 0 }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => navigate('/operational-manual')}
                   sx={{
                     fontSize: '0.72rem',
                     fontWeight: 700,
                     color: '#1e2a78',
-                    textDecoration: 'none',
+                    textTransform: 'none',
                     bgcolor: '#ffffff',
                     px: 1.2,
-                    py: 0.5,
+                    py: 0.4,
+                    minWidth: 'auto',
                     borderRadius: '6px',
-                    border: '1px solid #cbd5e1',
-                    '&:hover': { bgcolor: '#f8fafc', textDecoration: 'underline' },
+                    borderColor: '#cbd5e1',
+                    '&:hover': { bgcolor: '#f8fafc', borderColor: '#1e2a78' },
                   }}
                 >
-                  Read Online
-                </Link>
+                  Open Manual
+                </Button>
                 <Link
-                  href="/docs/Hospital_Master_Operational_Manual.pdf"
+                  href={assetUrl('/docs/Hospital_Master_Operational_Manual.pdf?v=20261227')}
                   download="Faith_Foundation_Hospital_Master_Operational_Manual.pdf"
                   sx={{
                     fontSize: '0.72rem',
@@ -1589,6 +1590,31 @@ const Login = () => {
                   PDF
                 </Link>
               </Box>
+            </Box>
+
+            {/* Compliance Standards Badge Strip */}
+            <Box
+              sx={{
+                width: '100%',
+                mb: 2,
+                px: 1.5,
+                py: 1,
+                borderRadius: '10px',
+                bgcolor: 'rgba(13, 37, 96, 0.04)',
+                border: '1px solid rgba(13, 37, 96, 0.12)',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 1,
+                textAlign: 'left',
+              }}
+            >
+              <Shield sx={{ fontSize: 16, color: '#0ca678', mt: 0.2, flexShrink: 0 }} />
+              <Typography variant="caption" sx={{ color: '#475569', fontSize: '0.7rem', lineHeight: 1.45 }}>
+                <Box component="span" sx={{ fontWeight: 800, color: '#0d2560' }}>
+                  Compliance Standards:{' '}
+                </Box>
+                NDPA (Nigeria Data Protection Act), WHO ICD-10 Classification, HL7 FHIR v4 Interoperability, NHIA (National Health Insurance Authority) Act 2022
+              </Typography>
             </Box>
 
             {/* Footer Text */}

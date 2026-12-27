@@ -828,6 +828,7 @@ export default function TimesheetPage() {
       let handoverTo = '—';
       let handoverMemoId = '—';
       let shiftStatus = 'OFF_DUTY';
+      let workedOnHoliday = false;
 
       if (isHoliday) {
         expectedH = shiftHours;
@@ -842,6 +843,30 @@ export default function TimesheetPage() {
         shiftLabel = matchingHoliday.title ? `${matchingHoliday.title} (Public Holiday)` : 'Public Holiday';
         shiftTime = `${shiftStart} – ${shiftEnd} (HOLIDAY)`;
         shiftStatus = 'HOLIDAY_CREDIT';
+
+        // Option 1 (Dual Credit): If staff actually clocked in and worked on this Public Holiday,
+        // record their real worked hours under Actual Worked AND preserve their 8.0h statutory Holiday/Comp entitlement.
+        if (primaryAtt) {
+          workedOnHoliday = true;
+          const worked = dayAttendanceLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0);
+          actualProjH = Math.round(worked * 10) / 10;
+          totalActualProjectHours = Math.round((totalActualProjectHours + actualProjH) * 10) / 10;
+          const closedLogs = dayAttendanceLogs.filter((a: any) => a.clockOut && a.clockOut !== '—');
+          const activeLog = dayAttendanceLogs.find((a: any) => !a.clockOut || a.clockOut === '—');
+          if (closedLogs.length > 0 && activeLog) {
+            clockIn = closedLogs[0].clockIn || primaryAtt.clockIn || '—';
+            clockOut = `${closedLogs[0].clockOut} (+${activeLog.clockIn})`;
+          } else {
+            clockIn = primaryAtt.clockIn || '—';
+            clockOut = (primaryAtt.clockOut && primaryAtt.clockOut !== '—') ? primaryAtt.clockOut : 'Active';
+          }
+          handoverTo = dayAttendanceLogs.map((a: any) => a.notes).filter(Boolean).join(' | ') || 'Public Holiday Duty Logged';
+          handoverMemoId = primaryAtt.id || '—';
+          const hasClosed = closedLogs.length > 0;
+          shiftStatus = hasClosed ? 'HOLIDAY_DUTY_CLOSED' : 'HOLIDAY_DUTY_ACTIVE';
+          shiftLabel = `${matchingHoliday.title || 'Public Holiday'} · Holiday Duty Worked`;
+          shiftTime = `${clockIn} – ${clockOut} (HOLIDAY DUTY)`;
+        }
       } else if (isLeave) {
         expectedH = shiftHours;
         totalScheduledShifts++;
@@ -924,6 +949,7 @@ export default function TimesheetPage() {
         isSunday,
         isOffDuty,
         isHoliday,
+        workedOnHoliday,
         isLeave,
         isPastOrToday,
         isToday,
@@ -3196,6 +3222,8 @@ export default function TimesheetPage() {
                           <Tooltip title={
                             isOff
                               ? 'Roster Rest Day'
+                              : d.isHoliday && d.workedOnHoliday
+                              ? `Public Holiday Duty (Dual Credit): Clocked in ${d.clockIn} – ${d.clockOut} (${d.actualProjectHours}h worked + ${d.holiday}h statutory holiday/comp credit)`
                               : d.isHoliday
                               ? 'Public Holiday'
                               : d.isFuture
@@ -3207,6 +3235,24 @@ export default function TimesheetPage() {
                                 <Typography variant="caption" sx={{ color: '#94a3b8', fontSize: '0.68rem', fontWeight: 700 }}>
                                   OFF
                                 </Typography>
+                              ) : d.isHoliday && d.workedOnHoliday ? (
+                                <>
+                                  <Typography variant="caption" sx={{ fontSize: '0.63rem', fontWeight: 800, color: '#0f172a', lineHeight: 1.15 }}>
+                                    {d.clockIn} - {d.clockOut}
+                                  </Typography>
+                                  <Chip
+                                    label={d.shiftStatus === 'HOLIDAY_DUTY_ACTIVE' ? 'Holiday · On Duty' : 'Holiday Duty'}
+                                    size="small"
+                                    sx={{
+                                      height: 15,
+                                      fontSize: '0.54rem',
+                                      fontWeight: 800,
+                                      bgcolor: d.shiftStatus === 'HOLIDAY_DUTY_ACTIVE' ? '#fef3c7' : '#dcfce7',
+                                      color: d.shiftStatus === 'HOLIDAY_DUTY_ACTIVE' ? '#b45309' : '#15803d',
+                                      border: '1px solid #86efac',
+                                    }}
+                                  />
+                                </>
                               ) : d.isHoliday ? (
                                 <Chip label="Holiday" size="small" sx={{ height: 16, fontSize: '0.58rem', fontWeight: 800, bgcolor: '#dcfce7', color: '#15803d' }} />
                               ) : d.isLeave ? (
@@ -5673,9 +5719,18 @@ export default function TimesheetPage() {
                 label="Project Coordinator"
                 onChange={(e) => setNewTsCoordinator(e.target.value)}
               >
-                <MenuItem value="Chinedu Okafor">Chinedu Okafor (Revenue Unit Lead)</MenuItem>
-                <MenuItem value="Ekwedike Dennis">Ekwedike Dennis (Project Coordinator)</MenuItem>
-                <MenuItem value="Dr. Aisha Bello">Dr. Aisha Bello (Clinical Director)</MenuItem>
+                {employees.length > 0 ? (
+                  employees.map((sup: any) => {
+                    const supName = `${sup.firstName || ''} ${sup.lastName || ''}`.trim() || sup.name || sup.email;
+                    return (
+                      <MenuItem key={sup.id || supName} value={supName}>
+                        {supName} ({sup.designation || sup.role || 'Staff'})
+                      </MenuItem>
+                    );
+                  })
+                ) : (
+                  <MenuItem value="">No supervisor mapped yet</MenuItem>
+                )}
               </Select>
             </FormControl>
           </Stack>
@@ -5929,7 +5984,7 @@ export default function TimesheetPage() {
                 <Grid item xs={4} sx={{ textAlign: 'center' }}>
                   <Typography variant="caption" fontWeight={700} sx={{ fontSize: '10px', color: '#475569' }}>Name of Supervisor</Typography>
                   <Typography variant="body2" fontWeight={800} sx={{ fontSize: '10px', textTransform: 'uppercase', my: 0.2 }}>
-                    {printDocTs?.supervisorSignature?.name || 'Mary Okon'}
+                    {printDocTs?.supervisorSignature?.name || 'Mapped Supervisor'}
                   </Typography>
                   <Box sx={{ height: 38, border: '1px solid #999', my: 0.5, display: 'flex', alignItems: 'center', justifyContent: 'center', bgcolor: '#fafafa' }}>
                     {printDocTs?.supervisorSignature?.signatureData ? (
@@ -5949,7 +6004,7 @@ export default function TimesheetPage() {
                 <Grid item xs={4} sx={{ textAlign: 'center' }}>
                   <Typography variant="caption" fontWeight={700} sx={{ fontSize: '10px', color: '#475569' }}>Name of Hospital Administrator / Bishop</Typography>
                   <Typography variant="body2" fontWeight={800} sx={{ fontSize: '10px', textTransform: 'uppercase', my: 0.2 }}>
-                    {printDocTs?.adminSignature?.name || selectedAdmin || 'Amedu Alapa'}
+                    {printDocTs?.adminSignature?.name || selectedAdmin || 'Hospital Administrator'}
                   </Typography>
                   <Box sx={{ height: 38, border: '1px solid #999', my: 0.5, display: 'flex', alignItems: 'center', justifyContent: 'center', bgcolor: '#fafafa' }}>
                     {printDocTs?.adminSignature?.signatureData ? (
@@ -6071,7 +6126,7 @@ export default function TimesheetPage() {
                 <Grid item xs={6}>
                   <Typography variant="caption" color="text.secondary" fontWeight={700}>Staff Member</Typography>
                   <Typography variant="body2" fontWeight={800} color="#1e3a8a">
-                    {activeTimesheet?.name || 'Mary Okon'}
+                    {activeTimesheet?.name || currentUserName || 'Staff Member'}
                   </Typography>
                 </Grid>
                 <Grid item xs={6}>
@@ -6787,7 +6842,7 @@ export default function TimesheetPage() {
                           2. Supervisor Sign-Off
                         </Typography>
                         <Typography variant="subtitle1" fontWeight={800} color="#0f172a" sx={{ mt: 0.5 }}>
-                          {selectedReviewTs.supervisorSignature?.name || 'Mary Okon'}
+                          {selectedReviewTs.supervisorSignature?.name || 'Mapped Supervisor'}
                         </Typography>
                         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
                           {selectedReviewTs.supervisorSignature?.role || 'Senior Cashier & Shift Supervisor'}
@@ -7032,7 +7087,7 @@ export default function TimesheetPage() {
                                     </Box>
                                   </Box>
                                   <Typography variant="caption" color="#15803d" sx={{ display: 'block', mt: 0.5, textAlign: 'center', fontWeight: 700, fontSize: '0.72rem' }}>
-                                    {isSuperAdminOrBishop ? currentUserName : (selectedAdmin || 'Amedu Alapa')} • Hospital Administrator / Bishop
+                                    {isSuperAdminOrBishop ? currentUserName : (selectedAdmin || 'Hospital Administrator')} • Hospital Administrator / Bishop
                                   </Typography>
                                 </Box>
                               ) : (
@@ -7130,7 +7185,7 @@ export default function TimesheetPage() {
                                     setActiveTab(3);
                                     return;
                                   }
-                                  const effectiveAdmin = isSuperAdminOrBishop ? (currentUserName || 'Amedu Alapa') : selectedAdmin;
+                                  const effectiveAdmin = isSuperAdminOrBishop ? (currentUserName || 'Hospital Administrator') : selectedAdmin;
                                   await handleAdminSealTimesheet(selectedReviewTs.id, effectiveAdmin);
                                   setReviewModalOpen(false);
                                 }}

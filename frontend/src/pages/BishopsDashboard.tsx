@@ -216,6 +216,7 @@ export default function BishopsDashboard() {
   const [rosterShifts, setRosterShifts] = useState<any[]>([]);
   const [clockLogs, setClockLogs] = useState<any[]>([]);
   const [payroll, setPayroll] = useState<any[]>([]);
+  const [paymentVouchers, setPaymentVouchers] = useState<any[]>([]);
   const [timesheets, setTimesheets] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [wardsSummary, setWardsSummary] = useState<any[]>([]);
@@ -258,7 +259,8 @@ export default function BishopsDashboard() {
         projRes,
         leaveRes,
         rosterRes,
-        attRes
+        attRes,
+        vouchersRes
       ] = await Promise.all([
         api.get('/reports/bishop-executive').catch(() => ({ data: { success: false } })),
         api.get('/hr/payroll').catch(() => ({ data: { success: false } })),
@@ -267,6 +269,7 @@ export default function BishopsDashboard() {
         api.get('/hr/leaves').catch(() => ({ data: { success: false } })),
         api.get('/hr/roster/shifts').catch(() => ({ data: { success: false } })),
         api.get('/hr/attendance').catch(() => ({ data: { success: false } })),
+        api.get('/finance/payables').catch(() => ({ data: { success: false, data: [] } })),
       ]);
 
       if (execRes.data?.success && execRes.data.data) {
@@ -283,6 +286,7 @@ export default function BishopsDashboard() {
       setLeaveRequests(leaveRes.data?.success ? leaveRes.data.data : []);
       setRosterShifts(rosterRes.data?.success ? rosterRes.data.data : []);
       setClockLogs(attRes.data?.success ? attRes.data.data : []);
+      setPaymentVouchers(vouchersRes.data?.success ? (vouchersRes.data.data || []) : []);
 
     } catch (e) {
       console.error('Failed to fetch Bishop executive data:', e);
@@ -2004,6 +2008,123 @@ export default function BishopsDashboard() {
                 </Card>
               </Grid>
             </Grid>
+
+            {/* Payment Vouchers Awaiting Episcopal Seal (Visiting Consultants, NYSC Stipends, Locums & Vendors) */}
+            <Card sx={{ p: 3, mb: 3, borderRadius: 3, border: `1px solid ${C.border}`, boxShadow: 'none' }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+                <Box>
+                  <Typography variant="h6" sx={{ fontWeight: 850, color: C.text }}>
+                    Payment Vouchers, Visiting Consultants &amp; Stipends — Episcopal Approval Queue
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Review vouchers endorsed by Hospital Administration and apply the Episcopal Seal to authorize Finance disbursement.
+                  </Typography>
+                </Box>
+                <Chip
+                  label={`${paymentVouchers.filter(v => v.status === 'PENDING_BISHOP_APPROVAL').length} Awaiting Your Seal`}
+                  color={paymentVouchers.some(v => v.status === 'PENDING_BISHOP_APPROVAL') ? 'warning' : 'success'}
+                  sx={{ fontWeight: 800 }}
+                />
+              </Box>
+              <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+                <Table size="small">
+                  <TableHead sx={{ bgcolor: C.surface }}>
+                    <TableRow>
+                      <TableCell sx={{ fontWeight: 800 }}>Voucher Ref</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }}>Payee &amp; Type</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }}>Justification / Notes</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }}>Net Payable</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }}>Admin Endorsement</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }}>Status</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }} align="right">Episcopal Action</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {paymentVouchers.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={7} align="center" sx={{ py: 3, color: 'text.secondary' }}>
+                          No payment vouchers logged yet.
+                        </TableCell>
+                      </TableRow>
+                    ) : paymentVouchers.slice(0, 15).map((v: any) => (
+                      <TableRow key={v.id} hover>
+                        <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '0.75rem' }}>{v.invoiceNo || v.id}</TableCell>
+                        <TableCell>
+                          <Typography variant="body2" sx={{ fontWeight: 700 }}>{v.vendor}</Typography>
+                          <Typography variant="caption" color="text.secondary">{v.category} · {v.costCentre}</Typography>
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 220, fontSize: '0.75rem', color: 'text.secondary' }}>{v.notes || '—'}</TableCell>
+                        <TableCell sx={{ fontWeight: 800, color: C.primary }}>{fmtNGN(v.netPayable ?? v.amount ?? 0)}</TableCell>
+                        <TableCell sx={{ fontSize: '0.75rem' }}>
+                          {v.adminApprovedBy ? `✓ ${v.adminApprovedBy}` : 'Pending Admin'}
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            label={String(v.status || '').replace(/_/g, ' ')}
+                            color={
+                              v.status === 'SETTLED' || v.status === 'APPROVED_FOR_PAYMENT' ? 'success' :
+                              v.status === 'PENDING_BISHOP_APPROVAL' ? 'warning' :
+                              v.status === 'REJECTED' ? 'error' : 'default'
+                            }
+                            sx={{ fontSize: '0.65rem', fontWeight: 800 }}
+                          />
+                        </TableCell>
+                        <TableCell align="right">
+                          {v.status === 'PENDING_BISHOP_APPROVAL' || v.status === 'PENDING_ADMIN_APPROVAL' ? (
+                            <Stack direction="row" spacing={0.8} justifyContent="flex-end">
+                              <Button
+                                size="small"
+                                variant="contained"
+                                sx={{ bgcolor: '#7e22ce', '&:hover': { bgcolor: '#6b21a8' }, textTransform: 'none', fontWeight: 800, fontSize: '0.7rem' }}
+                                onClick={async () => {
+                                  try {
+                                    const res = await api.post(`/finance/payables/${v.id}/bishop-approve`, {
+                                      notes: 'Episcopal Executive Seal affixed via Bishop Desk'
+                                    });
+                                    enqueueSnackbar(res.data?.message || 'Voucher sealed & approved for disbursement!', { variant: 'success' });
+                                    fetchAllLiveData();
+                                  } catch (err: any) {
+                                    enqueueSnackbar(err.response?.data?.message || 'Failed to seal voucher', { variant: 'error' });
+                                  }
+                                }}
+                              >
+                                Approve &amp; Seal
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.7rem' }}
+                                onClick={async () => {
+                                  const reason = window.prompt(`Reason for returning voucher ${v.invoiceNo || v.id}:`, 'Needs further verification');
+                                  if (!reason) return;
+                                  try {
+                                    await api.post(`/finance/payables/${v.id}/reject`, { reason });
+                                    enqueueSnackbar('Voucher rejected & returned to Finance.', { variant: 'warning' });
+                                    fetchAllLiveData();
+                                  } catch (err: any) {
+                                    enqueueSnackbar(err.response?.data?.message || 'Failed to reject voucher', { variant: 'error' });
+                                  }
+                                }}
+                              >
+                                Reject
+                              </Button>
+                            </Stack>
+                          ) : v.status === 'APPROVED_FOR_PAYMENT' ? (
+                            <Typography variant="caption" sx={{ color: C.success, fontWeight: 700 }}>✓ Sealed · Awaiting Finance</Typography>
+                          ) : v.status === 'SETTLED' ? (
+                            <Typography variant="caption" color="text.secondary">Settled ({v.disbursementRef || 'Paid'})</Typography>
+                          ) : (
+                            <Typography variant="caption" color="error">{v.rejectionReason || 'Rejected'}</Typography>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Card>
 
             {/* Payroll Register Card */}
             <Card sx={{ p: 3, borderRadius: 3, border: `1px solid ${C.border}`, boxShadow: 'none' }}>

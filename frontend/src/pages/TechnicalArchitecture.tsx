@@ -125,8 +125,10 @@ const TechnicalArchitecture = () => {
     currentCount: 0,
   });
   const [backupModalOpen, setBackupModalOpen] = useState(false);
-  const [newBackupType, setNewBackupType] = useState<'FULL_DATABASE_PG_DUMP' | 'SCHEMA_CONFIG_DUMP' | 'TRANSACTION_LOGS_WAL'>('FULL_DATABASE_PG_DUMP');
+  const [newBackupType, setNewBackupType] = useState<'FULL_DATABASE_PG_DUMP' | 'FULL_DATABASE_SQL_EXPORT' | 'SCHEMA_CONFIG_DUMP' | 'TRANSACTION_LOGS_WAL'>('FULL_DATABASE_PG_DUMP');
   const [isBackingUp, setIsBackingUp] = useState(false);
+  const [isExportingSql, setIsExportingSql] = useState(false);
+  const [uploadSqlOnly, setUploadSqlOnly] = useState(false);
 
   const [restoreModalOpen, setRestoreModalOpen] = useState(false);
   const [selectedBackupForRestore, setSelectedBackupForRestore] = useState<any | null>(null);
@@ -243,6 +245,37 @@ const TechnicalArchitecture = () => {
       enqueueSnackbar(err.response?.data?.message || 'Failed to trigger database backup', { variant: 'error' });
     } finally {
       setIsBackingUp(false);
+    }
+  };
+
+  const handleExportFullSql = async () => {
+    setIsExportingSql(true);
+    enqueueSnackbar('Exporting entire database tables to portable cross-version .sql file...', { variant: 'info' });
+    try {
+      const res = await api.post(
+        '/architecture/dr/trigger-backup',
+        { backupType: 'FULL_DATABASE_SQL_EXPORT' },
+        { timeout: 0, skipOfflineQueue: true } as any
+      );
+      enqueueSnackbar(
+        res.data?.message || 'Portable .sql database export generated successfully!',
+        { variant: 'success' }
+      );
+      await fetchData();
+      if (res.data?.data?.filename) {
+        handleDownloadBackup({
+          id: res.data.data.id,
+          snapshotId: res.data.data.id,
+          filename: res.data.data.filename,
+        });
+      }
+    } catch (err: any) {
+      enqueueSnackbar(
+        err.response?.data?.message || 'Failed to export portable .sql database backup',
+        { variant: 'error' }
+      );
+    } finally {
+      setIsExportingSql(false);
     }
   };
 
@@ -1147,12 +1180,42 @@ const TechnicalArchitecture = () => {
                     Automated daily snapshots recorded & verified in PostgreSQL • Rolling retention keeps the 10 most recent backups
                   </Typography>
                 </Box>
-                <Stack direction="row" spacing={1.2} alignItems="center">
+                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Button
+                    variant="contained"
+                    color="success"
+                    startIcon={<Download />}
+                    disabled={isExportingSql}
+                    onClick={handleExportFullSql}
+                    sx={{ fontWeight: 700, textTransform: 'none' }}
+                  >
+                    {isExportingSql ? 'Exporting .SQL...' : 'Export Full .SQL'}
+                  </Button>
                   <Button
                     variant="outlined"
                     startIcon={<UploadFile />}
                     onClick={() => {
                       setSelectedLocalBackupFile(null);
+                      setUploadSqlOnly(true);
+                      setUploadRestoreMode('APPLY_RESTORE');
+                      setUploadRestoreModalOpen(true);
+                    }}
+                    sx={{
+                      fontWeight: 700,
+                      textTransform: 'none',
+                      borderColor: TEAL,
+                      color: TEAL,
+                      '&:hover': { borderColor: '#0f766e', bgcolor: '#f0fdfa' }
+                    }}
+                  >
+                    Restore .SQL
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    startIcon={<UploadFile />}
+                    onClick={() => {
+                      setSelectedLocalBackupFile(null);
+                      setUploadSqlOnly(false);
                       setUploadRestoreMode('APPLY_RESTORE');
                       setUploadRestoreModalOpen(true);
                     }}
@@ -1164,7 +1227,7 @@ const TechnicalArchitecture = () => {
                       '&:hover': { borderColor: '#6d28d9', bgcolor: '#f5f3ff' }
                     }}
                   >
-                    Restore from File
+                    Restore .DUMP / File
                   </Button>
                   <Button
                     variant="contained"
@@ -1362,11 +1425,14 @@ const TechnicalArchitecture = () => {
             onChange={(e) => setNewBackupType(e.target.value as any)}
             sx={{ mb: 2 }}
           >
+            <MenuItem value="FULL_DATABASE_SQL_EXPORT">
+              Full Portable SQL Export (All Tables .sql — Works Across Any PostgreSQL Version)
+            </MenuItem>
             <MenuItem value="FULL_DATABASE_PG_DUMP">
-              Full Database Dump (pg_dump Compressed .dump format - Recommended)
+              Full Database Dump (pg_dump Compressed .dump format)
             </MenuItem>
             <MenuItem value="SCHEMA_CONFIG_DUMP">
-              Database Schema & Core Configurations (.sql format)
+              Database Schema Only (.sql format)
             </MenuItem>
             <MenuItem value="TRANSACTION_LOGS_WAL">
               Transaction Logs & WAL Archive Pool
@@ -1498,12 +1564,14 @@ const TechnicalArchitecture = () => {
         fullWidth
       >
         <DialogTitle sx={{ fontWeight: 800, color: PRIMARY, display: 'flex', alignItems: 'center', gap: 1 }}>
-          <UploadFile sx={{ color: PURPLE }} />
-          Restore Database from Downloaded Backup File
+          <UploadFile sx={{ color: uploadSqlOnly ? TEAL : PURPLE }} />
+          {uploadSqlOnly ? 'Restore Portable .SQL Database Backup' : 'Restore Database from Downloaded Backup File'}
         </DialogTitle>
         <DialogContent dividers>
           <Typography variant="body2" sx={{ mb: 2, color: '#475569' }}>
-            Select a previously downloaded PostgreSQL backup archive (<code>.dump</code> or <code>.sql</code>) from your computer to restore into the live database. Use this if you want to restore an older or external backup outside the 10 most recent snapshots kept on the server.
+            {uploadSqlOnly
+              ? <>Select a portable PostgreSQL <code>.sql</code> backup file exported from any PostgreSQL version (12, 13, 14, 15, 16, or 17+). Version-specific directives are automatically sanitized before restoring via <code>psql</code>.</>
+              : <>Select a previously downloaded PostgreSQL backup archive (<code>.dump</code> or <code>.sql</code>) from your computer to restore into the live database. Use this if you want to restore an older or external backup outside the 10 most recent snapshots kept on the server.</>}
           </Typography>
 
           <Alert severity="warning" sx={{ mb: 2.5, borderRadius: 2 }}>
@@ -1518,15 +1586,15 @@ const TechnicalArchitecture = () => {
               borderRadius: 2,
               borderStyle: 'dashed',
               borderWidth: 2,
-              borderColor: selectedLocalBackupFile ? PURPLE : '#cbd5e1',
-              bgcolor: selectedLocalBackupFile ? '#f5f3ff' : '#f8fafc',
+              borderColor: selectedLocalBackupFile ? (uploadSqlOnly ? TEAL : PURPLE) : '#cbd5e1',
+              bgcolor: selectedLocalBackupFile ? (uploadSqlOnly ? '#f0fdfa' : '#f5f3ff') : '#f8fafc',
               textAlign: 'center'
             }}
           >
             <input
               id="external-backup-file-input"
               type="file"
-              accept=".dump,.sql,.backup"
+              accept={uploadSqlOnly ? '.sql' : '.dump,.sql,.backup'}
               style={{ display: 'none' }}
               onChange={(e) => {
                 const file = e.target.files?.[0] || null;
@@ -1543,11 +1611,13 @@ const TechnicalArchitecture = () => {
                   textTransform: 'none',
                   fontWeight: 700,
                   ...(selectedLocalBackupFile
-                    ? { borderColor: PURPLE, color: PURPLE }
-                    : { bgcolor: PURPLE, '&:hover': { bgcolor: '#6d28d9' } })
+                    ? { borderColor: uploadSqlOnly ? TEAL : PURPLE, color: uploadSqlOnly ? TEAL : PURPLE }
+                    : { bgcolor: uploadSqlOnly ? TEAL : PURPLE, '&:hover': { bgcolor: uploadSqlOnly ? '#0f766e' : '#6d28d9' } })
                 }}
               >
-                {selectedLocalBackupFile ? 'Change Selected Backup File' : 'Browse & Select Backup File (.dump / .sql)'}
+                {selectedLocalBackupFile
+                  ? (uploadSqlOnly ? 'Change Selected .SQL File' : 'Change Selected Backup File')
+                  : (uploadSqlOnly ? 'Browse & Select Portable .SQL File' : 'Browse & Select Backup File (.dump / .sql)')}
               </Button>
             </label>
 

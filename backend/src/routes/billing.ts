@@ -11,13 +11,34 @@ import { prisma } from '../prisma.js';
 let billingShiftsHydrated = false;
 let billingShiftsHydrationPromise: Promise<void> | null = null;
 
-export async function hydrateBillingShiftsFromDb(): Promise<void> {
-  if (billingShiftsHydrated) return;
+export async function hydrateBillingShiftsFromDb(forceReload = false): Promise<void> {
+  if (billingShiftsHydrated && !forceReload) return;
+  if (forceReload) {
+    billingShiftsHydrated = false;
+    billingShiftsHydrationPromise = null;
+  }
   if (!billingShiftsHydrationPromise) {
     billingShiftsHydrationPromise = (async () => {
-      const saved = await loadPersistedArray(HR_STATE_KEYS.CASHIER_SHIFTS);
-      if (saved && saved.length > 0) {
-        cashierShifts.splice(0, cashierShifts.length, ...saved);
+      const [savedShifts, savedCustomChargeMaster] = await Promise.all([
+        loadPersistedArray(HR_STATE_KEYS.CASHIER_SHIFTS),
+        loadPersistedArray(HR_STATE_KEYS.CHARGE_MASTER_CUSTOM),
+      ]);
+      if (savedShifts) {
+        cashierShifts.splice(0, cashierShifts.length, ...savedShifts);
+      } else if (forceReload) {
+        cashierShifts.length = 0;
+      }
+      if (savedCustomChargeMaster && savedCustomChargeMaster.length > 0) {
+        for (const savedItem of savedCustomChargeMaster) {
+          const idx = chargeMasterItems.findIndex(
+            (i) => i.id === savedItem.id || (savedItem.code && i.code === savedItem.code)
+          );
+          if (idx >= 0) {
+            chargeMasterItems[idx] = { ...chargeMasterItems[idx], ...savedItem };
+          } else {
+            chargeMasterItems.push(savedItem);
+          }
+        }
       }
       billingShiftsHydrated = true;
     })().finally(() => {
@@ -25,6 +46,15 @@ export async function hydrateBillingShiftsFromDb(): Promise<void> {
     });
   }
   await billingShiftsHydrationPromise;
+}
+
+export function persistCustomChargeMaster(): void {
+  savePersistedArray(HR_STATE_KEYS.CHARGE_MASTER_CUSTOM, chargeMasterItems).catch(() => {});
+}
+
+export async function reloadBillingShiftsFromDb(): Promise<void> {
+  await hydrateBillingShiftsFromDb(true);
+  syncShiftBalances();
 }
 
 export function persistCashierShifts(): void {
@@ -273,15 +303,46 @@ async function getMergedPayers() {
   return [...mappedDbPayers, ...customPayers];
 }
 
-// ─── GET: Charge Master ────────────────────────────────────────────────────
+// ─── GET / PUT: Registration Categories (PostgreSQL-persisted) ─────────────
+router.get('/registration-categories', async (_req: Request, res: Response) => {
+  try {
+    const saved = await loadPersistedArray(HR_STATE_KEYS.REGISTRATION_CATEGORIES);
+    res.json({ success: true, data: saved || null });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to load registration categories', error: err.message });
+  }
+});
+
+router.put('/registration-categories', async (req: Request, res: Response) => {
+  try {
+    const categories = Array.isArray(req.body?.categories) ? req.body.categories : null;
+    if (!categories || categories.length === 0) {
+      return res.status(400).json({ success: false, message: 'At least one registration category is required' });
+    }
+    await savePersistedArray(HR_STATE_KEYS.REGISTRATION_CATEGORIES, categories);
+    res.json({ success: true, data: categories });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to save registration categories', error: err.message });
+  }
+});
+
+// ─── GET: Charge Master (Two-Way Unified Single Source of Truth) ───────────
 router.get('/charge-master', async (req: Request, res: Response) => {
   try {
     const { category, active } = req.query;
-    
-    // Fetch DB Radiology Catalog items dynamically
-    const dbRadItems = await prisma.radiologyImagingCatalogItem.findMany({
-      orderBy: { name: 'asc' }
-    }).catch(() => []);
+
+    // Dynamically pull ALL live PostgreSQL department catalogs in parallel
+    const [dbRadItems, dbLabItems, dbPharmItems] = await Promise.all([
+      prisma.radiologyImagingCatalogItem.findMany({ orderBy: { name: 'asc' } }).catch(() => []),
+      prisma.labTestCatalog.findMany({ orderBy: { testName: 'asc' } }).catch(() => []),
+      prisma.pharmacyInventoryItem.findMany({
+        where: {
+          itemCode: { not: 'EXT-PURCHASE-MED' },
+          classification: { not: 'EXTERNAL' },
+        },
+        orderBy: { genericName: 'asc' },
+      }).catch(() => []),
+    ]);
 
     const dbRadChargeItems = dbRadItems.map(item => ({
       id: item.id,
@@ -294,25 +355,85 @@ router.get('/charge-master', async (req: Request, res: Response) => {
       isActive: (item as any).isActive ?? true,
       vat: 7.5,
       unit: 'Per Study',
-      effectiveDate: '2026-01-01'
+      linkedDepartment: 'Radiology PACS',
+      sourceTable: 'radiology_imaging_catalog',
+      effectiveDate: item.createdAt ? new Date(item.createdAt).toISOString().slice(0, 10) : '2026-01-01'
     }));
+
+    const dbLabChargeItems = dbLabItems.map(item => ({
+      id: item.id,
+      code: item.testCode || `LAB-${item.id.slice(0, 6).toUpperCase()}`,
+      name: item.testName,
+      category: 'Laboratory',
+      basePrice: Number(item.price || 0),
+      nhiaPrice: Math.round(Number(item.price || 0) * 0.7),
+      hmoPrice: Math.round(Number(item.price || 0) * 0.85),
+      isActive: item.isActive ?? true,
+      vat: 0,
+      unit: item.unit || 'Per Test',
+      loincCode: item.loincCode || undefined,
+      linkedDepartment: 'Laboratory LIMS',
+      sourceTable: 'lab_test_catalog',
+      effectiveDate: item.updatedAt ? new Date(item.updatedAt).toISOString().slice(0, 10) : '2026-01-01'
+    }));
+
+    const dbPharmChargeItems = dbPharmItems.map(item => {
+      const packPrice = Number(item.price || 0);
+      const unitsPerPack = Math.max(1, Number((item as any).unitsPerPack || 1));
+      const allowSplitDispensing = Boolean((item as any).allowSplitDispensing) && unitsPerPack > 1;
+      const baseDispensingUnit = (item as any).baseDispensingUnit || (unitsPerPack > 1 ? 'Tablet' : (item.unitOfMeasure || 'Unit'));
+      const perUnitPrice = allowSplitDispensing ? Math.round(packPrice / unitsPerPack) : packPrice;
+      return {
+        id: item.id,
+        code: item.itemCode || `PHM-${item.id.slice(0, 6).toUpperCase()}`,
+        name: [item.genericName, item.strength, item.dosageForm].filter(Boolean).join(' '),
+        category: 'Pharmacy',
+        basePrice: packPrice,
+        nhiaPrice: Math.round(packPrice * 0.7),
+        hmoPrice: Math.round(packPrice * 0.85),
+        isActive: item.isActive ?? true,
+        vat: 0,
+        unit: item.unitOfMeasure || 'Unit',
+        unitsPerPack,
+        allowSplitDispensing,
+        baseDispensingUnit,
+        perUnitPrice,
+        atcCode: item.atcCode || undefined,
+        stockLeft: Number(item.stockLeft ?? 0),
+        linkedDepartment: 'Pharmacy Inventory',
+        sourceTable: 'pharmacy_inventory_items',
+        effectiveDate: item.updatedAt ? new Date(item.updatedAt).toISOString().slice(0, 10) : '2026-01-01'
+      };
+    });
 
     const map = new Map<string, any>();
 
-    // 1. Add static base items
-    chargeMasterItems.forEach(item => map.set(item.code || item.id, item));
+    // 1. Live PostgreSQL department catalogs win over static defaults
+    dbLabChargeItems.forEach(item => map.set(item.code, item));
+    dbRadChargeItems.forEach(item => map.set(item.code, item));
+    dbPharmChargeItems.forEach(item => map.set(item.code, item));
 
-    // 2. Add DB radiology catalog items
-    dbRadChargeItems.forEach(item => {
-      if (!map.has(item.code) && !map.has(item.id)) {
-        map.set(item.code, item);
+    // 2. Persisted/base non-duplicate Charge Master items (Theatre, Admission, Emergency, Mortuary, General, etc.)
+    const hasDbLab = dbLabChargeItems.length > 0;
+    const hasDbRad = dbRadChargeItems.length > 0;
+    chargeMasterItems.forEach(item => {
+      const key = item.code || item.id;
+      if (map.has(key)) return;
+      if (hasDbLab && item.category === 'Laboratory') {
+        const dupName = dbLabChargeItems.some(l => l.name.toLowerCase() === String(item.name || '').toLowerCase());
+        if (dupName) return;
       }
+      if (hasDbRad && item.category === 'Radiology') {
+        const dupName = dbRadChargeItems.some(r => r.name.toLowerCase() === String(item.name || '').toLowerCase());
+        if (dupName) return;
+      }
+      map.set(key, item);
     });
 
     let results = Array.from(map.values());
     if (category) results = results.filter(i => i.category === category);
     if (active !== undefined) results = results.filter(i => i.isActive === (active === 'true'));
-    
+
     res.json({ success: true, data: results });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to fetch charge master' });
@@ -321,12 +442,141 @@ router.get('/charge-master', async (req: Request, res: Response) => {
 
 router.post('/charge-master', async (req: Request, res: Response) => {
   try {
-    const item = { id: `CM${Date.now()}`, ...req.body, isActive: true, effectiveDate: new Date().toISOString().slice(0, 10) };
-    chargeMasterItems.push(item);
+    const rawCode = String(req.body?.code || '').trim().toUpperCase().replace(/\s+/g, '-');
+    const name = String(req.body?.name || '').trim();
+    const category = String(req.body?.category || 'General').trim();
+    const basePrice = Number(req.body?.basePrice || 0);
+    const nhiaPrice = Number(req.body?.nhiaPrice || Math.round(basePrice * 0.7));
+    const hmoPrice = Number(req.body?.hmoPrice || Math.round(basePrice * 0.85));
+    const vat = Number(req.body?.vat || 0);
+    const unit = String(req.body?.unit || 'Per Visit').trim();
+    const standardCode = String(req.body?.standardCode || '').trim() || undefined;
+
+    if (!rawCode || !name) {
+      return res.status(400).json({ success: false, message: 'Billing code and service name are required' });
+    }
+
+    // Two-way sync directly into live PostgreSQL department catalogs
+    if (category === 'Laboratory') {
+      const labRecord = await prisma.labTestCatalog.upsert({
+        where: { testCode: rawCode },
+        update: {
+          testName: name,
+          price: basePrice,
+          unit: unit || 'Per Test',
+          ...(standardCode ? { loincCode: standardCode } : {}),
+          isActive: true,
+        },
+        create: {
+          testCode: rawCode,
+          testName: name,
+          category: 'Clinical Pathology',
+          specimenType: 'Blood / Routine',
+          unit: unit || 'Per Test',
+          price: basePrice,
+          loincCode: standardCode || null,
+          isActive: true,
+        },
+      });
+      await logAudit({ userId: (req as any).user?.id, action: 'CREATE_CHARGE_ITEM', resourceType: 'LabTestCatalog', resourceId: labRecord.id, changes: labRecord });
+      return res.status(201).json({
+        success: true,
+        syncedDepartment: 'Laboratory LIMS',
+        message: `"${name}" added to Charge Master & synced to Laboratory Test Catalog.`,
+        data: { id: labRecord.id, code: labRecord.testCode, name: labRecord.testName, category: 'Laboratory', basePrice, nhiaPrice, hmoPrice, vat, unit: labRecord.unit, linkedDepartment: 'Laboratory LIMS' },
+      });
+    }
+
+    if (category === 'Radiology') {
+      const modalityGuess = /ultra|uss|doppler|scan/i.test(name) ? 'ULTRASOUND' : /ct\b/i.test(name) ? 'CT' : /mri\b/i.test(name) ? 'MRI' : 'XRAY';
+      const radRecord = await prisma.radiologyImagingCatalogItem.upsert({
+        where: { code: rawCode },
+        update: { name, price: basePrice },
+        create: {
+          code: rawCode,
+          name,
+          modality: modalityGuess,
+          price: basePrice,
+          insuranceCovered: true,
+        },
+      });
+      await logAudit({ userId: (req as any).user?.id, action: 'CREATE_CHARGE_ITEM', resourceType: 'RadiologyImagingCatalogItem', resourceId: radRecord.id, changes: radRecord });
+      return res.status(201).json({
+        success: true,
+        syncedDepartment: 'Radiology PACS',
+        message: `"${name}" added to Charge Master & synced to Radiology Imaging Catalog.`,
+        data: { id: radRecord.id, code: radRecord.code, name: radRecord.name, category: 'Radiology', basePrice, nhiaPrice, hmoPrice, vat: 7.5, unit: 'Per Study', linkedDepartment: 'Radiology PACS' },
+      });
+    }
+
+    if (category === 'Pharmacy') {
+      const unitsPerPack = Math.max(1, Number(req.body?.unitsPerPack || 1));
+      const allowSplitDispensing = Boolean(req.body?.allowSplitDispensing) && unitsPerPack > 1;
+      const baseDispensingUnit = String(req.body?.baseDispensingUnit || (unitsPerPack > 1 ? 'Tablet' : unit || 'Unit')).trim();
+      const pharmRecord = await prisma.pharmacyInventoryItem.upsert({
+        where: { itemCode: rawCode },
+        update: {
+          genericName: name,
+          price: basePrice,
+          unitOfMeasure: unit || 'Unit',
+          unitsPerPack,
+          allowSplitDispensing,
+          baseDispensingUnit,
+          ...(standardCode ? { atcCode: standardCode } : {}),
+          isActive: true,
+        },
+        create: {
+          itemCode: rawCode,
+          genericName: name,
+          brandName: name,
+          dosageForm: baseDispensingUnit,
+          strength: '',
+          unitOfMeasure: unit || 'Unit',
+          unitsPerPack,
+          allowSplitDispensing,
+          baseDispensingUnit,
+          classification: 'General',
+          therapeuticClass: 'General',
+          atcCode: standardCode || null,
+          price: basePrice,
+          stockLeft: 0,
+          isActive: true,
+        },
+      });
+      await logAudit({ userId: (req as any).user?.id, action: 'CREATE_CHARGE_ITEM', resourceType: 'PharmacyInventoryItem', resourceId: pharmRecord.id, changes: pharmRecord });
+      return res.status(201).json({
+        success: true,
+        syncedDepartment: 'Pharmacy Inventory',
+        message: `"${name}" added to Charge Master & synced to Pharmacy Medication Catalog (${unitsPerPack} ${baseDispensingUnit}(s)/${unit}).`,
+        data: { id: pharmRecord.id, code: pharmRecord.itemCode, name: pharmRecord.genericName, category: 'Pharmacy', basePrice, nhiaPrice, hmoPrice, vat: 0, unit: pharmRecord.unitOfMeasure, unitsPerPack, allowSplitDispensing, baseDispensingUnit, stockLeft: pharmRecord.stockLeft, linkedDepartment: 'Pharmacy Inventory' },
+      });
+    }
+
+    // All other hospital service categories (Theatre, Admission, Emergency, Mortuary, Transport, Medical Documentation, General)
+    const item = {
+      id: `CM${Date.now()}`,
+      code: rawCode,
+      name,
+      category,
+      basePrice,
+      nhiaPrice,
+      hmoPrice,
+      vat,
+      unit,
+      isActive: true,
+      effectiveDate: new Date().toISOString().slice(0, 10),
+    };
+    const existingIdx = chargeMasterItems.findIndex(i => i.code === rawCode);
+    if (existingIdx >= 0) {
+      chargeMasterItems[existingIdx] = { ...chargeMasterItems[existingIdx], ...item };
+    } else {
+      chargeMasterItems.push(item);
+    }
+    persistCustomChargeMaster();
     await logAudit({ userId: (req as any).user?.id, action: 'CREATE_CHARGE_ITEM', resourceType: 'ChargeMaster', resourceId: item.id, changes: item });
-    res.status(201).json({ success: true, data: item });
-  } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to create charge item' });
+    res.status(201).json({ success: true, message: `"${name}" added to Charge Master and persisted.`, data: item });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to create charge item: ' + (err?.message || 'Unknown error') });
   }
 });
 
@@ -334,20 +584,63 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { name, category, basePrice, nhiaPrice, hmoPrice, vat, unit, isActive } = req.body;
-    let item = chargeMasterItems.find(i => i.id === id || i.code === id);
+
+    // 1. Check PostgreSQL Laboratory Test Catalog
+    const dbLab = await prisma.labTestCatalog.findFirst({ where: { OR: [{ id }, { testCode: id }] } }).catch(() => null);
+    if (dbLab) {
+      const updatedLab = await prisma.labTestCatalog.update({
+        where: { id: dbLab.id },
+        data: {
+          ...(name !== undefined ? { testName: name } : {}),
+          ...(basePrice !== undefined ? { price: Number(basePrice) } : {}),
+          ...(unit !== undefined ? { unit } : {}),
+          ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+        },
+      });
+      await logAudit({ userId: (req as any).user?.id, action: 'UPDATE_CHARGE_ITEM', resourceType: 'LabTestCatalog', resourceId: updatedLab.id, changes: { name, basePrice, unit } });
+      return res.json({ success: true, syncedDepartment: 'Laboratory LIMS', data: updatedLab });
+    }
+
+    // 2. Check PostgreSQL Pharmacy Inventory Catalog
+    const dbPharm = await prisma.pharmacyInventoryItem.findFirst({ where: { OR: [{ id }, { itemCode: id }] } }).catch(() => null);
+    if (dbPharm) {
+      const unitsPerPackVal = req.body?.unitsPerPack !== undefined ? Math.max(1, Number(req.body.unitsPerPack || 1)) : undefined;
+      const allowSplitVal = req.body?.allowSplitDispensing !== undefined
+        ? Boolean(req.body.allowSplitDispensing) && ((unitsPerPackVal ?? dbPharm.unitsPerPack) > 1)
+        : undefined;
+      const updatedPharm = await prisma.pharmacyInventoryItem.update({
+        where: { id: dbPharm.id },
+        data: {
+          ...(name !== undefined ? { genericName: name } : {}),
+          ...(basePrice !== undefined ? { price: Number(basePrice) } : {}),
+          ...(unit !== undefined ? { unitOfMeasure: unit } : {}),
+          ...(unitsPerPackVal !== undefined ? { unitsPerPack: unitsPerPackVal } : {}),
+          ...(allowSplitVal !== undefined ? { allowSplitDispensing: allowSplitVal } : {}),
+          ...(req.body?.baseDispensingUnit !== undefined ? { baseDispensingUnit: String(req.body.baseDispensingUnit) } : {}),
+          ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
+        },
+      });
+      await logAudit({ userId: (req as any).user?.id, action: 'UPDATE_CHARGE_ITEM', resourceType: 'PharmacyInventoryItem', resourceId: updatedPharm.id, changes: { name, basePrice, unit, unitsPerPack: unitsPerPackVal, allowSplitDispensing: allowSplitVal } });
+      return res.json({ success: true, syncedDepartment: 'Pharmacy Inventory', data: updatedPharm });
+    }
+
+    // 3. Check PostgreSQL Radiology Catalog
+    const dbRad = await prisma.radiologyImagingCatalogItem.findFirst({ where: { OR: [{ id }, { code: id }] } }).catch(() => null);
+    if (dbRad) {
+      const updatedRad = await prisma.radiologyImagingCatalogItem.update({
+        where: { id: dbRad.id },
+        data: {
+          ...(name ? { name } : {}),
+          ...(basePrice !== undefined ? { price: Number(basePrice) } : {})
+        }
+      });
+      await logAudit({ userId: (req as any).user?.id, action: 'UPDATE_CHARGE_ITEM', resourceType: 'RadiologyImagingCatalogItem', resourceId: updatedRad.id, changes: { name, basePrice } });
+      return res.json({ success: true, syncedDepartment: 'Radiology PACS', data: updatedRad });
+    }
+
+    // 4. Persisted Charge Master items
+    const item = chargeMasterItems.find(i => i.id === id || i.code === id);
     if (!item) {
-      // Check if it exists in DB radiology catalog
-      const dbRad = await prisma.radiologyImagingCatalogItem.findFirst({ where: { OR: [{ id }, { code: id }] } });
-      if (dbRad) {
-        const updatedRad = await prisma.radiologyImagingCatalogItem.update({
-          where: { id: dbRad.id },
-          data: {
-            ...(name ? { name } : {}),
-            ...(basePrice !== undefined ? { price: Number(basePrice) } : {})
-          }
-        });
-        return res.json({ success: true, data: updatedRad });
-      }
       return res.status(404).json({ success: false, message: 'Charge item not found in catalog' });
     }
 
@@ -360,6 +653,7 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
     if (unit !== undefined) item.unit = unit;
     if (isActive !== undefined) item.isActive = Boolean(isActive);
 
+    persistCustomChargeMaster();
     await logAudit({
       userId: (req as any).user?.id,
       action: 'UPDATE_CHARGE_ITEM',
@@ -376,9 +670,21 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
 
 router.patch('/charge-master/:id/toggle', async (req: Request, res: Response) => {
   try {
-    const item = chargeMasterItems.find(i => i.id === req.params.id || i.code === req.params.id);
+    const { id } = req.params;
+    const dbLab = await prisma.labTestCatalog.findFirst({ where: { OR: [{ id }, { testCode: id }] } }).catch(() => null);
+    if (dbLab) {
+      const updated = await prisma.labTestCatalog.update({ where: { id: dbLab.id }, data: { isActive: !dbLab.isActive } });
+      return res.json({ success: true, data: updated });
+    }
+    const dbPharm = await prisma.pharmacyInventoryItem.findFirst({ where: { OR: [{ id }, { itemCode: id }] } }).catch(() => null);
+    if (dbPharm) {
+      const updated = await prisma.pharmacyInventoryItem.update({ where: { id: dbPharm.id }, data: { isActive: !dbPharm.isActive } });
+      return res.json({ success: true, data: updated });
+    }
+    const item = chargeMasterItems.find(i => i.id === id || i.code === id);
     if (!item) return res.status(404).json({ success: false, message: 'Item not found' });
     item.isActive = !item.isActive;
+    persistCustomChargeMaster();
     await logAudit({ userId: (req as any).user?.id, action: 'TOGGLE_CHARGE_ITEM', resourceType: 'ChargeMaster', resourceId: item.id });
     res.json({ success: true, data: item });
   } catch (err) {
@@ -1911,290 +2217,8 @@ export function syncShiftBalances() {
 }
 
 export function ensureShiftsInitialized() {
-  if (isHardResetActive()) return;
-  if (cashierShifts.length === 0) {
-    const cashPayments = payments.filter(p => p.methods?.some((m: any) => m.method === 'CASH'));
-    const cashTill = cashPayments.reduce((s, p) => s + (p.methods.find((m: any) => m.method === 'CASH')?.amount || 0), 0);
-    const posPayments = payments.filter(p => p.methods?.some((m: any) => m.method === 'DEBIT_CARD' || m.method === 'POS'));
-    const posTotal = posPayments.reduce((s, p) => s + (p.methods.find((m: any) => m.method === 'DEBIT_CARD' || m.method === 'POS')?.amount || 0), 0);
-    const transferPayments = payments.filter(p => p.methods?.some((m: any) => m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER'));
-    const transferTotal = transferPayments.reduce((s, p) => s + (p.methods.find((m: any) => m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER')?.amount || 0), 0);
-
-    const till1Cash = Math.round(cashTill * 0.58);
-    const till2Cash = cashTill - till1Cash;
-    const till1Pos = Math.round(posTotal * 0.55);
-    const till2Pos = posTotal - till1Pos;
-    const till1Transfer = Math.round(transferTotal * 0.50);
-    const till2Transfer = transferTotal - till1Transfer;
-
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const yesterdayStr = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    const curYear = new Date().getFullYear();
-    const curMonth = String(new Date().getMonth() + 1).padStart(2, '0');
-
-    // Helper to format date string for current month
-    const getDateStr = (day: number) => `${curYear}-${curMonth}-${String(day).padStart(2, '0')}`;
-    const todayDay = new Date().getDate();
-
-    cashierShifts.push(
-      // Chinedu Okafor Active Shift from Yesterday (Clocked in 10:40 AM)
-      {
-        id: 'shift_today_chinedu_open',
-        shiftNumber: 'SHF-2026-004',
-        location: 'Main Outpatient Cash Desk #01',
-        cashDrawer: 'Drawer A (Standard Clinical Desk)',
-        cashierId: 'EMP-009',
-        userId: 'c1fd506d-d642-45bd-84c5-796c5ee31e1b',
-        cashierName: 'Chinedu Okafor (Chief Financial Officer)',
-        shiftType: 'Standard Day Shift (07:00 – 15:00)',
-        scheduledDate: yesterdayStr,
-        startTime: '07:00',
-        endTime: '15:00',
-        openingBalance: 50000,
-        expectedClosingBalance: 50000,
-        actualClosingBalance: null,
-        cashCollected: 0,
-        posCollected: 0,
-        transferCollected: 0,
-        totalInflow: 0,
-        variance: 0,
-        openedAt: `${yesterdayStr}T10:40:00`,
-        closedAt: null,
-        status: 'OPEN',
-        configuredBy: 'Workforce HR (Biometric Sync)',
-        isReconciled: false,
-      },
-      // Mary Okon ON APPROVED LEAVE for Today (07:00 – 15:00) Relieved by Blessing Ugwu
-      {
-        id: 'shift_today_mary_leave',
-        shiftNumber: 'SHF-2026-001',
-        location: 'Main Outpatient Cash Desk #01',
-        cashDrawer: 'Drawer A (Relieved by Blessing Ugwu)',
-        cashierId: 'cashier',
-        cashierName: 'Mary Okon (On Approved Annual Leave)',
-        shiftType: 'ON_LEAVE',
-        scheduledDate: todayStr,
-        startTime: '07:00',
-        endTime: '15:00',
-        openingBalance: 0,
-        expectedClosingBalance: 0,
-        actualClosingBalance: 0,
-        cashCollected: 0,
-        posCollected: 0,
-        transferCollected: 0,
-        totalInflow: 0,
-        variance: 0,
-        openedAt: null,
-        closedAt: null,
-        status: 'ON_LEAVE',
-        relievedBy: 'Blessing Ugwu (Senior Cashier & Shift Lead)',
-        notes: 'Covered by relief officer Blessing Ugwu on approved annual leave (LEV-001)',
-        configuredBy: 'Admin (Workforce HR)',
-        isReconciled: true,
-        isReliefCovered: true,
-      },
-      // Blessing Ugwu Morning Relief Shift for Mary Okon (07:00 – 15:00) - Scheduled & Ready to Start
-      {
-        id: 'shift_today_mary_relief_blessing',
-        shiftNumber: 'SHF-2026-RELIEF-18',
-        location: 'Main Outpatient Cash Desk #01',
-        cashDrawer: 'Drawer A (Mary Okon - Relieved by Blessing Ugwu)',
-        cashierId: 'cashier01',
-        userId: 'staff_blessing',
-        cashierName: 'Blessing Ugwu (Relief for Mary Okon)',
-        staffRole: 'Front Desk Cashier',
-        shiftType: 'CASHIER_MORNING_8H',
-        scheduledDate: todayStr,
-        startTime: '07:00',
-        endTime: '15:00',
-        openingBalance: 20000,
-        expectedClosingBalance: 20000,
-        actualClosingBalance: null,
-        cashCollected: 0,
-        posCollected: 0,
-        transferCollected: 0,
-        totalInflow: 0,
-        variance: 0,
-        openedAt: null,
-        closedAt: null,
-        status: 'SCHEDULED',
-        configuredBy: 'Leave System Relief Auto-Reassignment (LEV-001)',
-        isReconciled: false,
-        isReliefShift: true,
-        relievingFor: 'Mary Okon',
-        relievingEmpId: 'EMP-006',
-        leaveRequestId: 'LEV-001',
-      },
-      // Blessing Ugwu Afternoon Shift for Today (14:00 – 22:00) - Scheduled
-      {
-        id: 'shift_today_02',
-        shiftNumber: 'SHF-2026-002',
-        location: 'Emergency & IPD Cash Desk #02',
-        cashDrawer: 'Drawer B (Blessing Ugwu)',
-        cashierId: 'cashier01',
-        userId: 'staff_blessing',
-        cashierName: 'Blessing Ugwu (Front Desk Cashier)',
-        staffRole: 'Front Desk Cashier',
-        shiftType: 'CASHIER_AFTERNOON_8H',
-        scheduledDate: todayStr,
-        startTime: '14:00',
-        endTime: '22:00',
-        openingBalance: 15000,
-        expectedClosingBalance: 15000,
-        actualClosingBalance: null,
-        cashCollected: 0,
-        posCollected: 0,
-        transferCollected: 0,
-        totalInflow: 0,
-        variance: 0,
-        openedAt: null,
-        closedAt: null,
-        status: 'SCHEDULED',
-        configuredBy: 'Admin (Workforce HR)',
-        isReconciled: true,
-      },
-      // Ibrahim Danladi Scheduled Night Shift for Today
-      {
-        id: 'shift_sched_03',
-        shiftNumber: 'SHF-2026-003',
-        location: 'Emergency & IPD Cash Desk #02',
-        cashDrawer: 'Drawer B',
-        cashierId: 'cashier02',
-        cashierName: 'Ibrahim Danladi (Emergency Cashier)',
-        staffRole: 'Emergency Cashier',
-        shiftType: 'CASHIER_NIGHT_12H',
-        scheduledDate: todayStr,
-        startTime: '20:00',
-        endTime: '08:00',
-        openingBalance: 15000,
-        expectedClosingBalance: 15000,
-        actualClosingBalance: null,
-        cashCollected: 0,
-        posCollected: 0,
-        transferCollected: 0,
-        totalInflow: 0,
-        variance: 0,
-        openedAt: null,
-        closedAt: null,
-        status: 'SCHEDULED',
-        configuredBy: 'Admin (Workforce HR)',
-        isReconciled: false,
-      }
-    );
-
-    // Multi-Staff Calendar Roster Schedules for Current Month
-    const rosterStaffData = [
-      { name: 'Mary Okon', id: 'cashier', role: 'Senior Cashier', desk: 'Main Outpatient Cash Desk #01', drawer: 'Drawer A', type: 'CASHIER_MORNING_8H', start: '07:00', end: '15:00', float: 20000, days: [1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 22, 23, 24, 25, 26, 29, 30] },
-      { name: 'Blessing Ugwu', id: 'cashier01', role: 'Front Desk Cashier', desk: 'Emergency & IPD Cash Desk #02', drawer: 'Drawer B', type: 'CASHIER_AFTERNOON_8H', start: '14:00', end: '22:00', float: 15000, days: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30] },
-      { name: 'Ibrahim Danladi', id: 'cashier02', role: 'Emergency Cashier', desk: 'Emergency & IPD Cash Desk #02', drawer: 'Drawer B', type: 'CASHIER_NIGHT_12H', start: '20:00', end: '08:00', float: 15000, days: [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29] },
-      { name: 'Chidi Nwosu', id: 'EMP-003', role: 'Pharmacy Cashier / Dispensary', desk: 'Pharmacy Cash Desk #03', drawer: 'Drawer C', type: 'CASHIER_FULLDAY_12H', start: '08:00', end: '20:00', float: 25000, days: [6, 7, 13, 14, 20, 21, 27, 28] },
-      { name: 'Dr. Emeka Okafor', id: 'EMP-001', role: 'Doctor Call Duty', desk: 'General Clinic / OPD', drawer: '—', type: 'DOCTOR_CALL_24H', start: '08:00', end: '08:00', float: 0, days: [2, 5, 9, 12, 16, 19, 23, 26, 30] },
-      { name: 'Ngozi Adeyemi', id: 'EMP-002', role: 'Nurse Ward Duty', desk: 'ICU Ward', drawer: '—', type: 'NIGHT_SHIFT_12H', start: '20:00', end: '08:00', float: 0, days: [1, 3, 6, 8, 10, 13, 15, 17, 20, 22, 24, 27, 29] },
-      { name: 'Aisha Bello', id: 'EMP-004', role: 'Lab / Diagnostic Desk', desk: 'Diagnostic & Lab Cash Desk #04', drawer: 'Drawer D', type: 'CASHIER_MORNING_8H', start: '08:00', end: '16:00', float: 10000, days: [1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 22, 23, 24, 25, 26] }
-    ];
-
-    let shiftSeq = 10;
-    for (const staff of rosterStaffData) {
-      for (const d of staff.days) {
-        if (d === todayDay && (staff.id === 'cashier' || staff.id === 'cashier01' || staff.id === 'cashier02')) continue;
-        const sDate = getDateStr(d);
-        const isPast = d < todayDay;
-        const isMaryOnLeave = staff.id === 'cashier' && (d === 14 || d === 15 || d === 16 || d === 17);
-
-        if (isMaryOnLeave) {
-          // Mary Okon Leave Shift
-          cashierShifts.push({
-            id: `shift_cal_${staff.id}_${d}_leave`,
-            shiftNumber: `SHF-${curYear}-${String(shiftSeq++).padStart(3, '0')}`,
-            location: staff.desk,
-            cashDrawer: 'Drawer A (Relieved by Blessing Ugwu)',
-            cashierId: staff.id,
-            cashierName: 'Mary Okon (On Approved Annual Leave)',
-            staffRole: 'Senior Cashier',
-            shiftType: 'ON_LEAVE',
-            scheduledDate: sDate,
-            startTime: staff.start,
-            endTime: staff.end,
-            openingBalance: 0,
-            expectedClosingBalance: 0,
-            actualClosingBalance: 0,
-            cashCollected: 0,
-            posCollected: 0,
-            transferCollected: 0,
-            totalInflow: 0,
-            variance: 0,
-            openedAt: null,
-            closedAt: null,
-            status: 'ON_LEAVE',
-            relievedBy: 'Blessing Ugwu (Senior Cashier & Shift Lead)',
-            isReliefCovered: true,
-            configuredBy: 'Admin (Workforce HR)',
-            isReconciled: true,
-          });
-
-          // Blessing Ugwu Relief Shift for that past leave day
-          cashierShifts.push({
-            id: `shift_relief_cashier01_${d}`,
-            shiftNumber: `SHF-${curYear}-RELIEF-${String(d).padStart(2, '0')}`,
-            location: staff.desk,
-            cashDrawer: 'Drawer A (Mary Okon - Relieved by Blessing Ugwu)',
-            cashierId: 'cashier01',
-            userId: 'staff_blessing',
-            cashierName: 'Blessing Ugwu (Relief for Mary Okon)',
-            staffRole: 'Front Desk Cashier',
-            shiftType: 'CASHIER_MORNING_8H',
-            scheduledDate: sDate,
-            startTime: staff.start,
-            endTime: staff.end,
-            openingBalance: staff.float,
-            expectedClosingBalance: isPast ? staff.float + 125000 : staff.float,
-            actualClosingBalance: isPast ? staff.float + 125000 : null,
-            cashCollected: isPast ? 85000 : 0,
-            posCollected: isPast ? 40000 : 0,
-            transferCollected: 0,
-            totalInflow: isPast ? 125000 : 0,
-            variance: 0,
-            openedAt: isPast ? `${sDate}T${staff.start}:00.000Z` : null,
-            closedAt: isPast ? `${sDate}T${staff.end}:00.000Z` : null,
-            status: isPast ? 'CLOSED' : 'SCHEDULED',
-            configuredBy: 'Leave System Relief Auto-Reassignment (LEV-001)',
-            isReconciled: isPast,
-            isReliefShift: true,
-            relievingFor: 'Mary Okon',
-            relievingEmpId: 'EMP-006',
-            leaveRequestId: 'LEV-001',
-          });
-        } else {
-          cashierShifts.push({
-            id: `shift_cal_${staff.id}_${d}`,
-            shiftNumber: `SHF-${curYear}-${String(shiftSeq++).padStart(3, '0')}`,
-            location: staff.desk,
-            cashDrawer: staff.drawer,
-            cashierId: staff.id,
-            cashierName: `${staff.name} (${staff.role})`,
-            staffRole: staff.role,
-            shiftType: staff.type,
-            scheduledDate: sDate,
-            startTime: staff.start,
-            endTime: staff.end,
-            openingBalance: staff.float,
-            expectedClosingBalance: isPast ? staff.float + 125000 : staff.float,
-            actualClosingBalance: isPast ? staff.float + 125000 : null,
-            cashCollected: isPast ? 85000 : 0,
-            posCollected: isPast ? 40000 : 0,
-            transferCollected: 0,
-            totalInflow: isPast ? 125000 : 0,
-            variance: 0,
-            openedAt: isPast ? `${sDate}T${staff.start}:00.000Z` : null,
-            closedAt: isPast ? `${sDate}T${staff.end}:00.000Z` : null,
-            status: isPast ? 'CLOSED' : 'SCHEDULED',
-            configuredBy: 'Admin (Workforce HR)',
-            isReconciled: isPast,
-          });
-        }
-      }
-    }
-  }
+  // Never seed dummy shifts (Blessing Ugwu, Mary Okon, etc.). All shifts are real DB-persisted shifts.
+  if (isHardResetActive()) return cashierShifts;
   syncShiftBalances();
   return cashierShifts;
 }

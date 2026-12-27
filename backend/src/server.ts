@@ -435,7 +435,9 @@ async function bootstrap() {
 
     setPhase('triggers', 'running');
     await setupTriggers().catch(() => {});
-    await seedClinicians().catch(() => {});
+    // Disabled automatic demo clinician seeding (PH-*, LAB-*, NRS-*, MOR-*, RAD-*, PT-*)
+    // so only genuinely onboarded hospital staff appear in Staff Management.
+    // await seedClinicians().catch(() => {});
     setPhase('triggers', 'done');
 
     setPhase('health', 'running');

@@ -101,6 +101,7 @@ function App() {
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <Login />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/operational-manual" element={<HospitalManual publicView />} />
       <Route path="/queue-board" element={<QueueBoard />} />
         
       {/* Public Verification Route */}

@@ -1088,7 +1088,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 <>
                   <span>🏖️ You are currently on Approved <strong>{activeUserLeave?.type || 'Annual'} Leave ({activeUserLeave?.startDate} to {activeUserLeave?.endDate})</strong>.</span>
                   <span>·</span>
-                  <span>Covered by Relief Officer: <strong>{activeUserLeave?.reliefOfficer || 'Blessing Ugwu'}</strong></span>
+                  <span>Covered by Relief Officer: <strong>{activeUserLeave?.reliefOfficer || 'Assigned Relief Officer'}</strong></span>
                   <span>·</span>
                   <span>Clock-in is locked during approved leave period.</span>
                 </>
@@ -1151,7 +1151,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
 
         <Stack direction="row" spacing={1.5}>
           {isUserOnLeave ? (
-            <Tooltip title={`Clock-In Disabled: You are currently on Approved ${activeUserLeave?.type || 'Annual'} Leave (${activeUserLeave?.startDate} to ${activeUserLeave?.endDate}). Relief officer ${activeUserLeave?.reliefOfficer || 'Blessing Ugwu'} is assigned to clock in and cover this shift.`} arrow>
+            <Tooltip title={`Clock-In Disabled: You are currently on Approved ${activeUserLeave?.type || 'Annual'} Leave (${activeUserLeave?.startDate} to ${activeUserLeave?.endDate}). Relief officer ${activeUserLeave?.reliefOfficer || 'Assigned Relief Officer'} is assigned to clock in and cover this shift.`} arrow>
               <span>
                 <Button
                   variant="contained"
@@ -1501,6 +1501,32 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                         const isPast = sDateStr < todayStr;
                         const isMissed = isPast || shift.status === 'MISSED';
 
+                        // Check if this staff member already has an active OPEN shift running right now (e.g. overnight shift from yesterday)
+                        const normStaff = (v?: string) => String(v || '').toLowerCase().replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+                        const shiftStaffKey = normStaff(shift.cashierName || shift.name);
+                        const activeOngoingShiftForStaff = shifts.find((os: any) => {
+                          if (os.status !== 'OPEN' || os.id === shift.id) return false;
+                          if (shift.cashierId && os.cashierId && String(shift.cashierId) === String(os.cashierId)) return true;
+                          if (shift.userId && os.userId && String(shift.userId) === String(os.userId)) return true;
+                          const osKey = normStaff(os.cashierName || os.name);
+                          return Boolean(shiftStaffKey && osKey && (shiftStaffKey === osKey || shiftStaffKey.includes(osKey) || osKey.includes(shiftStaffKey)));
+                        });
+                        const staffHasActiveOpenShift = Boolean(activeOngoingShiftForStaff);
+
+                        // Enforce shift start time window (clock-in opens 30 minutes before scheduled startTime)
+                        const startHHMM = shift.startTime || '07:00';
+                        let isTooEarlyToStart = false;
+                        if (isToday && /^\d{1,2}:\d{2}$/.test(startHHMM)) {
+                          const [sh, sm] = startHHMM.split(':').map(Number);
+                          const [sy, smo, sd] = sDateStr.split('-').map(Number);
+                          const shiftStartMs = new Date(sy, smo - 1, sd, sh, sm, 0, 0).getTime();
+                          const earliestClockInMs = shiftStartMs - 30 * 60 * 1000;
+                          if (Date.now() < earliestClockInMs) {
+                            isTooEarlyToStart = true;
+                          }
+                        }
+                        const canStartNow = isToday && !isTooEarlyToStart && !staffHasActiveOpenShift;
+
                         let formattedDate = sDateStr;
                         try {
                           const dObj = new Date(sDateStr + 'T00:00:00');
@@ -1579,7 +1605,15 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                 <Tooltip title="Relief officer is assigned to clock-in and run this duty session while you are on approved leave." arrow>
                                   <Chip size="small" icon={<Lock sx={{ fontSize: '0.75rem !important' }} />} label="Relief Scheduled" sx={{ bgcolor: '#fef3c7', color: '#92400e', fontWeight: 800, height: 22, fontSize: '0.68rem', border: '1px solid #fde68a' }} />
                                 </Tooltip>
-                              ) : isToday ? (
+                              ) : staffHasActiveOpenShift ? (
+                                <Tooltip title={`Cannot start yet — active shift (${activeOngoingShiftForStaff?.shiftNumber || activeOngoingShiftForStaff?.scheduledDate}) is still ongoing.`} arrow>
+                                  <Chip size="small" icon={<Lock sx={{ fontSize: '0.75rem !important' }} />} label="Active Shift Ongoing" color="info" variant="outlined" sx={{ fontWeight: 700, height: 22, fontSize: '0.68rem' }} />
+                                </Tooltip>
+                              ) : isToday && isTooEarlyToStart ? (
+                                <Tooltip title={`Clock-in opens 30 minutes before scheduled start time (${startHHMM} on ${formattedDate}).`} arrow>
+                                  <Chip size="small" icon={<Lock sx={{ fontSize: '0.75rem !important' }} />} label={`Locked (Starts ${startHHMM})`} color="default" sx={{ fontWeight: 700, height: 22, fontSize: '0.68rem' }} />
+                                </Tooltip>
+                              ) : canStartNow ? (
                                 <Chip size="small" label="Ready to Start" color="success" variant="outlined" sx={{ fontWeight: 700, height: 22, fontSize: '0.68rem' }} />
                               ) : isFuture ? (
                                 <Tooltip title={`Clock-in is locked until the scheduled date (${formattedDate})`} arrow>
@@ -1595,11 +1629,11 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                             <TableCell sx={{ minWidth: 100, py: 1 }}>
                               {isReliefForMe ? (
                                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, alignItems: 'center' }}>
-                                  <Tooltip title={`Clock-In Disabled: You are on Approved ${activeUserLeave?.type || 'Annual'} Leave (${activeUserLeave?.startDate} to ${activeUserLeave?.endDate}). Relief officer ${shift.cashierName || activeUserLeave?.reliefOfficer || 'Blessing Ugwu'} is assigned to start and perform this duty.`} arrow>
+                                  <Tooltip title={`Clock-In Disabled: You are on Approved ${activeUserLeave?.type || 'Annual'} Leave (${activeUserLeave?.startDate} to ${activeUserLeave?.endDate}). Relief officer ${shift.cashierName || activeUserLeave?.reliefOfficer || 'Assigned Relief Officer'} is assigned to start and perform this duty.`} arrow>
                                     <Chip
                                       size="small"
                                       icon={<Lock sx={{ fontSize: '0.75rem !important' }} />}
-                                      label={`Relief: ${(shift.cashierName || activeUserLeave?.reliefOfficer || 'Blessing Ugwu').split('(')[0].trim()}`}
+                                      label={`Relief: ${(shift.cashierName || activeUserLeave?.reliefOfficer || 'Assigned Relief Officer').split('(')[0].trim()}`}
                                       sx={{
                                         bgcolor: '#fef3c7',
                                         color: '#92400e',
@@ -1616,7 +1650,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                 </Box>
                               ) : (
                                 <Stack direction="column" spacing={0.6} sx={{ width: '100%', minWidth: 92 }}>
-                                  {isToday ? (
+                                  {canStartNow ? (
                                     <Button
                                       size="small"
                                       fullWidth
@@ -1632,6 +1666,36 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                     >
                                       Start Shift
                                     </Button>
+                                  ) : staffHasActiveOpenShift ? (
+                                    <Tooltip title={`Locked — ${shift.cashierName || shift.name} is still on an active shift (${activeOngoingShiftForStaff?.shiftNumber || activeOngoingShiftForStaff?.scheduledDate}). Close/handover that shift first.`} arrow>
+                                      <span>
+                                        <Button
+                                          size="small"
+                                          fullWidth
+                                          variant="contained"
+                                          disabled
+                                          startIcon={<Lock sx={{ fontSize: '0.8rem !important' }} />}
+                                          sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5, fontSize: '0.68rem', py: 0.3 }}
+                                        >
+                                          On Shift
+                                        </Button>
+                                      </span>
+                                    </Tooltip>
+                                  ) : isToday && isTooEarlyToStart ? (
+                                    <Tooltip title={`Locked — Shift starts at ${startHHMM} on ${formattedDate}. Clock-in opens 30 minutes before start time.`} arrow>
+                                      <span>
+                                        <Button
+                                          size="small"
+                                          fullWidth
+                                          variant="contained"
+                                          disabled
+                                          startIcon={<Lock sx={{ fontSize: '0.8rem !important' }} />}
+                                          sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5, fontSize: '0.68rem', py: 0.3 }}
+                                        >
+                                          Starts {startHHMM}
+                                        </Button>
+                                      </span>
+                                    </Tooltip>
                                   ) : isFuture ? (
                                     <Tooltip title={`Locked — Shift is scheduled for futuristic date (${formattedDate}). Clock-in is only permitted on duty date.`} arrow>
                                       <span>
@@ -1807,7 +1871,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                 <Chip
                                   size="small"
                                   icon={<Lock sx={{ fontSize: '0.75rem !important' }} />}
-                                  label={`Active: ${(shift.cashierName || 'Blessing Ugwu').split('(')[0].trim()}`}
+                                  label={`Active: ${(shift.cashierName || 'Assigned Relief Officer').split('(')[0].trim()}`}
                                   sx={{ bgcolor: '#dcfce7', color: '#15803d', fontWeight: 800, fontSize: '0.65rem' }}
                                 />
                                 <Typography variant="caption" sx={{ fontSize: '0.62rem', color: '#64748b' }}>
@@ -2125,7 +2189,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                         {empLeave ? (
                           <Chip
                             size="small"
-                            label={`ON LEAVE (Relieved by ${empLeave.reliefOfficer || 'Blessing Ugwu'})`}
+                            label={`ON LEAVE (Relieved by ${empLeave.reliefOfficer || 'Assigned Relief Officer'})`}
                             color="warning"
                             sx={{ fontWeight: 800, fontSize: '0.68rem' }}
                           />
@@ -2144,7 +2208,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                       </TableCell>
                       <TableCell sx={{ fontSize: '0.78rem' }}>
                         {empLeave
-                          ? `₦20,000 (Relieved by ${empLeave.reliefOfficer || 'Blessing Ugwu'})`
+                          ? `₦20,000 (Relieved by ${empLeave.reliefOfficer || 'Assigned Relief Officer'})`
                           : activeOrNext?.openingBalance > 0
                           ? `${formatNGN(activeOrNext.openingBalance)} (${activeOrNext.cashDrawer})`
                           : (activeOrNext?.cashDrawer || '—')}
@@ -2804,7 +2868,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 )}
                 {(selectedCalendarShift.status === 'ON_LEAVE' || selectedCalendarShift.shiftType === 'ON_LEAVE') && (
                   <Alert severity="warning" icon={<BeachAccess />} sx={{ borderRadius: 2, fontWeight: 700, bgcolor: '#fef3c7', color: '#92400e', border: '1px solid #fde68a' }}>
-                    Staff officer is on Approved Annual Leave. Shift duty is relieved by <strong>{selectedCalendarShift.relievedBy || 'Blessing Ugwu'}</strong>.
+                    Staff officer is on Approved Annual Leave. Shift duty is relieved by <strong>{selectedCalendarShift.relievedBy || 'Assigned Relief Officer'}</strong>.
                   </Alert>
                 )}
                 <Box sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2, border: '1px solid #e2e8f0' }}>
