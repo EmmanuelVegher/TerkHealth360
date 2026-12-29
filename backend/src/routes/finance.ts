@@ -4523,6 +4523,89 @@ export function resetFinanceMemoryState() {
   });
 }
 
+// Auto-post balanced double-entry General Ledger (GL) journal when Finance records HMO Capitation
+export function postCapitationGlJournal(params: {
+  schemeCode: string;
+  schemeName: string;
+  month: string;
+  enrolleeCount: number;
+  receivedAmount: number;
+  bankReference: string;
+  postedBy: string;
+}): string {
+  const glJournalId = `JV-CAP-${Date.now().toString().slice(-6)}`;
+  const primaryBank = bankAccounts[0];
+  if (primaryBank) {
+    primaryBank.balance = Number(primaryBank.balance || 0) + Number(params.receivedAmount || 0);
+  }
+  const bankLabel = `1010 - ${primaryBank?.bankName || 'Cash and Bank Balances'}`;
+  const revAccount = '4030 - HMO & NHIA Capitation Revenue';
+
+  journalVouchers.unshift({
+    id: glJournalId,
+    date: new Date().toISOString().slice(0, 10),
+    reference: params.bankReference,
+    description: `Monthly Capitation Remittance — ${params.schemeName} (${params.month}, ${params.enrolleeCount} lives) [Ref: ${params.bankReference}]`,
+    debitAccount: bankLabel,
+    creditAccount: revAccount,
+    amount: params.receivedAmount,
+    status: 'POSTED',
+    postedBy: params.postedBy,
+    lines: [
+      { account: bankLabel, debit: params.receivedAmount, credit: 0 },
+      { account: revAccount, debit: 0, credit: params.receivedAmount },
+    ],
+  });
+  return glJournalId;
+}
+
+// Auto-post balanced double-entry General Ledger (GL) journal when Finance settles an HMO Fee-For-Service (FFS) claim
+export function postFfsSettlementGlJournal(params: {
+  claimNumber: string;
+  schemeCode: string;
+  schemeName: string;
+  clientName: string;
+  claimedAmount: number;
+  settledAmount: number;
+  vettedShortfall: number;
+  shortfallTreatment: 'WRITE_OFF' | 'CONTEST_WITH_HMO';
+  bankReference: string;
+  postedBy: string;
+}): string {
+  const glJournalId = `JV-FFS-${Date.now().toString().slice(-6)}`;
+  const primaryBank = bankAccounts[0];
+  if (primaryBank) {
+    primaryBank.balance = Number(primaryBank.balance || 0) + Number(params.settledAmount || 0);
+  }
+  const bankLabel = `1010 - ${primaryBank?.bankName || 'Cash and Bank Balances'}`;
+  const revAccount = '4035 - HMO & NHIA Fee-For-Service (FFS) Revenue';
+  const allowanceAccount = '5190 - HMO Vetting Shortfall / Contractual Allowance';
+  const writeOffAmt = params.shortfallTreatment === 'WRITE_OFF' ? Math.max(0, params.vettedShortfall) : 0;
+  const totalCredit = params.settledAmount + writeOffAmt;
+
+  const lines: Array<{ account: string; debit: number; credit: number }> = [
+    { account: bankLabel, debit: params.settledAmount, credit: 0 },
+  ];
+  if (writeOffAmt > 0) {
+    lines.push({ account: allowanceAccount, debit: writeOffAmt, credit: 0 });
+  }
+  lines.push({ account: revAccount, debit: 0, credit: totalCredit });
+
+  journalVouchers.unshift({
+    id: glJournalId,
+    date: new Date().toISOString().slice(0, 10),
+    reference: params.bankReference,
+    description: `FFS Claim Settlement — ${params.claimNumber} (${params.clientName}, ${params.schemeCode}) [Paid ₦${params.settledAmount.toLocaleString()}${params.vettedShortfall > 0 ? ` · Shortfall ₦${params.vettedShortfall.toLocaleString()} (${params.shortfallTreatment})` : ''}]`,
+    debitAccount: bankLabel,
+    creditAccount: revAccount,
+    amount: totalCredit,
+    status: 'POSTED',
+    postedBy: params.postedBy,
+    lines,
+  });
+  return glJournalId;
+}
+
 if (isHardResetActive()) {
   resetFinanceMemoryState();
 }

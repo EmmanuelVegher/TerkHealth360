@@ -1,4 +1,7 @@
 import { Router, Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { logAudit } from '../utils/auditHelper.js';
 import { prisma } from '../prisma.js';
 import bcrypt from 'bcryptjs';
@@ -6,7 +9,75 @@ import { loadEmployeeMetadata, saveEmployeeMetadata, restoreEmployeeMetadataFrom
 import { cashierShifts, syncShiftBalances, ensureShiftsInitialized, hydrateBillingShiftsFromDb, reloadBillingShiftsFromDb, persistCashierShifts } from './billing.js';
 import { addPayrollJournalVoucher } from './finance.js';
 import { isHardResetActive } from '../utils/resetState.js';
-import { HR_STATE_KEYS, loadPersistedArray, savePersistedArray, clearPersistedKey } from '../utils/hrStateStore.js';
+import { HR_STATE_KEYS, loadPersistedArray, savePersistedArray, loadPersistedObject, savePersistedObject, clearPersistedKey } from '../utils/hrStateStore.js';
+
+const __hrFilename = fileURLToPath(import.meta.url);
+const __hrDirname = path.dirname(__hrFilename);
+const BUNDLED_SHIFT_DEFS_PATH = path.resolve(__hrDirname, '../../shift_definitions_config.json');
+const USER_DATA_SHIFT_DEFS_PATH = process.env.USER_DATA_DIR
+  ? path.join(process.env.USER_DATA_DIR, 'shift_definitions_config.json')
+  : null;
+const BUNDLED_PORTFOLIOS_PATH = path.resolve(__hrDirname, '../../role_portfolios_config.json');
+const USER_DATA_PORTFOLIOS_PATH = process.env.USER_DATA_DIR
+  ? path.join(process.env.USER_DATA_DIR, 'role_portfolios_config.json')
+  : null;
+
+export let configuredRolePortfolios: Record<string, string[]> = {};
+
+function readRolePortfoliosFromDisk(): Record<string, string[]> | null {
+  for (const p of [USER_DATA_PORTFOLIOS_PATH, BUNDLED_PORTFOLIOS_PATH]) {
+    if (!p) continue;
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+          return parsed;
+        }
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+export function persistRolePortfolios(): void {
+  if (!configuredRolePortfolios || Object.keys(configuredRolePortfolios).length === 0) return;
+  const snapshot = { ...configuredRolePortfolios };
+  savePersistedObject(HR_STATE_KEYS.ROLE_PORTFOLIOS, snapshot).catch(() => {});
+  const serialized = JSON.stringify(snapshot, null, 2);
+  for (const p of [USER_DATA_PORTFOLIOS_PATH, BUNDLED_PORTFOLIOS_PATH]) {
+    if (!p) continue;
+    try {
+      fs.writeFileSync(p, serialized, 'utf8');
+    } catch (_) {}
+  }
+}
+
+function readShiftDefsFromDisk(): any[] | null {
+  for (const p of [USER_DATA_SHIFT_DEFS_PATH, BUNDLED_SHIFT_DEFS_PATH]) {
+    if (!p) continue;
+    try {
+      if (fs.existsSync(p)) {
+        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+export function persistConfiguredShiftDefinitions(): void {
+  const snapshot = [...configuredRosterShifts];
+  savePersistedArray(HR_STATE_KEYS.ROSTER_SHIFT_DEFINITIONS, snapshot).catch(() => {});
+  const serialized = JSON.stringify(snapshot, null, 2);
+  for (const p of [USER_DATA_SHIFT_DEFS_PATH, BUNDLED_SHIFT_DEFS_PATH]) {
+    if (!p) continue;
+    try {
+      fs.writeFileSync(p, serialized, 'utf8');
+    } catch (_) {
+      // Read-only asar/app directory inside packaged Electron is expected; USER_DATA_DIR + DB persist it
+    }
+  }
+}
 
 const router = Router();
 
@@ -21,15 +92,35 @@ export async function hydrateHRStateFromDb(forceReload = false): Promise<void> {
   }
   if (!hrStateHydrationPromise) {
     hrStateHydrationPromise = (async () => {
-      const [savedAttendance, savedRoster, savedTimesheets, savedLeaves, savedAppraisals] = await Promise.all([
+      const [savedAttendance, savedRoster, savedShiftDefs, savedRolePortfolios, savedTimesheets, savedLeaves, savedAppraisals] = await Promise.all([
         loadPersistedArray(HR_STATE_KEYS.ATTENDANCE_LOGS),
         loadPersistedArray(HR_STATE_KEYS.ROSTER_SHIFTS),
+        loadPersistedArray(HR_STATE_KEYS.ROSTER_SHIFT_DEFINITIONS),
+        loadPersistedObject<Record<string, string[]>>(HR_STATE_KEYS.ROLE_PORTFOLIOS),
         loadPersistedArray(HR_STATE_KEYS.TIMESHEETS),
         loadPersistedArray(HR_STATE_KEYS.LEAVE_REQUESTS),
         loadPersistedArray(HR_STATE_KEYS.APPRAISALS),
         forceReload ? reloadBillingShiftsFromDb() : hydrateBillingShiftsFromDb(),
         restoreEmployeeMetadataFromDb(),
       ]);
+      if (savedRolePortfolios && Object.keys(savedRolePortfolios).length > 0) {
+        configuredRolePortfolios = savedRolePortfolios;
+      } else {
+        const diskPortfolios = readRolePortfoliosFromDisk();
+        if (diskPortfolios && Object.keys(diskPortfolios).length > 0) {
+          configuredRolePortfolios = diskPortfolios;
+          savePersistedObject(HR_STATE_KEYS.ROLE_PORTFOLIOS, configuredRolePortfolios).catch(() => {});
+        }
+      }
+      if (savedShiftDefs && savedShiftDefs.length > 0) {
+        configuredRosterShifts.splice(0, configuredRosterShifts.length, ...savedShiftDefs);
+      } else {
+        const diskShiftDefs = readShiftDefsFromDisk();
+        if (diskShiftDefs && diskShiftDefs.length > 0) {
+          configuredRosterShifts.splice(0, configuredRosterShifts.length, ...diskShiftDefs);
+          savePersistedArray(HR_STATE_KEYS.ROSTER_SHIFT_DEFINITIONS, configuredRosterShifts).catch(() => {});
+        }
+      }
       if (savedAttendance) {
         attendanceLogs.splice(0, attendanceLogs.length, ...savedAttendance);
       } else if (forceReload) {
@@ -570,21 +661,42 @@ function normalizeUnitLeadershipRole(val?: any): UnitLeadershipRole {
   return 'NONE';
 }
 
+function normalizeRoleGroupForLeadership(roleVal?: any, desigVal?: any): string {
+  const combined = `${roleVal || ''} ${desigVal || ''}`.toLowerCase();
+  if (combined.includes('nurse') || combined.includes('matron') || combined.includes('midwif') || combined.includes('nursing')) return 'Nurse';
+  if (combined.includes('doctor') || combined.includes('physician') || combined.includes('surgeon') || combined.includes('consultant') || combined.includes('registrar') || combined.includes('medical officer') || combined.includes('house officer')) return 'Doctor';
+  if (combined.includes('pharmac')) return 'Pharmacist';
+  if (combined.includes('lab') || combined.includes('patholog') || combined.includes('scientist')) return 'Lab Scientist';
+  if (combined.includes('radiolog') || combined.includes('radiograph') || combined.includes('sonograph')) return 'Radiologist';
+  if (combined.includes('physio') || combined.includes('rehab')) return 'Physiotherapist';
+  if (combined.includes('cashier') || combined.includes('treasury') || combined.includes('billing')) return 'Cashier';
+  if (combined.includes('record') || combined.includes('reception') || combined.includes('front desk') || combined.includes('him')) return 'Record Officer';
+  if (combined.includes('insurance') || combined.includes('hmo') || combined.includes('nhia')) return 'Insurance Officer';
+  if (combined.includes('accountant') || combined.includes('finance') || combined.includes('cfo') || combined.includes('bursar')) return 'Accountant';
+  if (combined.includes('audit')) return 'Auditor';
+  if (combined.includes('mortician') || combined.includes('mortuary')) return 'Mortician';
+  if (combined.includes('bishop')) return 'Bishop';
+  if (combined.includes('admin')) return 'Admin';
+  return String(roleVal || desigVal || 'Staff').trim();
+}
+
 async function checkAndResolveUnitLeadership(params: {
+  staffRole: string;
+  designation?: string;
   department: string;
   requestedRole: UnitLeadershipRole;
   excludeEmpIds: string[];
   confirmSwap: boolean;
 }) {
-  const { department, requestedRole, excludeEmpIds, confirmSwap } = params;
-  if (requestedRole === 'NONE' || !department?.trim()) {
+  const { staffRole, designation, department, requestedRole, excludeEmpIds, confirmSwap } = params;
+  const targetRoleGroup = normalizeRoleGroupForLeadership(staffRole, designation);
+  if (requestedRole === 'NONE' || !targetRoleGroup) {
     return { conflict: null, swappedFrom: null };
   }
 
-  const deptNorm = department.trim().toLowerCase();
   const excluded = new Set(excludeEmpIds.filter(Boolean).map(id => id.toLowerCase()));
   const meta = loadEmployeeMetadata();
-  const dbStaff = await prisma.staff.findMany({ where: { isActive: true } });
+  const dbStaff = await prisma.staff.findMany({ where: { isActive: true }, include: { user: true } });
 
   const inactiveStatuses = new Set(['INACTIVE', 'RESIGNED', 'TERMINATED', 'DECEASED', 'TRANSFERRED', 'SUSPENDED']);
   let conflictHolder: { id: string; name: string; designation: string; department: string } | null = null;
@@ -594,14 +706,14 @@ async function checkAndResolveUnitLeadership(params: {
     const m = meta[s.employeeId];
     const empStatus = String(m?.status || 'ACTIVE').toUpperCase();
     if (inactiveStatuses.has(empStatus)) continue;
-    const empDept = String(s.department || '').trim().toLowerCase();
-    if (empDept !== deptNorm) continue;
+    const empRoleGroup = normalizeRoleGroupForLeadership(s.user?.role || m?.role, m?.designation || s.designation);
+    if (empRoleGroup.toLowerCase() !== targetRoleGroup.toLowerCase()) continue;
     if (normalizeUnitLeadershipRole(m?.unitLeadershipRole) === requestedRole) {
       conflictHolder = {
         id: s.employeeId,
         name: `${s.firstName} ${s.lastName}`.trim(),
         designation: m?.designation || s.designation || 'Staff',
-        department: s.department || department,
+        department: `${targetRoleGroup} Role (${s.department || department || 'Hospital'})`,
       };
       break;
     }
@@ -618,7 +730,7 @@ async function checkAndResolveUnitLeadership(params: {
         ...conflictHolder,
         conflictRole: requestedRole,
         roleLabel,
-        message: `${conflictHolder.name} (${conflictHolder.id}) is currently assigned as ${roleLabel} for ${conflictHolder.department}. Confirm to swap unit leadership to this staff member.`,
+        message: `${conflictHolder.name} (${conflictHolder.id}) is currently assigned as ${roleLabel} for the ${targetRoleGroup} role. Confirm to swap leadership to this staff member.`,
       },
       swappedFrom: null,
     };
@@ -648,6 +760,8 @@ router.post('/employees', async (req: Request, res: Response) => {
 
     const requestedLeadership = normalizeUnitLeadershipRole(req.body.unitLeadershipRole);
     const leadershipCheck = await checkAndResolveUnitLeadership({
+      staffRole: req.body.role || '',
+      designation: req.body.designation || '',
       department: req.body.department || '',
       requestedRole: requestedLeadership,
       excludeEmpIds: [empId],
@@ -809,8 +923,12 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
       ? normalizeUnitLeadershipRole(req.body.unitLeadershipRole)
       : normalizeUnitLeadershipRole(existingMetaForLeadership?.unitLeadershipRole);
     const targetDepartment = req.body.department || staffObj?.department || '';
+    const targetStaffRole = req.body.role || existingMetaForLeadership?.role || '';
+    const targetDesignation = req.body.designation || staffObj?.designation || existingMetaForLeadership?.designation || '';
 
     const leadershipCheck = await checkAndResolveUnitLeadership({
+      staffRole: targetStaffRole,
+      designation: targetDesignation,
       department: targetDepartment,
       requestedRole: requestedLeadership,
       excludeEmpIds: [id, newId],
@@ -1480,6 +1598,16 @@ export function enforcePerStaffAutoClockOutAndRollover(force = false): { autoClo
         shiftsChanged = true;
       }
 
+      // Check if the next shift is a Shift Cover reassigned by a Unit Lead / Deputy Lead
+      const nextCoveredShift = cashierShifts.find(
+        (cs: any) =>
+          cs.isCoverShift &&
+          (String(cs.cashierId || '') === String(log.empId || '') ||
+            String(cs.coveredByStaffId || '') === String(log.empId || '') ||
+            String(cs.coveredByStaffName || '').toLowerCase() === String(log.name || '').toLowerCase()) &&
+          (cs.scheduledDate === formatLocalDateIso(shiftBounds.endDt) || cs.startTime === (nextShift.record?.start || nextShift.record?.startTime))
+      );
+
       // Open the new active attendance leg for Shift 2 so staff stays ON DUTY without interruption
       attendanceLogs.unshift({
         id: `ATT-ROLL-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -1499,7 +1627,18 @@ export function enforcePerStaffAutoClockOutAndRollover(force = false): { autoClo
         clockInLocation: nextShift.location || log.clockInLocation || 'Duty Station',
         clockOutLocation: '—',
         autoRolloverFromId: log.id,
-        notes: `Seamless rollover from previous shift into ${nextShift.label}`,
+        ...(nextCoveredShift ? {
+          isCoverShift: true,
+          coveredForStaffId: nextCoveredShift.coveredForStaffId,
+          coveredForStaffName: nextCoveredShift.coveredForStaffName,
+          coveredByStaffId: nextCoveredShift.coveredByStaffId || log.empId,
+          coveredByStaffName: nextCoveredShift.coveredByStaffName || log.name,
+          coverAuthorizedBy: nextCoveredShift.coverAuthorizedBy,
+          coverReason: nextCoveredShift.coverReason,
+        } : {}),
+        notes: nextCoveredShift
+          ? `Seamless rollover covering shift for ${nextCoveredShift.coveredForStaffName} (Authorized by ${nextCoveredShift.coverAuthorizedBy || 'Unit Lead'})`
+          : `Seamless rollover from previous shift into ${nextShift.label}`,
       });
       rolledOver++;
       continue;
@@ -1877,7 +2016,91 @@ function evaluateStaffShiftWindow(params: {
 }
 
 // GET /hr/attendance/status or /hr/attendance/status/:empId — Get current clock-in state
-const handleAttendanceStatus = (req: Request, res: Response) => {
+async function resolveStaffStandingLeadershipDuty(params: {
+  userId?: string;
+  empId?: string;
+  role?: string;
+  roles?: string[];
+  designation?: string;
+}) {
+  const roleUpper = String(params.role || '').toUpperCase();
+  const rolesUpper = (Array.isArray(params.roles) ? params.roles : []).map((r: any) => String(r).toUpperCase());
+  const isExec =
+    ['SUPER_ADMIN', 'ADMIN', 'BISHOP', 'MEDICAL_DIRECTOR'].includes(roleUpper) ||
+    rolesUpper.some((r: string) => ['SUPER_ADMIN', 'ADMIN', 'BISHOP', 'MEDICAL_DIRECTOR'].includes(r));
+
+  if (isExec) {
+    return {
+      isStandingLead: true,
+      start: '08:00',
+      end: '16:00',
+      expectedHours: 8,
+      shiftCode: 'EXEC_LEAD_8H',
+      label: 'Executive Leadership Duty (8am–4pm)',
+    };
+  }
+
+  const lookupKeys = [params.userId, params.empId].filter(Boolean).map(String);
+  let dbStaff: any = null;
+  if (lookupKeys.length > 0) {
+    dbStaff = await prisma.staff.findFirst({
+      where: {
+        OR: lookupKeys.flatMap((k) => [{ userId: k }, { employeeId: k }]),
+      },
+      include: { user: true },
+    }).catch(() => null);
+  }
+
+  const meta = loadEmployeeMetadata();
+  const empCode = dbStaff?.employeeId || params.empId || '';
+  const empRecord = employees.find(
+    (e) =>
+      (empCode && String(e.id) === String(empCode)) ||
+      (params.userId && (String(e.id) === String(params.userId) || String(e.userId) === String(params.userId)))
+  );
+  const empMeta = (empCode && meta[empCode]) || (empRecord?.id && meta[empRecord.id]) || undefined;
+
+  const leadership = normalizeUnitLeadershipRole(empMeta?.unitLeadershipRole || empRecord?.unitLeadershipRole);
+  const roleGroup = normalizeRoleGroupForLeadership(
+    params.role || dbStaff?.user?.role || empMeta?.role || empRecord?.role,
+    params.designation || empMeta?.designation || dbStaff?.designation || empRecord?.designation
+  );
+
+  // Nursing Unit Lead AND Nursing Deputy Lead work standing 8am–5pm (9h) with 24/7 emergency clock-in
+  if (roleGroup === 'Nurse' && (leadership === 'UNIT_LEAD' || leadership === 'DEPUTY_LEAD')) {
+    return {
+      isStandingLead: true,
+      start: '08:00',
+      end: '17:00',
+      expectedHours: 9,
+      shiftCode: 'NURSING_LEAD_9H',
+      label: 'Nursing Leadership Duty (8am–5pm)',
+    };
+  }
+
+  // Every other Role's Unit Lead works standing 8am–4pm (8h) with 24/7 emergency clock-in
+  if (leadership === 'UNIT_LEAD') {
+    return {
+      isStandingLead: true,
+      start: '08:00',
+      end: '16:00',
+      expectedHours: 8,
+      shiftCode: 'UNIT_LEAD_8H',
+      label: `${roleGroup} Unit Lead Duty (8am–4pm)`,
+    };
+  }
+
+  return {
+    isStandingLead: false,
+    start: '08:00',
+    end: '16:00',
+    expectedHours: 8,
+    shiftCode: '',
+    label: '',
+  };
+}
+
+const handleAttendanceStatus = async (req: Request, res: Response) => {
   const reqUser = (req as any).user || {};
   const queryName = String(req.query.staffName || req.query.name || '').toLowerCase();
   const queryUsername = String(req.query.username || '').toLowerCase();
@@ -2014,13 +2237,38 @@ const handleAttendanceStatus = (req: Request, res: Response) => {
     null
   ) : null;
 
-  const shiftAccess = evaluateStaffShiftWindow({
+  const standingDuty = await resolveStaffStandingLeadershipDuty({
+    userId: currentId,
+    empId: emp?.id || currentStaffId || targetId,
+    role: reqUser?.role || emp?.role,
+    roles: reqUser?.roles,
+    designation: reqUser?.designation || emp?.designation,
+  });
+
+  const baseShiftAccess = evaluateStaffShiftWindow({
     empId: emp?.id || currentStaffId || targetId,
     userId: currentId,
     staffName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : currentFullName,
     department: emp?.department || (reqUser as any)?.department || '',
     role: emp?.role || reqUser?.role || '',
   });
+
+  // Unit Leads (8am–4pm) & Nursing Unit Lead / Deputy Lead (8am–5pm) have 24/7 emergency clock-in and are never blocked by shift windows
+  const shiftAccess = standingDuty.isStandingLead
+    ? {
+        ...baseShiftAccess,
+        allowedToClockIn: true,
+        reason: 'ON_SHIFT_WINDOW' as const,
+        assignedShift: {
+          id: 'STANDING_LEADERSHIP',
+          date: todayStr,
+          shiftType: standingDuty.shiftCode,
+          start: standingDuty.start,
+          end: standingDuty.end,
+          label: standingDuty.label,
+        },
+      }
+    : baseShiftAccess;
 
   res.json({
     success: true,
@@ -2084,13 +2332,16 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
       });
     }
 
-    // ── ASSIGNED SHIFT WINDOW CHECK: Enforce rostered shift hours (including overnight shifts) ──
+    // ── ASSIGNED SHIFT WINDOW CHECK: Enforce rostered shift hours (Unit Leads 8am–4pm & Nursing Lead/Deputy 8am–5pm have 24/7 emergency clock-in) ──
     const reqUserRole = String((req as any).user?.role || '').toUpperCase();
-    const metaForUser = loadEmployeeMetadata()[emp?.id || String(empId || '')];
-    const isExemptLead =
-      ['SUPER_ADMIN', 'ADMIN', 'BISHOP', 'MEDICAL_DIRECTOR'].includes(reqUserRole) ||
-      metaForUser?.unitLeadershipRole === 'UNIT_LEAD' ||
-      metaForUser?.unitLeadershipRole === 'DEPUTY_LEAD';
+    const standingDuty = await resolveStaffStandingLeadershipDuty({
+      userId: String((req as any).user?.userId || (req as any).user?.id || ''),
+      empId: emp?.id || String(empId || ''),
+      role: (req as any).user?.role || resolvedRole,
+      roles: (req as any).user?.roles,
+      designation: (req as any).user?.designation || emp?.designation,
+    });
+    const isExemptLead = standingDuty.isStandingLead;
 
     if (!isExemptLead) {
       const shiftCheck = evaluateStaffShiftWindow({
@@ -2134,6 +2385,12 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
     const assignedShift = shift || 'Standard Day Shift (08:00 – 16:00)';
     const isLate = isClockInLate(nowTime, assignedShift);
 
+    // Detect whether the clocking-in staff member is a Cashier / Billing / Revenue officer
+    const cashierRoleHay = `${reqUserRole} ${resolvedRole} ${resolvedDept} ${resolvedName} ${assignedShift}`.toLowerCase();
+    const isCashierOfficer =
+      ['CASHIER', 'BILLING_OFFICER', 'REVENUE_OFFICER', 'BURSAR'].includes(reqUserRole) ||
+      /(cashier|billing|revenue|cash desk|bursar)/.test(cashierRoleHay);
+
     // Auto-start matching scheduled shift for today if requested or exists
     let startedShift: any = null;
     const scheduledShift = cashierShifts.find(s => 
@@ -2145,13 +2402,69 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
     if (scheduledShift) {
       scheduledShift.status = 'OPEN';
       scheduledShift.openedAt = nowIso;
+      // Auto-assign default Cash Drawer for Cashiers even if HR left cashDrawer blank on the roster
+      const curDrawer = String(scheduledShift.cashDrawer || '').trim();
+      if (isCashierOfficer && (!curDrawer || curDrawer === '—' || curDrawer === '-' || curDrawer.toLowerCase() === 'n/a')) {
+        scheduledShift.cashDrawer = 'Main Cash Desk — Drawer A';
+        if (scheduledShift.openingBalance == null) {
+          scheduledShift.openingBalance = 0;
+          scheduledShift.expectedClosingBalance = 0;
+        }
+      }
       startedShift = scheduledShift;
+      syncShiftBalances();
+    } else if (isCashierOfficer) {
+      // Cashier clocked in without a pre-scheduled till shift — auto-open a default till so they can collect immediately
+      const existingOpenTill = cashierShifts.find(s =>
+        s.status === 'OPEN' &&
+        (s.cashierId === empId || (emp && s.cashierId === emp.id) || s.cashierName?.toLowerCase().includes(resolvedName.toLowerCase()))
+      );
+      if (existingOpenTill) {
+        const curDrawer = String(existingOpenTill.cashDrawer || '').trim();
+        if (!curDrawer || curDrawer === '—' || curDrawer === '-' || curDrawer.toLowerCase() === 'n/a') {
+          existingOpenTill.cashDrawer = 'Main Cash Desk — Drawer A';
+        }
+        startedShift = existingOpenTill;
+      } else {
+        const autoTillShift = {
+          id: `shift_auto_till_${emp?.id || empId || 'cashier'}_${todayStr}_${Date.now().toString().slice(-4)}`,
+          shiftNumber: `SHF-${new Date().getFullYear()}-${String(cashierShifts.length + 1).padStart(3, '0')}`,
+          location: clockInLocation || location || 'Main Outpatient Cash Desk #01',
+          cashDrawer: 'Main Cash Desk — Drawer A',
+          cashierId: emp?.id || empId || 'cashier',
+          userId: String((req as any).user?.id || emp?.id || empId || ''),
+          cashierName: `${resolvedName} (${resolvedRole || 'Cashier'})`,
+          staffRole: resolvedRole || 'Cashier',
+          shiftType: assignedShift,
+          shiftName: assignedShift,
+          scheduledDate: todayStr,
+          startTime: nowTime,
+          endTime: '16:00',
+          openingBalance: 0,
+          expectedClosingBalance: 0,
+          actualClosingBalance: null,
+          cashCollected: 0,
+          posCollected: 0,
+          transferCollected: 0,
+          hmoBilled: 0,
+          totalInflow: 0,
+          variance: 0,
+          status: 'OPEN',
+          openedAt: nowIso,
+          closedAt: null,
+          isReconciled: false,
+          configuredBy: 'Auto-Till on Biometric Clock-In',
+        };
+        cashierShifts.unshift(autoTillShift);
+        startedShift = autoTillShift;
+      }
       syncShiftBalances();
     }
 
     const assignedLocation = clockInLocation || location || (startedShift?.location) || 'Main Outpatient Cash Desk #01';
+    const isCoveredShift = Boolean(startedShift?.isCoverShift || startedShift?.isReliefShift || startedShift?.coveredForStaffName);
 
-    const newLog = {
+    const newLog: any = {
       id: `ATT-${Date.now()}`,
       empId: empId || emp?.id || (isMary ? 'EMP-006' : 'EMP-001'),
       name: resolvedName,
@@ -2170,7 +2483,20 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
       status: isLate ? 'LATE' : 'PRESENT',
       source: 'BIOMETRIC_PORTAL',
       shift: assignedShift,
-      notes: notes || (isLate ? 'Clocked in after shift scheduled start (Late Arrival)' : 'Clocked in via Biometric Attendance Portal')
+      notes: notes || (isCoveredShift
+        ? `Shift cover for ${startedShift?.coveredForStaffName || startedShift?.relievingFor || 'colleague'} (Authorized by ${startedShift?.coverAuthorizedBy || 'Unit Lead'})`
+        : (isLate ? 'Clocked in after shift scheduled start (Late Arrival)' : 'Clocked in via Biometric Attendance Portal')),
+      ...(isCoveredShift ? {
+        isCoverShift: true,
+        isReliefShift: true,
+        coveredForStaffId: startedShift?.coveredForStaffId || startedShift?.previousCashierId || null,
+        coveredForStaffName: startedShift?.coveredForStaffName || startedShift?.relievingFor || startedShift?.previousCashierName || null,
+        coveredByStaffId: emp?.id || empId || null,
+        coveredByStaffName: resolvedName,
+        coverAuthorizedBy: startedShift?.coverAuthorizedBy || startedShift?.reassignedBy || 'Unit Lead',
+        coverReason: startedShift?.coverReason || startedShift?.reassignmentNotes || 'Authorized Shift Cover',
+        shiftId: startedShift?.id || null,
+      } : {}),
     };
 
     attendanceLogs.unshift(newLog);
@@ -2418,13 +2744,96 @@ router.get('/roster/shifts', (req: Request, res: Response) => {
   }
 });
 
-// GET /hr/roster/config — Get configured shift definitions
-router.get('/roster/config', (_req: Request, res: Response) => {
+// GET /hr/designations — Dynamic Role → Designations / Portfolios registry (persisted across restarts, Electron builds & Hard Reset)
+router.get('/designations', async (_req: Request, res: Response) => {
+  await hydrateHRStateFromDb();
+  res.json({ success: true, data: configuredRolePortfolios });
+});
+
+// PUT /hr/designations — Update dynamic designations (restricted to Super Admin, Admin, or settings:read + settings:write)
+router.put('/designations', async (req: Request, res: Response) => {
+  try {
+    await hydrateHRStateFromDb();
+    const user = (req as any).user;
+    const roleUpper = String(user?.role || '').toUpperCase();
+    const rolesUpper = (Array.isArray(user?.roles) ? user.roles : []).map((r: any) => String(r).toUpperCase());
+    const perms: string[] = Array.isArray(user?.permissions) ? user.permissions : [];
+    const isAllowed =
+      roleUpper === 'SUPER_ADMIN' ||
+      roleUpper === 'ADMIN' ||
+      rolesUpper.includes('SUPER_ADMIN') ||
+      rolesUpper.includes('ADMIN') ||
+      (perms.includes('settings:read') && perms.includes('settings:write'));
+
+    if (!isAllowed) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only Super Admin, Admin, or users granted Settings Read & Write permissions can edit designations.',
+      });
+    }
+
+    const { portfolios, rename } = req.body || {};
+    if (!portfolios || typeof portfolios !== 'object' || Array.isArray(portfolios)) {
+      return res.status(400).json({ success: false, message: 'Valid portfolios map is required.' });
+    }
+
+    const sanitized: Record<string, string[]> = {};
+    for (const [roleKey, list] of Object.entries(portfolios)) {
+      if (Array.isArray(list)) {
+        sanitized[roleKey] = Array.from(
+          new Set(list.map((v: any) => String(v || '').trim()).filter(Boolean))
+        );
+      }
+    }
+
+    configuredRolePortfolios = sanitized;
+    persistRolePortfolios();
+
+    // Optionally propagate a renamed designation across existing staff rows in PostgreSQL
+    let propagatedStaffCount = 0;
+    if (rename && rename.oldName && rename.newName && rename.oldName !== rename.newName) {
+      const upd = await prisma.staff.updateMany({
+        where: { designation: String(rename.oldName) },
+        data: { designation: String(rename.newName).trim() },
+      }).catch(() => ({ count: 0 }));
+      propagatedStaffCount = upd.count || 0;
+      for (const emp of employees) {
+        if (emp.designation === rename.oldName) {
+          emp.designation = String(rename.newName).trim();
+        }
+      }
+    }
+
+    await logAudit({
+      userId: user?.id || user?.userId,
+      action: 'UPDATE_ROLE_DESIGNATIONS',
+      resourceType: 'HRDesignations',
+      resourceId: 'HR_ROLE_PORTFOLIOS',
+      changes: { rolesCount: Object.keys(sanitized).length, rename: rename || null, propagatedStaffCount },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: propagatedStaffCount > 0
+        ? `Designations updated and synced to ${propagatedStaffCount} existing staff record(s).`
+        : 'Designations updated and persisted successfully.',
+      data: configuredRolePortfolios,
+      propagatedStaffCount,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to update designations: ' + (err?.message || 'Unknown error') });
+  }
+});
+
+// GET /hr/roster/config — Get configured shift definitions (hydrated from DB or bundled Electron config)
+router.get('/roster/config', async (_req: Request, res: Response) => {
+  await hydrateHRStateFromDb();
   res.json({ success: true, data: configuredRosterShifts });
 });
 
-// POST /hr/roster/config — Add/update a shift definition
-router.post('/roster/config', (req: Request, res: Response) => {
+// POST /hr/roster/config — Add/update a shift definition (persisted to PostgreSQL + Electron JSON config)
+router.post('/roster/config', async (req: Request, res: Response) => {
+  await hydrateHRStateFromDb();
   const { code, name, role, startTime, endTime, description, color } = req.body;
   if (!code || !name) {
     return res.status(400).json({ success: false, message: 'Code and Name are required' });
@@ -2448,14 +2857,58 @@ router.post('/roster/config', (req: Request, res: Response) => {
     configuredRosterShifts.push(newShift);
   }
 
+  persistConfiguredShiftDefinitions();
   res.status(201).json({ success: true, data: configuredRosterShifts });
 });
 
-// DELETE /hr/roster/config/:code — Remove a shift definition
-router.delete('/roster/config/:code', (req: Request, res: Response) => {
-  configuredRosterShifts = configuredRosterShifts.filter(s => s.code !== req.params.code);
+// DELETE /hr/roster/config/:code — Remove a shift definition (persisted to PostgreSQL + Electron JSON config)
+router.delete('/roster/config/:code', async (req: Request, res: Response) => {
+  await hydrateHRStateFromDb();
+  const filtered = configuredRosterShifts.filter(s => s.code !== req.params.code);
+  configuredRosterShifts.splice(0, configuredRosterShifts.length, ...filtered);
+  persistConfiguredShiftDefinitions();
   res.json({ success: true, message: 'Shift definition removed', data: configuredRosterShifts });
 });
+
+// Helper: Is the authenticated user the Nursing Role Unit Lead (or Hospital Admin / Super Admin / Bishop)?
+// Strictly governed by Role = Nurse AND unitLeadershipRole = UNIT_LEAD (independent of portfolio title).
+async function isMatronOrNursingHead(reqUser: any): Promise<boolean> {
+  if (!reqUser) return false;
+  const roleUpper = String(reqUser.role || '').toUpperCase();
+  const rolesUpper = (Array.isArray(reqUser.roles) ? reqUser.roles : []).map((r: any) => String(r).toUpperCase());
+  if (
+    ['SUPER_ADMIN', 'ADMIN', 'BISHOP'].includes(roleUpper) ||
+    rolesUpper.some((r: string) => ['SUPER_ADMIN', 'ADMIN', 'BISHOP'].includes(r))
+  ) {
+    return true;
+  }
+
+  const uid = reqUser.userId || reqUser.id;
+  const dbStaff = uid
+    ? await prisma.staff.findFirst({
+        where: { OR: [{ userId: String(uid) }, { employeeId: String(uid) }] },
+        include: { user: true },
+      }).catch(() => null)
+    : null;
+
+  const meta = loadEmployeeMetadata();
+  const empCode = dbStaff?.employeeId || reqUser.staffId || reqUser.username || '';
+  const empRecord = employees.find(
+    (e) =>
+      (empCode && String(e.id) === String(empCode)) ||
+      (uid && (String(e.id) === String(uid) || String(e.userId) === String(uid)))
+  );
+  const empMeta = (empCode && meta[empCode]) || (empRecord?.id && meta[empRecord.id]) || undefined;
+
+  const leadership = normalizeUnitLeadershipRole(
+    reqUser.unitLeadershipRole || empMeta?.unitLeadershipRole || empRecord?.unitLeadershipRole
+  );
+  const roleGroup = normalizeRoleGroupForLeadership(
+    reqUser.role || dbStaff?.user?.role || empMeta?.role || empRecord?.role,
+    reqUser.designation || empMeta?.designation || dbStaff?.designation || empRecord?.designation
+  );
+  return roleGroup === 'Nurse' && leadership === 'UNIT_LEAD';
+}
 
 // POST /hr/roster/schedule — Centralized Staff Duty Roster Assignment (All Roles)
 router.post('/roster/schedule', async (req: Request, res: Response) => {
@@ -2504,32 +2957,146 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
     const resolvedShiftName = shiftName || tmpl.name || resolvedShiftCode;
 
     const createdShifts: any[] = [];
+    let updatedActiveCount = 0;
     const opBal = Number(openingBalance) || 0;
     const isCashierRole = assignedRole.toLowerCase().includes('cashier') || assignedRole.toLowerCase().includes('revenue') || (resolvedShiftCode || '').startsWith('CASHIER_');
+    const isNursingRoster =
+      assignedRole.toLowerCase().includes('nurse') ||
+      assignedRole.toLowerCase().includes('midwif') ||
+      String(resolvedShiftCode || '').toUpperCase().startsWith('NURSE_') ||
+      String(emp?.role || '').toLowerCase().includes('nurse') ||
+      String(emp?.department || '').toLowerCase().includes('nursing') ||
+      String(emp?.department || '').toLowerCase().includes('maternity');
+    const approverIsMatronOrAdmin = await isMatronOrNursingHead((req as any).user);
+    const requiresMatronApproval = isNursingRoster && !approverIsMatronOrAdmin;
+    const resolvedLocation = location || (isCashierRole ? 'Main Outpatient Cash Desk #01' : 'Clinical Ward / OPD');
+    const resolvedCashDrawer = isCashierRole ? (cashDrawer || 'Drawer-01') : '—';
 
-    // Generate or replace for each day in range
+    const matchesAssignedStaff = (idVal: any, userIdVal: any, nameVal: any): boolean => {
+      const idMatch =
+        (idVal && String(idVal) === String(assignedStaffId)) ||
+        (userIdVal && String(userIdVal) === String(assignedStaffId)) ||
+        (emp?.userId && (String(idVal) === String(emp.userId) || String(userIdVal) === String(emp.userId)));
+      const nameLower = String(nameVal || '').trim().toLowerCase();
+      const targetLower = assignedStaffName.trim().toLowerCase();
+      const nameMatch = Boolean(targetLower && nameLower && (nameLower === targetLower || nameLower.startsWith(`${targetLower} (`)));
+      return Boolean(idMatch || nameMatch);
+    };
+
+    // Generate or update for each day in range
     for (let cur = new Date(startD); cur <= endD; cur.setDate(cur.getDate() + 1)) {
       const curDateStr = cur.toISOString().slice(0, 10);
 
-      // Replace any existing SCHEDULED shift for this staff member on this exact date (no duplicate shifts)
+      // Remove any stale SCHEDULED duplicates for this staff member on this exact date
       for (let i = cashierShifts.length - 1; i >= 0; i--) {
         const existing = cashierShifts[i];
-        const sameStaff =
-          existing.cashierId === assignedStaffId ||
-          existing.userId === assignedStaffId ||
-          String(existing.cashierName || '').toLowerCase().startsWith(assignedStaffName.toLowerCase());
-        if (sameStaff && existing.scheduledDate === curDateStr && existing.status === 'SCHEDULED') {
+        if (
+          matchesAssignedStaff(existing.cashierId, existing.userId, existing.cashierName) &&
+          existing.scheduledDate === curDateStr &&
+          existing.status === 'SCHEDULED'
+        ) {
           cashierShifts.splice(i, 1);
         }
       }
       for (let i = rosterShifts.length - 1; i >= 0; i--) {
         const existing = rosterShifts[i];
-        const sameStaff =
-          existing.empId === assignedStaffId ||
-          String(existing.name || '').toLowerCase() === assignedStaffName.toLowerCase();
-        if (sameStaff && existing.date === curDateStr) {
+        if (
+          matchesAssignedStaff(existing.empId, null, existing.name) &&
+          existing.date === curDateStr
+        ) {
           rosterShifts.splice(i, 1);
         }
+      }
+
+      // Only push to active rosterShifts immediately if it does NOT require Matron in-Charge approval
+      if (!requiresMatronApproval) {
+        rosterShifts.unshift({
+          id: `SHF-${Date.now()}-${createdShifts.length + 1}`,
+          empId: assignedStaffId,
+          name: assignedStaffName,
+          role: assignedRole,
+          date: curDateStr,
+          shiftType: resolvedShiftCode,
+          start: resolvedStartTime,
+          end: resolvedEndTime,
+          location: resolvedLocation,
+          cashDrawer: resolvedCashDrawer,
+          openingBalance: opBal,
+          configuredBy,
+        });
+      }
+
+      // ── In-Place Active Shift Update (with Audit Trail) ──
+      // If the staff member is ALREADY ON DUTY (OPEN) on this date, update their running shift
+      // & open attendance punch in-place while preserving their real clock-in timestamp & collections.
+      const activeOpenShift = cashierShifts.find(
+        (existing) =>
+          matchesAssignedStaff(existing.cashierId, existing.userId, existing.cashierName) &&
+          existing.status === 'OPEN' &&
+          (existing.scheduledDate === curDateStr || (!existing.closedAt && curDateStr === new Date().toISOString().slice(0, 10)))
+      );
+
+      if (activeOpenShift) {
+        const prevShiftType = activeOpenShift.shiftType;
+        const prevLocation = activeOpenShift.location;
+        const changeTimestamp = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+        const auditNote = `Shift updated in-place from ${prevShiftType} to ${resolvedShiftCode} by ${configuredBy} at ${changeTimestamp}`;
+
+        activeOpenShift.location = resolvedLocation;
+        activeOpenShift.cashDrawer = resolvedCashDrawer;
+        activeOpenShift.cashierName = `${assignedStaffName} (${assignedRole})`;
+        activeOpenShift.staffRole = assignedRole;
+        activeOpenShift.shiftType = resolvedShiftCode;
+        activeOpenShift.shiftName = resolvedShiftName;
+        activeOpenShift.startTime = resolvedStartTime;
+        activeOpenShift.endTime = resolvedEndTime;
+        activeOpenShift.isPrimary = Boolean(isPrimary);
+        activeOpenShift.onCallLead = Boolean(onCallLead);
+        activeOpenShift.roleStatus = isPrimary ? 'Duty Lead / In-Charge' : 'Duty Staff';
+        activeOpenShift.configuredBy = configuredBy;
+        if (isCashierRole && opBal > 0 && Number(activeOpenShift.openingBalance || 0) === 0) {
+          activeOpenShift.openingBalance = opBal;
+          activeOpenShift.expectedClosingBalance = opBal + Number(activeOpenShift.totalInflow || 0);
+        }
+
+        // Sync the staff member's currently open biometric attendance log in-place (preserving real clockIn)
+        let attendanceUpdated = false;
+        for (const log of attendanceLogs) {
+          const isOpenLog = !log.clockOut || log.clockOut === '—';
+          if (isOpenLog && matchesAssignedStaff(log.empId, null, log.name)) {
+            log.shift = resolvedShiftCode;
+            log.clockInLocation = resolvedLocation;
+            if (emp?.department) log.department = emp.department;
+            log.notes = log.notes ? `${log.notes} | ${auditNote}` : auditNote;
+            attendanceUpdated = true;
+          }
+        }
+        if (attendanceUpdated) {
+          persistAttendanceLogs();
+        }
+
+        // Write formal system Audit Log entry
+        await logAudit({
+          userId: (req as any).user?.id || (req as any).user?.userId,
+          action: 'ROSTER_ACTIVE_SHIFT_UPDATED',
+          resourceType: 'DutyRosterShift',
+          resourceId: activeOpenShift.id,
+          changes: {
+            staffId: assignedStaffId,
+            staffName: assignedStaffName,
+            date: curDateStr,
+            previousShiftType: prevShiftType,
+            newShiftType: resolvedShiftCode,
+            previousLocation: prevLocation,
+            newLocation: resolvedLocation,
+            updatedBy: configuredBy,
+            preservedClockIn: activeOpenShift.openedAt,
+          },
+        }).catch(() => {});
+
+        updatedActiveCount++;
+        createdShifts.push(activeOpenShift);
+        continue;
       }
 
       const shiftId = `shift_roster_${assignedStaffId}_${curDateStr}_${Date.now().toString().slice(-4)}`;
@@ -2537,8 +3104,8 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
       const newShift = {
         id: shiftId,
         shiftNumber: `SHF-${new Date().getFullYear()}-${String(cashierShifts.length + 1).padStart(3, '0')}`,
-        location: location || (isCashierRole ? 'Main Outpatient Cash Desk #01' : 'Clinical Ward / OPD'),
-        cashDrawer: isCashierRole ? (cashDrawer || 'Drawer-01') : '—',
+        location: resolvedLocation,
+        cashDrawer: resolvedCashDrawer,
         cashierId: assignedStaffId,
         userId: assignedStaffId,
         cashierName: `${assignedStaffName} (${assignedRole})`,
@@ -2556,7 +3123,12 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
         transferCollected: 0,
         totalInflow: 0,
         variance: 0,
-        status: 'SCHEDULED',
+        status: requiresMatronApproval ? 'PENDING_MATRON_APPROVAL' : 'SCHEDULED',
+        requiresMatronApproval,
+        submittedBy: configuredBy,
+        submittedAt: new Date().toISOString(),
+        approvedBy: requiresMatronApproval ? null : configuredBy,
+        approvedAt: requiresMatronApproval ? null : new Date().toISOString(),
         openedAt: null,
         closedAt: null,
         isPrimary: Boolean(isPrimary),
@@ -2569,34 +3141,185 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
 
       cashierShifts.unshift(newShift);
       createdShifts.push(newShift);
+    }
 
-      // Also update legacy rosterShifts with the exact resolved start/end times
+    syncShiftBalances();
+    persistCashierShifts();
+    persistRosterShifts();
+    res.status(201).json({
+      success: true,
+      updatedActiveCount,
+      requiresMatronApproval,
+      message: requiresMatronApproval
+        ? `Nursing roster submitted for Matron in-Charge approval (${createdShifts.length} slot${createdShifts.length > 1 ? 's' : ''}) before becoming active.`
+        : updatedActiveCount > 0
+        ? `Active on-duty shift for ${assignedStaffName} updated in-place to ${resolvedShiftCode} (original clock-in preserved & logged to audit trail).`
+        : `Duty roster schedule created for ${assignedStaffName} (${createdShifts.length} duty slot${createdShifts.length > 1 ? 's' : ''}).`,
+      data: createdShifts
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to schedule duty roster' });
+  }
+});
+
+// POST /hr/roster/shift/:id/approve — Matron in-Charge / Nursing Head approves a pending ward nursing roster shift
+router.post('/roster/shift/:id/approve', async (req: Request, res: Response) => {
+  try {
+    await hydrateHRStateFromDb();
+    const reqUser = (req as any).user;
+    if (!(await isMatronOrNursingHead(reqUser))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only the Nursing Role Unit Lead or Hospital Administrator can approve nursing duty rosters.',
+      });
+    }
+
+    const shift = cashierShifts.find((s: any) => s.id === req.params.id);
+    if (!shift) {
+      return res.status(404).json({ success: false, message: 'Shift not found' });
+    }
+
+    const approverName = reqUser?.name || reqUser?.username || 'Matron in-Charge';
+    shift.status = 'SCHEDULED';
+    (shift as any).requiresMatronApproval = false;
+    (shift as any).approvedBy = approverName;
+    (shift as any).approvedAt = new Date().toISOString();
+
+    // Activate in rosterShifts so biometric clock-in recognizes the shift immediately
+    const cleanName = String(shift.cashierName || '').replace(/\s*\([^)]*\)\s*$/, '').trim() || shift.cashierName;
+    const alreadyInRoster = rosterShifts.some(
+      (r: any) => (r.empId === shift.cashierId || r.name === cleanName) && r.date === shift.scheduledDate && r.shiftType === shift.shiftType
+    );
+    if (!alreadyInRoster) {
       rosterShifts.unshift({
-        id: `SHF-${Date.now()}-${createdShifts.length}`,
-        empId: assignedStaffId,
-        name: assignedStaffName,
-        role: assignedRole,
-        date: curDateStr,
-        shiftType: resolvedShiftCode,
-        start: resolvedStartTime,
-        end: resolvedEndTime,
-        location: newShift.location,
-        cashDrawer: newShift.cashDrawer,
-        openingBalance: opBal,
-        configuredBy,
+        id: `SHF-APR-${Date.now()}`,
+        empId: shift.cashierId || shift.userId,
+        name: cleanName,
+        role: shift.staffRole || 'Nurse',
+        date: shift.scheduledDate || new Date().toISOString().slice(0, 10),
+        shiftType: shift.shiftType,
+        start: shift.startTime || '07:00',
+        end: shift.endTime || '15:00',
+        location: shift.location,
+        cashDrawer: shift.cashDrawer || '—',
+        openingBalance: Number(shift.openingBalance || 0),
+        configuredBy: approverName,
       });
     }
 
     syncShiftBalances();
     persistCashierShifts();
     persistRosterShifts();
-    res.status(201).json({ 
-      success: true, 
-      message: `Duty roster schedule created for ${assignedStaffName} (${createdShifts.length} duty slot${createdShifts.length > 1 ? 's' : ''}).`, 
-      data: createdShifts 
+
+    await logAudit({
+      userId: reqUser?.id || reqUser?.userId,
+      action: 'ROSTER_MATRON_APPROVED',
+      resourceType: 'DutyRosterShift',
+      resourceId: shift.id,
+      changes: {
+        staff: shift.cashierName,
+        date: shift.scheduledDate,
+        shiftType: shift.shiftType,
+        location: shift.location,
+        submittedBy: (shift as any).submittedBy,
+        approvedBy: approverName,
+      },
+    }).catch(() => {});
+
+    res.json({ success: true, message: `Shift for ${cleanName} approved by ${approverName} and is now active.`, data: shift });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to approve shift' });
+  }
+});
+
+// POST /hr/roster/shift/:id/reject — Matron in-Charge rejects / returns a pending nursing shift to the Unit Head
+router.post('/roster/shift/:id/reject', async (req: Request, res: Response) => {
+  try {
+    await hydrateHRStateFromDb();
+    const reqUser = (req as any).user;
+    if (!(await isMatronOrNursingHead(reqUser))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only the Nursing Role Unit Lead or Hospital Administrator can reject nursing duty rosters.',
+      });
+    }
+
+    const idx = cashierShifts.findIndex((s: any) => s.id === req.params.id);
+    if (idx < 0) {
+      return res.status(404).json({ success: false, message: 'Shift not found' });
+    }
+
+    const shift = cashierShifts[idx];
+    const approverName = reqUser?.name || reqUser?.username || 'Matron in-Charge';
+    const reason = String(req.body?.reason || 'Returned by Matron in-Charge for revision').trim();
+    shift.status = 'REJECTED';
+    (shift as any).rejectedBy = approverName;
+    (shift as any).rejectedAt = new Date().toISOString();
+    (shift as any).rejectionReason = reason;
+
+    persistCashierShifts();
+
+    await logAudit({
+      userId: reqUser?.id || reqUser?.userId,
+      action: 'ROSTER_MATRON_REJECTED',
+      resourceType: 'DutyRosterShift',
+      resourceId: shift.id,
+      changes: { staff: shift.cashierName, date: shift.scheduledDate, reason, rejectedBy: approverName },
+    }).catch(() => {});
+
+    res.json({ success: true, message: `Shift returned to unit head (${reason}).`, data: shift });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to reject shift' });
+  }
+});
+
+// POST /hr/roster/approve-all-pending — Matron in-Charge bulk-approves all pending nursing shifts
+router.post('/roster/approve-all-pending', async (req: Request, res: Response) => {
+  try {
+    await hydrateHRStateFromDb();
+    const reqUser = (req as any).user;
+    if (!(await isMatronOrNursingHead(reqUser))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only the Nursing Role Unit Lead or Hospital Administrator can approve nursing duty rosters.',
+      });
+    }
+
+    const approverName = reqUser?.name || reqUser?.username || 'Matron in-Charge';
+    const pending = cashierShifts.filter((s: any) => s.status === 'PENDING_MATRON_APPROVAL');
+    for (const shift of pending) {
+      shift.status = 'SCHEDULED';
+      (shift as any).requiresMatronApproval = false;
+      (shift as any).approvedBy = approverName;
+      (shift as any).approvedAt = new Date().toISOString();
+      const cleanName = String(shift.cashierName || '').replace(/\s*\([^)]*\)\s*$/, '').trim() || shift.cashierName;
+      rosterShifts.unshift({
+        id: `SHF-APR-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        empId: shift.cashierId || shift.userId,
+        name: cleanName,
+        role: shift.staffRole || 'Nurse',
+        date: shift.scheduledDate || new Date().toISOString().slice(0, 10),
+        shiftType: shift.shiftType,
+        start: shift.startTime || '07:00',
+        end: shift.endTime || '15:00',
+        location: shift.location,
+        cashDrawer: shift.cashDrawer || '—',
+        openingBalance: Number(shift.openingBalance || 0),
+        configuredBy: approverName,
+      });
+    }
+
+    syncShiftBalances();
+    persistCashierShifts();
+    persistRosterShifts();
+
+    res.json({
+      success: true,
+      approvedCount: pending.length,
+      message: `${pending.length} pending nursing shift(s) approved by ${approverName} and activated.`,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: 'Failed to schedule duty roster' });
+    res.status(500).json({ success: false, message: 'Failed to bulk-approve pending shifts' });
   }
 });
 
@@ -2677,28 +3400,159 @@ router.post('/roster/shift/:id/close', async (req: Request, res: Response) => {
   }
 });
 
-// POST /hr/roster/shift/:id/reassign — Assign Cover
-router.post('/hr/roster/shift/:id/reassign', async (req: Request, res: Response) => {
+// POST /api/hr/roster/shift/:id/reassign — Unit Lead / Deputy Lead Authorized Shift Cover Re-Assignment
+router.post('/roster/shift/:id/reassign', async (req: Request, res: Response) => {
   try {
     syncShiftBalances();
     const shift = cashierShifts.find(s => s.id === req.params.id || s.shiftNumber === req.params.id);
     if (!shift) return res.status(404).json({ success: false, message: 'Duty shift not found' });
-    
+    if (shift.status === 'CLOSED') {
+      return res.status(400).json({ success: false, message: 'Closed/completed shifts cannot be reassigned.' });
+    }
+
+    // Strict Authorization: Only Unit Lead, Deputy Lead, Hospital Admin, Super Admin, or Bishop can assign shift cover
+    const reqUser: any = (req as any).user || {};
+    const reqRoles: string[] = [
+      String(reqUser.role || ''),
+      ...(Array.isArray(reqUser.roles) ? reqUser.roles.map((r: any) => String(r?.name || r || '')) : []),
+    ].map(r => r.toUpperCase());
+    const isAdminOrExec = reqRoles.some(r =>
+      r.includes('SUPER_ADMIN') || r === 'ADMIN' || r.includes('HOSPITAL_ADMIN') || r.includes('BISHOP') || r.includes('DIRECTOR')
+    );
+
+    let authorizerStaff: any = null;
+    if (reqUser.userId) {
+      authorizerStaff = await prisma.staff.findFirst({
+        where: { userId: String(reqUser.userId) },
+        include: { user: true },
+      }).catch(() => null);
+    }
+    const allMeta: Record<string, any> = loadEmployeeMetadata();
+    const authMeta: any = authorizerStaff?.employeeId ? (allMeta[authorizerStaff.employeeId] || {}) : {};
+    const leadershipRole = String(authMeta.unitLeadershipRole || '').toUpperCase();
+    const isUnitOrDeputyLead =
+      leadershipRole === 'UNIT_LEAD' ||
+      leadershipRole === 'DEPUTY_LEAD' ||
+      Boolean(authMeta.isUnitLead || authMeta.isDeputyLead);
+
+    if (!isAdminOrExec && !isUnitOrDeputyLead) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only a Unit Lead, Deputy Unit Lead, or Hospital Administrator can authorize and re-assign shift cover.',
+      });
+    }
+
+    const authorizerName = authorizerStaff
+      ? `${authorizerStaff.firstName || ''} ${authorizerStaff.lastName || ''}`.trim()
+      : (reqUser.name || reqUser.username || 'Unit Lead');
+    const authorizerRole = isUnitOrDeputyLead
+      ? (leadershipRole === 'DEPUTY_LEAD' ? 'Deputy Unit Lead' : 'Unit Lead')
+      : (reqUser.role || 'Hospital Administrator');
+
     const { newStaffId, newStaffName, handoverNotes } = req.body;
     if (!newStaffId && !newStaffName) {
       return res.status(400).json({ success: false, message: 'Please select a covering staff member.' });
     }
 
-    const prevStaff = shift.cashierName;
-    shift.previousCashierName = prevStaff;
+    const origStaffId = shift.coveredForStaffId || shift.cashierId || shift.empId || '';
+    const origStaffName = (shift.coveredForStaffName || shift.cashierName || 'Assigned Staff').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    const coveringCleanName = String(newStaffName || shift.cashierName || 'Covering Staff').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    const nowIso = new Date().toISOString();
+
+    shift.previousCashierId = origStaffId;
+    shift.previousCashierName = origStaffName;
     shift.cashierId = newStaffId || shift.cashierId;
     shift.cashierName = newStaffName || shift.cashierName;
-    shift.reassignmentNotes = handoverNotes || `Shift cover assigned to ${shift.cashierName} by ${prevStaff}`;
-    shift.lastReassignedAt = new Date().toISOString();
+    shift.isCoverShift = true;
+    shift.isReliefShift = true;
+    shift.relievingFor = origStaffName;
+    shift.coveredForStaffId = origStaffId;
+    shift.coveredForStaffName = origStaffName;
+    shift.coveredByStaffId = newStaffId || shift.cashierId;
+    shift.coveredByStaffName = coveringCleanName;
+    shift.coverAuthorizedBy = `${authorizerName} (${authorizerRole})`;
+    shift.coverReason = handoverNotes || `Authorized shift cover for ${origStaffName}`;
+    shift.reassignedBy = authorizerName;
+    shift.reassignmentNotes = handoverNotes || `Shift cover for ${origStaffName} assigned to ${coveringCleanName} by ${authorizerName} (${authorizerRole})`;
+    shift.lastReassignedAt = nowIso;
+
+    // Sync rosterShifts: mark original staff's slot as REASSIGNED (blocks double clock-in) and add cover slot for covering staff
+    const shiftDate = shift.scheduledDate || new Date().toISOString().split('T')[0];
+    for (const rs of rosterShifts) {
+      const sameDate = rs.date === shiftDate;
+      const sameOrigStaff =
+        (origStaffId && String(rs.empId || '').toLowerCase() === String(origStaffId).toLowerCase()) ||
+        (origStaffName && String(rs.name || '').toLowerCase().includes(origStaffName.toLowerCase()));
+      if (sameDate && sameOrigStaff && rs.status !== 'REASSIGNED') {
+        rs.status = 'REASSIGNED';
+        rs.reassignedTo = coveringCleanName;
+        rs.relievedBy = coveringCleanName;
+        rs.reassignedBy = `${authorizerName} (${authorizerRole})`;
+        rs.reassignedAt = nowIso;
+      }
+    }
+
+    const existingCoverRoster = rosterShifts.find(
+      rs =>
+        rs.date === shiftDate &&
+        rs.isCoverShift &&
+        String(rs.empId || '').toLowerCase() === String(newStaffId || shift.cashierId || '').toLowerCase() &&
+        String(rs.coveredForStaffName || '').toLowerCase() === origStaffName.toLowerCase()
+    );
+    if (!existingCoverRoster) {
+      rosterShifts.unshift({
+        id: `SHF-COV-${Date.now()}`,
+        empId: newStaffId || shift.cashierId,
+        name: coveringCleanName,
+        role: shift.staffRole || 'Staff',
+        date: shiftDate,
+        shiftType: shift.shiftType || 'COVER_SHIFT',
+        shiftName: shift.shiftName || shift.shiftType || 'Covered Shift',
+        start: shift.startTime || '08:00',
+        end: shift.endTime || '16:00',
+        location: shift.location || 'Hospital Duty Station',
+        status: shift.status === 'OPEN' ? 'OPEN' : 'SCHEDULED',
+        configuredBy: `${authorizerName} (${authorizerRole})`,
+        isCoverShift: true,
+        isReliefShift: true,
+        coveredForStaffId: origStaffId,
+        coveredForStaffName: origStaffName,
+        coveredByStaffId: newStaffId || shift.cashierId,
+        coveredByStaffName: coveringCleanName,
+        coverAuthorizedBy: `${authorizerName} (${authorizerRole})`,
+        coverReason: shift.coverReason,
+      });
+    }
 
     syncShiftBalances();
     persistCashierShifts();
-    res.json({ success: true, message: `Duty cover successfully assigned to ${shift.cashierName}.`, data: shift });
+    persistRosterShifts();
+
+    // Best-effort audit log
+    await prisma.auditLog.create({
+      data: {
+        userId: reqUser.userId || null,
+        action: 'ROSTER_SHIFT_COVER_ASSIGNED',
+        resourceType: 'RosterShift',
+        resourceId: String(shift.id || shift.shiftNumber || ''),
+        changes: {
+          shiftId: shift.id,
+          shiftDate,
+          coveredForStaffId: origStaffId,
+          coveredForStaffName: origStaffName,
+          coveredByStaffId: newStaffId || shift.cashierId,
+          coveredByStaffName: coveringCleanName,
+          authorizedBy: `${authorizerName} (${authorizerRole})`,
+          reason: shift.coverReason,
+        },
+      },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: `Shift cover for ${origStaffName} assigned to ${coveringCleanName} (Authorized by ${authorizerName}).`,
+      data: shift,
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to reassign shift cover' });
   }
@@ -3921,13 +4775,13 @@ router.get('/signatures/me', async (req: Request, res: Response) => {
 
   let sig: any = null;
 
-  // 1. Query PostgreSQL database directly for persistent signature
+  // 1. Query PostgreSQL database strictly for THIS authenticated user's own signature
   try {
+    await initSignatureTable();
     const uId = userId ? String(userId) : '';
     const uName = (username || '').toLowerCase();
     const uEmail = (email || '').toLowerCase();
     const uEmp = (employeeId || '').toLowerCase();
-    const uFull = (fullName || '').toLowerCase();
 
     const rows: any[] = await prisma.$queryRawUnsafe(`
       SELECT id, user_id, username, email, employee_id, signature_name, signature_type, signature_data, updated_at
@@ -3936,10 +4790,9 @@ router.get('/signatures/me', async (req: Request, res: Response) => {
          OR ($2 != '' AND LOWER(username) = $2)
          OR ($3 != '' AND LOWER(email) = $3)
          OR ($4 != '' AND LOWER(employee_id) = $4)
-         OR ($5 != '' AND LOWER(signature_name) = $5)
       ORDER BY updated_at DESC
       LIMIT 1;
-    `, uId, uName, uEmail, uEmp, uFull);
+    `, uId, uName, uEmail, uEmp);
 
     if (rows && rows.length > 0) {
       const row = rows[0];
@@ -3956,39 +4809,13 @@ router.get('/signatures/me', async (req: Request, res: Response) => {
     console.warn('[DB] Could not query user_digital_signatures table from PostgreSQL:', err);
   }
 
-  // 2. Look up signature for this specific user in memory cache if DB query didn't find specific match
+  // 2. Fallback to per-user in-memory cache ONLY (never fall back to another user's signature!)
   if (!sig) {
     sig = (userId && userSignatures[String(userId)]) ||
           (username && userSignatures[username.toLowerCase()]) ||
           (email && userSignatures[email.toLowerCase()]) ||
           (employeeId && userSignatures[employeeId]) ||
-          (fullName && userSignatures[fullName]) ||
           null;
-  }
-
-  // 3. If still not found for this specific user, check for ANY uploaded image signature in PostgreSQL
-  if (!sig) {
-    try {
-      const anyRows: any[] = await prisma.$queryRawUnsafe(`
-        SELECT signature_name, signature_type, signature_data, updated_at
-        FROM user_digital_signatures
-        WHERE signature_data NOT LIKE 'data:image/svg+xml%'
-        ORDER BY updated_at DESC
-        LIMIT 1;
-      `);
-      if (anyRows && anyRows.length > 0) {
-        sig = {
-          signatureName: anyRows[0].signature_name,
-          signatureType: anyRows[0].signature_type,
-          signatureData: anyRows[0].signature_data,
-          updatedAt: anyRows[0].updated_at ? new Date(anyRows[0].updated_at).toISOString() : new Date().toISOString()
-        };
-      }
-    } catch (e) {}
-  }
-
-  if (!sig && userSignatures['latest']) {
-    sig = userSignatures['latest'];
   }
 
   res.json({ success: true, data: sig });
@@ -4033,32 +4860,27 @@ router.post('/signatures/me', async (req: Request, res: Response) => {
     };
 
     // 1. SAVE DIRECTLY TO POSTGRES DATABASE TABLE (user_digital_signatures)
+    await initSignatureTable();
     const primaryKey = String(userId || username || employeeId || finalName);
-    try {
-      await prisma.$executeRawUnsafe(`
-        INSERT INTO user_digital_signatures (id, user_id, username, email, employee_id, signature_name, signature_type, signature_data, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
-        ON CONFLICT (id) DO UPDATE SET
-          user_id = EXCLUDED.user_id,
-          username = EXCLUDED.username,
-          email = EXCLUDED.email,
-          employee_id = EXCLUDED.employee_id,
-          signature_name = EXCLUDED.signature_name,
-          signature_type = EXCLUDED.signature_type,
-          signature_data = EXCLUDED.signature_data,
-          updated_at = NOW();
-      `, primaryKey, userId ? String(userId) : null, username || null, email || null, employeeId || null, finalName, signatureType || 'upload', signatureData);
-    } catch (dbErr) {
-      console.error('[DB] Failed persisting signature to PostgreSQL:', dbErr);
-    }
+    await prisma.$executeRawUnsafe(`
+      INSERT INTO user_digital_signatures (id, user_id, username, email, employee_id, signature_name, signature_type, signature_data, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+      ON CONFLICT (id) DO UPDATE SET
+        user_id = EXCLUDED.user_id,
+        username = EXCLUDED.username,
+        email = EXCLUDED.email,
+        employee_id = EXCLUDED.employee_id,
+        signature_name = EXCLUDED.signature_name,
+        signature_type = EXCLUDED.signature_type,
+        signature_data = EXCLUDED.signature_data,
+        updated_at = NOW();
+    `, primaryKey, userId ? String(userId) : null, username || null, email || null, employeeId || null, finalName, signatureType || 'upload', signatureData);
 
-    // 2. Store signature mapped in cache
+    // 2. Store signature strictly mapped to THIS user in memory cache (never global 'latest')
     if (userId) userSignatures[String(userId)] = sigObj;
     if (username) userSignatures[username.toLowerCase()] = sigObj;
     if (email) userSignatures[email.toLowerCase()] = sigObj;
     if (employeeId) userSignatures[employeeId] = sigObj;
-    if (finalName) userSignatures[finalName] = sigObj;
-    userSignatures['latest'] = sigObj;
 
     // 3. Synchronize signature across matching personal timesheets
     const matchIds = [String(userId), employeeId, username.toLowerCase(), finalName.toLowerCase()].filter(Boolean);

@@ -89,12 +89,18 @@ const StatusChip = ({ label }: { label: string }) => {
 // ═══════════════════════════════════════════════════════════════════════════════
 const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number; viewType?: 'hr' | 'staff' | 'bishop' }) => {
   const { enqueueSnackbar } = useSnackbar();
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, checkPermission } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
 
   const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.roles?.includes('SUPER_ADMIN');
+  const canManageDesignations = Boolean(
+    isSuperAdmin ||
+    user?.role === 'ADMIN' ||
+    user?.roles?.includes('ADMIN') ||
+    (checkPermission('settings:read') && checkPermission('settings:write'))
+  );
   const baseRoles = [
     'Hospital Administrator',
     'Doctor',
@@ -178,6 +184,50 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
   const [risks, setRisks] = useState<any[]>([]);
   const [analytics, setAnalytics] = useState<any>({});
   const [timesheets, setTimesheets] = useState<any[]>([]);
+  const [dynamicPortfolioMap, setDynamicPortfolioMap] = useState<Record<string, string[]>>(() => ({ ...PORTFOLIO_MAP }));
+  const [designationsDialogOpen, setDesignationsDialogOpen] = useState(false);
+  const [selectedDesigRole, setSelectedDesigRole] = useState<string>('Nurse');
+  const [newDesigInput, setNewDesigInput] = useState('');
+  const [editingDesigIndex, setEditingDesigIndex] = useState<number | null>(null);
+  const [editingDesigValue, setEditingDesigValue] = useState('');
+  const [savingDesignations, setSavingDesignations] = useState(false);
+
+  const loadDynamicDesignations = useCallback(async () => {
+    try {
+      const res = await api.get('/hr/designations');
+      const saved = res.data?.data;
+      if (saved && typeof saved === 'object' && Object.keys(saved).length > 0) {
+        setDynamicPortfolioMap({ ...PORTFOLIO_MAP, ...saved });
+      }
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    loadDynamicDesignations();
+  }, [loadDynamicDesignations]);
+
+  const persistDesignationsMap = async (
+    nextMap: Record<string, string[]>,
+    rename?: { oldName: string; newName: string }
+  ) => {
+    setSavingDesignations(true);
+    try {
+      const res = await api.put('/hr/designations', { portfolios: nextMap, rename });
+      if (res.data?.data) {
+        setDynamicPortfolioMap({ ...PORTFOLIO_MAP, ...res.data.data });
+      } else {
+        setDynamicPortfolioMap(nextMap);
+      }
+      enqueueSnackbar(res.data?.message || 'Designations updated successfully', { variant: 'success' });
+      if (rename && res.data?.propagatedStaffCount > 0) {
+        fetchData();
+      }
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to save designations', { variant: 'error' });
+    } finally {
+      setSavingDesignations(false);
+    }
+  };
 
   // ─── Dialogue States ───────────────────────────────────────────────────────
   const [empDialogOpen, setEmpDialogOpen] = useState(false);
@@ -628,10 +678,10 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     'Physiotherapist': 'Physiotherapy',
     'Hospital Administrator': 'Administration',
     'Admin': 'Administration',
-    'Accountant': 'Administration',
-    'Cashier': 'Administration',
-    'Auditor': 'Administration',
-    'Insurance Officer': 'Administration',
+    'Accountant': 'Finance & Accounts',
+    'Cashier': 'Billing & Revenue',
+    'Auditor': 'Finance & Accounts',
+    'Insurance Officer': 'Insurance & HMO',
     'Secretary': 'Administration',
     'Lab Scientist': 'Laboratory',
     'Pharmacy Technician': 'Pharmacy',
@@ -762,7 +812,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
       else if (r.includes('doctor')) setDesig('Locum Medical Officer');
       else setDesig('Adhoc / Locum Staff');
     } else if (nextType === 'PERMANENT') {
-      const defaults = PORTFOLIO_MAP[currentRole];
+      const defaults = dynamicPortfolioMap[currentRole] || PORTFOLIO_MAP[currentRole];
       if (defaults && defaults.length > 0) {
         setDesig(defaults[0]);
       }
@@ -1571,36 +1621,83 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
             <TextField size="small" placeholder="Search directory..." value={empSearch} onChange={e => setEmpSearch(e.target.value)}
               InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> }} />
             <Button variant="outlined" startIcon={<AccountTree />} onClick={() => navigate('/staff/hierarchy')} sx={{ borderColor: PRIMARY, color: PRIMARY, fontWeight: 700 }}>Hierarchy & Organogram</Button>
+            {canManageDesignations && (
+              <Button
+                variant="outlined"
+                startIcon={<Badge />}
+                onClick={() => {
+                  setEditingDesigIndex(null);
+                  setEditingDesigValue('');
+                  setNewDesigInput('');
+                  setDesignationsDialogOpen(true);
+                }}
+                sx={{ borderColor: TEAL, color: TEAL, fontWeight: 700 }}
+              >
+                Manage Designations
+              </Button>
+            )}
             <Button variant="contained" startIcon={<Add />} onClick={handleOpenOnboardDialog} sx={{ bgcolor: PRIMARY }}>Register Staff</Button>
           </Stack>
         </Box>
-        <TableContainer component={Paper} sx={{ borderRadius: 2 }}>
-          <Table size="small">
+        <TableContainer component={Paper} sx={{ borderRadius: 2, overflowX: 'hidden' }}>
+          <Table
+            size="small"
+            sx={{
+              width: '100%',
+              tableLayout: 'fixed',
+              '& .MuiTableCell-root': {
+                px: 0.9,
+                py: 0.85,
+                fontSize: '0.74rem',
+                verticalAlign: 'middle',
+                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
+              },
+            }}
+          >
             <TableHead sx={{ bgcolor: PRIMARY }}>
               <TableRow>
-                {['Emp ID', 'Staff Name', 'Role', 'Department', 'Email', 'Phone', 'Grade', 'Base Salary', 'Funding', 'Status', 'Actions'].map(h => (
-                  <TableCell key={h} sx={{ color: '#ffffff !important', fontWeight: 700, fontSize: '0.75rem' }} align={h === 'Actions' ? 'center' : 'left'}>{h}</TableCell>
+                {[
+                  { label: 'Emp ID', width: '9%' },
+                  { label: 'Staff Name', width: '19%' },
+                  { label: 'Role & Department', width: '15%' },
+                  { label: 'Contact (Email / Phone)', width: '17%' },
+                  { label: 'Grade', width: '7%' },
+                  { label: 'Base Salary', width: '11%' },
+                  { label: 'Funding', width: '10%' },
+                  { label: 'Status', width: '7%' },
+                  { label: 'Actions', width: '5%' },
+                ].map(col => (
+                  <TableCell
+                    key={col.label}
+                    sx={{ width: col.width, color: '#ffffff !important', fontWeight: 700, fontSize: '0.72rem', lineHeight: 1.2 }}
+                    align={col.label === 'Actions' ? 'center' : 'left'}
+                  >
+                    {col.label}
+                  </TableCell>
                 ))}
               </TableRow>
             </TableHead>
             <TableBody>
               {filteredEmployees.map(emp => (
                 <TableRow key={emp.id} hover>
-                  <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: SECONDARY }}>{emp.id}</TableCell>
+                  <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: SECONDARY, fontSize: '0.72rem' }}>{emp.id}</TableCell>
                   <TableCell sx={{ fontWeight: 600 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                       <Avatar 
                         src={emp.profilePicture || undefined} 
-                        sx={{ width: 28, height: 28, bgcolor: PRIMARY, fontSize: '0.72rem' }}
+                        sx={{ width: 26, height: 26, bgcolor: PRIMARY, fontSize: '0.68rem', flexShrink: 0 }}
                       >
                         {emp.firstName[0] ?? ''}{emp.lastName[0] ?? ''}
                       </Avatar>
-                      <span>{emp.firstName} {emp.lastName}</span>
+                      <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.76rem', lineHeight: 1.2 }}>
+                        {emp.firstName} {emp.lastName}
+                      </Typography>
                       {emp.unitLeadershipRole === 'UNIT_LEAD' && (
-                        <Chip label="Unit Lead" size="small" color="primary" sx={{ height: 19, fontSize: '0.65rem', fontWeight: 800 }} />
+                        <Chip label="Unit Lead" size="small" color="primary" sx={{ height: 18, fontSize: '0.6rem', fontWeight: 800 }} />
                       )}
                       {emp.unitLeadershipRole === 'DEPUTY_LEAD' && (
-                        <Chip label="Deputy Lead" size="small" color="secondary" sx={{ height: 19, fontSize: '0.65rem', fontWeight: 800 }} />
+                        <Chip label="Deputy Lead" size="small" color="secondary" sx={{ height: 18, fontSize: '0.6rem', fontWeight: 800 }} />
                       )}
                       {emp.employmentType && emp.employmentType !== 'PERMANENT' && (
                         <Chip
@@ -1614,34 +1711,67 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                           size="small"
                           color="info"
                           variant="outlined"
-                          sx={{ height: 19, fontSize: '0.62rem', fontWeight: 800 }}
+                          sx={{ height: 18, fontSize: '0.58rem', fontWeight: 800 }}
                         />
                       )}
                       {emp.isPostingExpired && (
-                        <Chip label={`Expired ${emp.postingEndDate}`} size="small" color="error" sx={{ height: 19, fontSize: '0.62rem', fontWeight: 800 }} />
+                        <Chip label={`Expired ${emp.postingEndDate}`} size="small" color="error" sx={{ height: 18, fontSize: '0.58rem', fontWeight: 800 }} />
                       )}
                     </Box>
                     {emp.institutionName && (
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pl: 4.5, fontSize: '0.68rem' }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', pl: 4.2, fontSize: '0.65rem', lineHeight: 1.2, mt: 0.2 }}>
                         {emp.institutionName}{emp.postingEndDate ? ` · Ends ${emp.postingEndDate}` : ''}
                       </Typography>
                     )}
                   </TableCell>
-                  <TableCell>{emp.role}</TableCell>
-                  <TableCell><Chip label={emp.department} size="small" variant="outlined" /></TableCell>
-                  <TableCell sx={{ fontSize: '0.78rem' }}>{emp.email}</TableCell>
-                  <TableCell sx={{ fontSize: '0.78rem' }}>{emp.phone}</TableCell>
-                  <TableCell sx={{ fontSize: '0.75rem', fontFamily: 'monospace' }}>{emp.salaryGrade}</TableCell>
-                  <TableCell sx={{ fontWeight: 600 }}>
+                  <TableCell>
+                    <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.74rem', lineHeight: 1.2 }}>
+                      {emp.designation || emp.role}
+                    </Typography>
+                    <Chip
+                      label={emp.department}
+                      size="small"
+                      variant="outlined"
+                      sx={{
+                        mt: 0.35,
+                        maxWidth: '100%',
+                        height: 'auto',
+                        py: 0.15,
+                        fontSize: '0.62rem',
+                        '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.15 },
+                      }}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <Typography variant="caption" sx={{ display: 'block', fontSize: '0.71rem', color: '#0f172a', fontWeight: 600, lineHeight: 1.25 }}>
+                      {emp.email}
+                    </Typography>
+                    <Typography variant="caption" sx={{ display: 'block', fontSize: '0.69rem', color: 'text.secondary', lineHeight: 1.25 }}>
+                      {emp.phone}
+                    </Typography>
+                  </TableCell>
+                  <TableCell sx={{ fontSize: '0.71rem', fontFamily: 'monospace' }}>{emp.salaryGrade}</TableCell>
+                  <TableCell sx={{ fontWeight: 600, fontSize: '0.73rem' }}>
                     {emp.excludeFromPayroll ? (
-                      <Chip label="Unpaid / Excluded" size="small" variant="outlined" color="default" sx={{ fontSize: '0.64rem', fontWeight: 700 }} />
+                      <Chip label="Unpaid" size="small" variant="outlined" color="default" sx={{ fontSize: '0.62rem', fontWeight: 700, height: 20 }} />
                     ) : formatNGN(emp.baseSalary)}
                   </TableCell>
                   <TableCell>
-                    <Chip label={emp.fundingSource === 'DONOR_FUNDED' ? emp.donorProgramme : 'Core Hospital'} size="small" color={emp.fundingSource === 'DONOR_FUNDED' ? 'warning' : 'primary'} sx={{ fontSize: '0.65rem' }} />
+                    <Chip
+                      label={emp.fundingSource === 'DONOR_FUNDED' ? emp.donorProgramme : 'Core Hospital'}
+                      size="small"
+                      color={emp.fundingSource === 'DONOR_FUNDED' ? 'warning' : 'primary'}
+                      sx={{
+                        maxWidth: '100%',
+                        height: 'auto',
+                        py: 0.25,
+                        fontSize: '0.62rem',
+                        '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.15 },
+                      }}
+                    />
                   </TableCell>
                   <TableCell><StatusChip label={emp.status} /></TableCell>
-                  <TableCell align="center">
+                  <TableCell align="center" sx={{ px: 0.25 }}>
                     <IconButton
                       size="small"
                       onClick={(e) => {
@@ -3776,8 +3906,9 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                   onChange={e => {
                     const r = e.target.value;
                     setOnboardRole(r);
-                    if (PORTFOLIO_MAP[r] && PORTFOLIO_MAP[r].length > 0) {
-                      setOnboardDesignation(PORTFOLIO_MAP[r][0]);
+                    const opts = dynamicPortfolioMap[r] || PORTFOLIO_MAP[r];
+                    if (opts && opts.length > 0) {
+                      setOnboardDesignation(opts[0]);
                     } else {
                       setOnboardDesignation('');
                     }
@@ -3799,7 +3930,12 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                   value={onboardDept}
                   onChange={e => setOnboardDept(e.target.value)}
                 >
-                  {['OPD', 'IPD', 'ICU', 'Pharmacy', 'Laboratory', 'Radiology', 'Pathology', 'EMR/Records', 'Mortuary & Funeral', 'Physiotherapy', 'Administration', 'Emergency'].map(d => (
+                  {[
+                    'OPD', 'IPD', 'ICU', 'Maternity', 'Nursing', 'Surgery', 'Pediatrics',
+                    'Eye Clinic', 'Dental Clinic', 'Pharmacy', 'Laboratory', 'Radiology',
+                    'Pathology', 'EMR/Records', 'Billing & Revenue', 'Finance & Accounts',
+                    'Insurance & HMO', 'Mortuary & Funeral', 'Physiotherapy', 'Administration', 'Emergency'
+                  ].map(d => (
                     <MenuItem key={d} value={d}>{d}</MenuItem>
                   ))}
                 </TextField>
@@ -3807,7 +3943,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
               <Grid item xs={6}>
                 <Autocomplete
                   freeSolo
-                  options={PORTFOLIO_MAP[onboardRole] || [
+                  options={dynamicPortfolioMap[onboardRole] || PORTFOLIO_MAP[onboardRole] || [
                     'Senior Consultant',
                     'Consultant Specialist',
                     'Senior Medical Officer',
@@ -3834,7 +3970,7 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                 <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}>
                   <FormControl component="fieldset" fullWidth>
                     <FormLabel component="legend" sx={{ fontSize: '0.78rem', fontWeight: 800, color: '#1e3a8a', mb: 0.5 }}>
-                      Unit / Department Leadership Assignment (Independent of Portfolio · Max 1 Lead & 1 Deputy per Department)
+                      Unit / Role Leadership Assignment (Independent of Portfolio · Max 1 Lead & 1 Deputy per Role)
                     </FormLabel>
                     <RadioGroup
                       row
@@ -5349,7 +5485,7 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
               ? actionEmp.role
               : normalizeStaffRole(actionEmp.role, actionEmp.designation, actionEmp.department);
             setEditRole(resolvedRole);
-            setEditDesignation(actionEmp.designation || actionEmp.role || (PORTFOLIO_MAP[resolvedRole]?.[0] ?? ''));
+            setEditDesignation(actionEmp.designation || actionEmp.role || (dynamicPortfolioMap[resolvedRole]?.[0] ?? PORTFOLIO_MAP[resolvedRole]?.[0] ?? ''));
             setEditDept(actionEmp.department || roleToDeptMap[resolvedRole] || 'OPD');
             setEditLeadership((actionEmp.unitLeadershipRole as 'NONE' | 'UNIT_LEAD' | 'DEPUTY_LEAD') || 'NONE');
             setEditEmploymentType(actionEmp.employmentType || 'PERMANENT');
@@ -5458,8 +5594,9 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                     onChange={e => {
                       const r = e.target.value;
                       setEditRole(r);
-                      if (PORTFOLIO_MAP[r] && PORTFOLIO_MAP[r].length > 0) {
-                        setEditDesignation(PORTFOLIO_MAP[r][0]);
+                      const opts = dynamicPortfolioMap[r] || PORTFOLIO_MAP[r];
+                      if (opts && opts.length > 0) {
+                        setEditDesignation(opts[0]);
                       }
                       if (roleToDeptMap[r]) setEditDept(roleToDeptMap[r]);
                     }}
@@ -5475,7 +5612,7 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                 <Grid item xs={6}>
                   <Autocomplete
                     freeSolo
-                    options={PORTFOLIO_MAP[editRole] || [
+                    options={dynamicPortfolioMap[editRole] || PORTFOLIO_MAP[editRole] || [
                       'Senior Consultant',
                       'Consultant Specialist',
                       'Senior Medical Officer',
@@ -5502,7 +5639,7 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                   <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}>
                     <FormControl component="fieldset" fullWidth>
                       <FormLabel component="legend" sx={{ fontSize: '0.78rem', fontWeight: 800, color: '#1e3a8a', mb: 0.5 }}>
-                        Unit / Department Leadership Assignment (Independent of Portfolio · Max 1 Lead & 1 Deputy per Department)
+                        Unit / Role Leadership Assignment (Independent of Portfolio · Max 1 Lead & 1 Deputy per Role)
                       </FormLabel>
                       <RadioGroup
                         row
@@ -5536,7 +5673,13 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
                     value={editDept}
                     onChange={e => setEditDept(e.target.value)}
                   >
-                    {['OPD', 'IPD', 'ICU', 'Pharmacy', 'Laboratory', 'Radiology', 'Pathology', 'EMR/Records', 'Mortuary & Funeral', 'Physiotherapy', 'Administration', 'Emergency'].map(d => (
+                    {Array.from(new Set([
+                      'OPD', 'IPD', 'ICU', 'Maternity', 'Nursing', 'Surgery', 'Pediatrics',
+                      'Eye Clinic', 'Dental Clinic', 'Pharmacy', 'Laboratory', 'Radiology',
+                      'Pathology', 'EMR/Records', 'Billing & Revenue', 'Finance & Accounts',
+                      'Insurance & HMO', 'Mortuary & Funeral', 'Physiotherapy', 'Administration', 'Emergency',
+                      ...(editDept ? [editDept] : []),
+                    ])).map(d => (
                       <MenuItem key={d} value={d}>{d}</MenuItem>
                     ))}
                   </TextField>
@@ -7119,7 +7262,7 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
         PaperProps={{ sx: { borderRadius: 3 } }}
       >
         <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1, color: '#9a3412' }}>
-          <Warning color="warning" /> Swap Department Leadership?
+          <Warning color="warning" /> Swap Role Leadership?
         </DialogTitle>
         <DialogContent dividers>
           {leadershipSwapPrompt && (
@@ -7148,6 +7291,178 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
             sx={{ fontWeight: 800, borderRadius: 2 }}
           >
             {swappingLeadership ? 'Swapping...' : 'Swap Leadership & Save'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+      {/* ── Dynamic Designation / Portfolio Manager Dialog (Admin / Super Admin / Settings Read+Write) ── */}
+      <Dialog
+        open={designationsDialogOpen && canManageDesignations}
+        onClose={() => {
+          setDesignationsDialogOpen(false);
+          setEditingDesigIndex(null);
+        }}
+        maxWidth="sm"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Badge color="primary" />
+            <span>Manage Role Designations & Portfolios</span>
+          </Stack>
+          <IconButton size="small" onClick={() => setDesignationsDialogOpen(false)}>
+            <Close fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="info" sx={{ mb: 2, borderRadius: 2 }}>
+            Add, rename, or remove designations for any hospital role. Renaming an existing designation automatically updates staff holding that title and persists across Electron builds &amp; Hard Resets.
+          </Alert>
+
+          <FormControl fullWidth size="small" sx={{ mb: 2 }}>
+            <TextField
+              select
+              size="small"
+              label="Select Hospital Role"
+              value={selectedDesigRole}
+              onChange={e => {
+                setSelectedDesigRole(e.target.value);
+                setEditingDesigIndex(null);
+                setEditingDesigValue('');
+              }}
+              fullWidth
+            >
+              {Object.keys(dynamicPortfolioMap).map(roleKey => (
+                <MenuItem key={roleKey} value={roleKey}>
+                  {roleKey} ({(dynamicPortfolioMap[roleKey] || []).length})
+                </MenuItem>
+              ))}
+            </TextField>
+          </FormControl>
+
+          <Stack direction="row" spacing={1} sx={{ mb: 2 }}>
+            <TextField
+              size="small"
+              fullWidth
+              label={`Add New Designation under ${selectedDesigRole}`}
+              placeholder="e.g. Matron, Chief Matron, Senior Nursing Sister..."
+              value={newDesigInput}
+              onChange={e => setNewDesigInput(e.target.value)}
+            />
+            <Button
+              variant="contained"
+              disabled={!newDesigInput.trim() || savingDesignations}
+              startIcon={<Add />}
+              onClick={async () => {
+                const trimmed = newDesigInput.trim();
+                if (!trimmed) return;
+                const currentList = dynamicPortfolioMap[selectedDesigRole] || [];
+                if (currentList.some(d => d.toLowerCase() === trimmed.toLowerCase())) {
+                  enqueueSnackbar('This designation already exists for this role.', { variant: 'warning' });
+                  return;
+                }
+                const nextMap = {
+                  ...dynamicPortfolioMap,
+                  [selectedDesigRole]: [trimmed, ...currentList],
+                };
+                setNewDesigInput('');
+                await persistDesignationsMap(nextMap);
+              }}
+              sx={{ bgcolor: PRIMARY, fontWeight: 700, whiteSpace: 'nowrap' }}
+            >
+              Add
+            </Button>
+          </Stack>
+
+          <Box sx={{ maxHeight: 340, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1 }}>
+            {(dynamicPortfolioMap[selectedDesigRole] || []).map((desigName, idx) => (
+              <Box
+                key={`${selectedDesigRole}-${idx}-${desigName}`}
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 1,
+                  px: 1.5,
+                  py: 0.9,
+                  borderRadius: 2,
+                  bgcolor: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                }}
+              >
+                {editingDesigIndex === idx ? (
+                  <Stack direction="row" spacing={1} alignItems="center" sx={{ flex: 1 }}>
+                    <TextField
+                      size="small"
+                      fullWidth
+                      value={editingDesigValue}
+                      onChange={e => setEditingDesigValue(e.target.value)}
+                      autoFocus
+                    />
+                    <Button
+                      size="small"
+                      variant="contained"
+                      disabled={!editingDesigValue.trim() || savingDesignations}
+                      onClick={async () => {
+                        const renamed = editingDesigValue.trim();
+                        if (!renamed) return;
+                        const list = [...(dynamicPortfolioMap[selectedDesigRole] || [])];
+                        const oldName = list[idx];
+                        list[idx] = renamed;
+                        const nextMap = { ...dynamicPortfolioMap, [selectedDesigRole]: list };
+                        setEditingDesigIndex(null);
+                        setEditingDesigValue('');
+                        await persistDesignationsMap(nextMap, { oldName, newName: renamed });
+                      }}
+                    >
+                      Save
+                    </Button>
+                    <Button size="small" onClick={() => setEditingDesigIndex(null)}>
+                      Cancel
+                    </Button>
+                  </Stack>
+                ) : (
+                  <>
+                    <Typography variant="body2" fontWeight={700} color="#0f172a">
+                      {desigName}
+                    </Typography>
+                    <Stack direction="row" spacing={0.5}>
+                      <Tooltip title="Rename Designation">
+                        <IconButton
+                          size="small"
+                          color="primary"
+                          onClick={() => {
+                            setEditingDesigIndex(idx);
+                            setEditingDesigValue(desigName);
+                          }}
+                        >
+                          <Edit fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                      <Tooltip title="Remove Designation">
+                        <IconButton
+                          size="small"
+                          color="error"
+                          disabled={savingDesignations}
+                          onClick={async () => {
+                            const list = (dynamicPortfolioMap[selectedDesigRole] || []).filter((_, i) => i !== idx);
+                            const nextMap = { ...dynamicPortfolioMap, [selectedDesigRole]: list };
+                            await persistDesignationsMap(nextMap);
+                          }}
+                        >
+                          <Delete fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </Stack>
+                  </>
+                )}
+              </Box>
+            ))}
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+          <Button onClick={() => setDesignationsDialogOpen(false)} variant="outlined">
+            Close
           </Button>
         </DialogActions>
       </Dialog>

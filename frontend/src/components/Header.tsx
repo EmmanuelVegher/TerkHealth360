@@ -217,7 +217,7 @@ const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: 
           open={Boolean(notifAnchor)}
           onClose={() => setNotifAnchor(null)}
           PaperProps={{
-            sx: { width: 320, mt: 1.0, borderRadius: 2, boxShadow: '0 8px 32px rgba(0,0,0,0.12)' },
+            sx: { width: 390, maxWidth: '92vw', mt: 1.0, borderRadius: 2, boxShadow: '0 8px 32px rgba(0,0,0,0.12)' },
           }}
           transformOrigin={{ horizontal: 'right', vertical: 'top' }}
           anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
@@ -240,10 +240,10 @@ const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: 
             )}
           </Box>
           <Divider />
-          {notifications.map(n => (
+          {notifications.map((n: any) => (
             <MenuItem 
               key={n.id} 
-              sx={{ py: 1.0, px: 2, display: 'block' }}
+              sx={{ py: 1.0, px: 2, display: 'block', whiteSpace: 'normal', alignItems: 'flex-start' }}
               onClick={() => markAsRead(n.id)}
             >
               <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.2 }}>
@@ -253,10 +253,15 @@ const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: 
                     bgcolor: readIds.includes(n.id) ? 'transparent' : n.color, mt: 0.7, flexShrink: 0,
                   }}
                 />
-                <Box sx={{ opacity: readIds.includes(n.id) ? 0.6 : 1 }}>
-                  <Typography variant="body2" sx={{ fontWeight: readIds.includes(n.id) ? 400 : 600, lineHeight: 1.3, fontSize: '0.78rem' }}>
+                <Box sx={{ opacity: readIds.includes(n.id) ? 0.6 : 1, minWidth: 0, flex: 1 }}>
+                  <Typography variant="body2" sx={{ fontWeight: readIds.includes(n.id) ? 400 : 600, lineHeight: 1.35, fontSize: '0.78rem', whiteSpace: 'normal', wordBreak: 'break-word' }}>
                     {n.text}
                   </Typography>
+                  {(n.patientName || n.hospitalNumber) && (
+                    <Typography variant="caption" sx={{ display: 'block', fontSize: '0.69rem', color: '#1e40af', fontWeight: 600, mt: 0.2 }}>
+                      Patient: {n.patientName || 'Unknown'}{n.hospitalNumber ? ` · Hosp No: ${n.hospitalNumber}` : ''}
+                    </Typography>
+                  )}
                   <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.66rem' }}>{n.time}</Typography>
                 </Box>
               </Box>

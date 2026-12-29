@@ -565,11 +565,34 @@ export default function RecordMigration({
   const { user } = useAuth();
   const { enqueueSnackbar } = useSnackbar();
 
-  const isSuperAdmin = Boolean(
-    user?.role === 'SUPER_ADMIN' ||
-    user?.roles?.includes('SUPER_ADMIN') ||
-    user?.role?.toUpperCase() === 'SUPER_ADMIN' ||
-    (user?.designation || '').toLowerCase().includes('super admin')
+  const userRoleUpper = String(user?.role || '').toUpperCase();
+  const userRolesUpper = (user?.roles || []).map((r: string) => String(r).toUpperCase());
+  const userDesigLower = String(user?.designation || '').toLowerCase();
+
+  const canAccessRecordMigration = Boolean(
+    userRoleUpper === 'SUPER_ADMIN' ||
+    userRoleUpper === 'ADMIN' ||
+    userRoleUpper === 'RECEPTIONIST' ||
+    userRoleUpper === 'RECORD_OFFICER' ||
+    userRoleUpper === 'FRONT_DESK' ||
+    userRoleUpper === 'HIM' ||
+    userRoleUpper === 'DOCTOR' ||
+    userRoleUpper === 'NURSE' ||
+    userRoleUpper === 'INSURANCE_OFFICER' ||
+    userRoleUpper === 'HMO_OFFICER' ||
+    userRolesUpper.some((r: string) =>
+      ['SUPER_ADMIN', 'ADMIN', 'RECEPTIONIST', 'RECORD_OFFICER', 'FRONT_DESK', 'HIM', 'DOCTOR', 'NURSE', 'INSURANCE_OFFICER', 'HMO_OFFICER'].includes(r)
+    ) ||
+    userDesigLower.includes('super admin') ||
+    userDesigLower.includes('admin') ||
+    userDesigLower.includes('record') ||
+    userDesigLower.includes('reception') ||
+    userDesigLower.includes('front desk') ||
+    userDesigLower.includes('health information') ||
+    userDesigLower.includes('insurance') ||
+    userDesigLower.includes('hmo') ||
+    userDesigLower.includes('doctor') ||
+    userDesigLower.includes('nurse')
   );
 
   // Hospital Preset State
@@ -1494,7 +1517,7 @@ export default function RecordMigration({
     enqueueSnackbar('✅ Multi-page clinical notes stitched into a single comprehensive encounter!', { variant: 'info' });
   };
 
-  if (!isSuperAdmin) {
+  if (!canAccessRecordMigration) {
     return (
       <Box sx={{ p: 4, display: 'flex', justifyContent: 'center' }}>
         <Card sx={{ maxWidth: 600, p: 3, textAlign: 'center', borderRadius: 3, border: '1px solid #fed7aa' }}>
@@ -1503,7 +1526,7 @@ export default function RecordMigration({
             Restricted System Access
           </Typography>
           <Typography variant="body1" color="text.secondary" sx={{ mb: 3 }}>
-            The Physical Records Migration Station is restricted to <strong>Super Administrators</strong> and designated Records Archivists.
+            The Physical Records Migration Station is restricted to <strong>Medical Records Officers, Clinical Staff, Insurance Officers, and Hospital Administrators</strong>.
           </Typography>
         </Card>
       </Box>

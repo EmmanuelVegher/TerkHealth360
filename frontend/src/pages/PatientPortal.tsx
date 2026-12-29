@@ -588,7 +588,7 @@ const PatientPortal = () => {
                         <Select label="Experience category" value={feedbackCat} onChange={e => setFeedbackCat(e.target.value)}>
                           <MenuItem value="SERVICE">Clinical Services</MenuItem>
                           <MenuItem value="TELEMEDICINE">Telemedicine Video Consultations</MenuItem>
-                          <MenuItem value="BILLING">Billing & Cashier experience</MenuItem>
+                          <MenuItem value="BILLING">Billing & Internal Banking experience</MenuItem>
                         </Select>
                       </FormControl>
 

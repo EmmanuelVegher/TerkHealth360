@@ -355,20 +355,20 @@ const Billing = () => {
   const [payerPerformance, setPayerPerformance] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Filter shifts so only genuine Cashier / Billing / Revenue Till sessions appear in the Active Till selector
-  // (excludes non-cashier clinical & front-desk duty sessions like Doctor, Nurse, FrontDesk, Lab, Radiology, Pharmacy)
+  // Strict Till Gate: Only shifts with an explicitly opened Cash Drawer / Till
+  // (e.g. "Drawer A", "Main Cash Till #1") qualify to collect payments.
+  // Plain Biometric Duty Roster clock-ins have cashDrawer = '—' and MUST NOT
+  // allow payment collection until the cashier explicitly opens a Till with float.
   const isCashierTillShift = useCallback((s: any): boolean => {
     if (!s || s.status !== 'OPEN') return false;
     const drawer = String(s.cashDrawer || '').trim();
-    const hasRealDrawer = drawer !== '' && drawer !== '—' && drawer !== '-' && drawer.toLowerCase() !== 'n/a';
-    if (hasRealDrawer) return true;
-
-    const hay = `${s.cashierName || ''} ${s.role || ''} ${s.location || ''} ${s.department || ''} ${s.shiftType || ''}`.toLowerCase();
-    const isNonCashierClinical = /(nurse|doctor|frontdesk|front desk|record|lab|radiolog|pharmac|mortuary|physio)/.test(hay);
-    if (isNonCashierClinical && !/(cashier|billing|revenue|till|cash desk|bursar|accountant)/.test(hay)) {
-      return false;
-    }
-    return /(cashier|billing|revenue|finance|account|bursar|cash desk|till|admin)/.test(hay);
+    const hasRealDrawer =
+      drawer !== '' &&
+      drawer !== '—' &&
+      drawer !== '-' &&
+      drawer.toLowerCase() !== 'n/a' &&
+      drawer.toLowerCase() !== 'none';
+    return hasRealDrawer;
   }, []);
   const [kpiReceiptSearch, setKpiReceiptSearch] = useState('');
   const [showExecutiveKPIs, setShowExecutiveKPIs] = useState(false);
@@ -876,6 +876,28 @@ const Billing = () => {
       setLoading(false);
       setRevertConfirmOpen(false);
       setInvoiceToRevert(null);
+    }
+  };
+
+  const [sendingToInsuranceId, setSendingToInsuranceId] = useState<string | null>(null);
+
+  const handleSendToInsuranceDesk = async (inv: any) => {
+    setSendingToInsuranceId(inv.id);
+    try {
+      const res = await api.post('/insurance/authorizations/request-from-cashier', {
+        invoiceId: inv.id,
+        patientId: inv.patientId,
+        patientName: inv.patientName,
+        folderNumber: inv.patientNumber || inv.mrn || '',
+        serviceName: inv.serviceName || inv.reasonText || 'Hospital Service',
+        grossAmount: Number(inv.outstanding || inv.total || 0),
+      });
+      enqueueSnackbar(res.data?.message || 'Bill sent to Insurance Desk for HMO verification!', { variant: 'success' });
+      fetchAll();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to forward bill to Insurance Desk', { variant: 'error' });
+    } finally {
+      setSendingToInsuranceId(null);
     }
   };
 
@@ -1558,9 +1580,9 @@ const Billing = () => {
     if (path === '/billing/billing/kpis') {
       const activeTillCount = shifts.filter(s => isCashierTillShift(s)).length;
       return {
-        title: 'Billing & Cashier Desk · Revenue KPIs',
+        title: 'Billing & Internal Banking · Revenue KPIs',
         subtitle: 'Cashier Shift Collections · Realized Revenue · Outstanding Patient Balances · Reconciliation',
-        category: 'Billing & Cashier Desk',
+        category: 'Billing & Internal Banking',
         kpis: [
           { title: 'Total Billed', value: formatNGN(analytics.totalBilled || 0), sub: 'Gross Invoiced Value', icon: <Receipt />, color: PRIMARY },
           { title: 'Collected Revenue', value: formatNGN(analytics.totalCollected || 0), sub: `${formatPct(analytics.collectionRate || 0)} Realized Inflow`, icon: <NairaCircleIcon />, color: SUCCESS },
@@ -1894,24 +1916,52 @@ const Billing = () => {
                         <TableCell sx={{ fontSize: '0.75rem' }}>{new Date(inv.createdAt).toLocaleDateString()}</TableCell>
                         <TableCell><StatusChip label={inv.status} /></TableCell>
                         <TableCell>
-                          <Button
-                            size="small"
-                            variant="contained"
-                            color="success"
-                            startIcon={<Payment />}
-                            onClick={() => {
-                              setSelectedInvoice(inv);
-                              setPatientCoverageInfo(null);
-                              if (inv.patientId) {
-                                checkPatientInsuranceCoverage(inv.patientId);
-                              }
-                              setPayMethods([{ method: (inv.fundingSource === 'INSURANCE' || inv.fundingSource === 'HMO' || inv.fundingSource === 'NHIA') ? 'INSURANCE' : 'CASH', amount: inv.outstanding || 0 }]);
-                              setPaymentDialogOpen(true);
-                            }}
-                            sx={{ textTransform: 'none', borderRadius: 1.5, fontSize: '0.75rem', py: 0.5 }}
-                          >
-                            Receive Payment
-                          </Button>
+                          <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap">
+                            {String(inv.serviceName || inv.reasonText || '').includes('[AWAITING HMO VERIFICATION') ? (
+                              <Chip
+                                label="With Insurance Desk"
+                                size="small"
+                                sx={{ bgcolor: '#fef3c7', color: '#92400e', fontWeight: 700, fontSize: '0.68rem', height: 26 }}
+                              />
+                            ) : String(inv.serviceName || inv.reasonText || '').includes('[HMO PA APPROVED:') ? (
+                              <Chip
+                                label="✓ HMO Approved · Co-Pay Due"
+                                size="small"
+                                sx={{ bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700, fontSize: '0.68rem', height: 26 }}
+                              />
+                            ) : (
+                              <Tooltip title="Forward this bill to the Insurance Desk (/insurance-portal/authorizations) to verify HMO plan coverage & deduct covered amount">
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  color="primary"
+                                  disabled={sendingToInsuranceId === inv.id}
+                                  onClick={() => handleSendToInsuranceDesk(inv)}
+                                  sx={{ textTransform: 'none', borderRadius: 1.5, fontSize: '0.72rem', py: 0.45, fontWeight: 700 }}
+                                >
+                                  {sendingToInsuranceId === inv.id ? 'Sending…' : 'Send to HMO'}
+                                </Button>
+                              </Tooltip>
+                            )}
+                            <Button
+                              size="small"
+                              variant="contained"
+                              color="success"
+                              startIcon={<Payment />}
+                              onClick={() => {
+                                setSelectedInvoice(inv);
+                                setPatientCoverageInfo(null);
+                                if (inv.patientId) {
+                                  checkPatientInsuranceCoverage(inv.patientId);
+                                }
+                                setPayMethods([{ method: (inv.fundingSource === 'INSURANCE' || inv.fundingSource === 'HMO' || inv.fundingSource === 'NHIA') ? 'INSURANCE' : 'CASH', amount: inv.outstanding || 0 }]);
+                                setPaymentDialogOpen(true);
+                              }}
+                              sx={{ textTransform: 'none', borderRadius: 1.5, fontSize: '0.75rem', py: 0.5 }}
+                            >
+                              Receive Payment
+                            </Button>
+                          </Stack>
                         </TableCell>
                       </TableRow>
                     ))

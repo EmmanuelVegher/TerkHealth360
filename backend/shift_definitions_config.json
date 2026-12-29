@@ -1,0 +1,173 @@
+[
+  {
+    "code": "DOCTOR_CALL_24H",
+    "name": "Doctor 24-Hour Call Duty (8am–8am)",
+    "role": "Doctor",
+    "startTime": "08:00",
+    "endTime": "08:00",
+    "description": "Continuous 24-hour medical on-call & emergency coverage",
+    "color": "#dc2626"
+  },
+  {
+    "code": "NURSE_MORNING_8H",
+    "name": "Nurse Morning Roster (8am–5pm)",
+    "role": "Nurse",
+    "startTime": "08:00",
+    "endTime": "17:00",
+    "description": "Inpatient ward rounds, medications & vital signs monitoring",
+    "color": "#0284c7"
+  },
+  {
+    "code": "NURSE_AFTERNOON_8H",
+    "name": "Nurse Evening Roster (5pm–8am)",
+    "role": "Nurse",
+    "startTime": "17:00",
+    "endTime": "08:00",
+    "description": "Evening nursing handover, admissions & patient care",
+    "color": "#ea580c"
+  },
+  {
+    "code": "CASHIER_MORNING_8H",
+    "name": "Cashier Morning Till Shift (8am–6pm)",
+    "role": "Cashier",
+    "startTime": "08:00",
+    "endTime": "18:00",
+    "description": "Main OPD cashier till & payment collections",
+    "color": "#2563eb"
+  },
+  {
+    "code": "CASHIER_AFTERNOON_8H",
+    "name": "Cashier Evening Till Shift (6pm–8am)",
+    "role": "Cashier",
+    "startTime": "18:00",
+    "endTime": "08:00",
+    "description": "Evening clinic, pharmacy & discharge billing",
+    "color": "#d97706"
+  },
+  {
+    "code": "PHARM_DAY_8H",
+    "name": "Pharmacy Dispensing Morning (8am–5pm)",
+    "role": "Pharmacist",
+    "startTime": "08:00",
+    "endTime": "17:00",
+    "description": "Main pharmacy prescription verification & dispensing",
+    "color": "#16a34a"
+  },
+  {
+    "code": "PHARM_EVENING_8H",
+    "name": "Pharmacy Dispensing Evening (5pm–8am)",
+    "role": "Pharmacist",
+    "startTime": "17:00",
+    "endTime": "08:00",
+    "description": "Evening pharmacy dispensary & inpatient dose unit supply",
+    "color": "#ca8a04"
+  },
+  {
+    "code": "LAB_MORNING_8H",
+    "name": "Laboratory Morning Roster (8am–5pm)",
+    "role": "Laboratory",
+    "startTime": "08:00",
+    "endTime": "17:00",
+    "description": "Routine diagnostic testing, sample accessioning & analysis",
+    "color": "#0891b2"
+  },
+  {
+    "code": "LAB_AFTERNOON_8H",
+    "name": "Laboratory Evening Roster (5pm–8am)",
+    "role": "Laboratory",
+    "startTime": "17:00",
+    "endTime": "08:00",
+    "description": "Evening lab testing, cross-matching & chemistry",
+    "color": "#b45309"
+  },
+  {
+    "code": "RAD_MORNING_8H",
+    "name": "Radiology Morning Imaging (8am–5pm)",
+    "role": "Radiologist",
+    "startTime": "08:00",
+    "endTime": "17:00",
+    "description": "Routine X-Ray, Ultrasound, CT & MRI imaging suite operations",
+    "color": "#0284c7"
+  },
+  {
+    "code": "RAD_NIGHT_12H",
+    "name": "Radiology Night On-Call (5pm–8am)",
+    "role": "Radiologist",
+    "startTime": "17:00",
+    "endTime": "08:00",
+    "description": "Emergency trauma X-Ray, CT & urgent overnight imaging coverage",
+    "color": "#7c3aed"
+  },
+  {
+    "code": "FRONTDESK_MORNING_8H",
+    "name": "Medical Records Morning (8am–6pm)",
+    "role": "FrontDesk",
+    "startTime": "08:00",
+    "endTime": "18:00",
+    "description": "Patient registration, appointment scheduling & triage intake",
+    "color": "#3b82f6"
+  },
+  {
+    "code": "FRONTDESK_AFTERNOON_8H",
+    "name": "Medical Records Evening (6pm–8am)",
+    "role": "FrontDesk",
+    "startTime": "18:00",
+    "endTime": "08:00",
+    "description": "Evening patient intake, visitor passes & bed tracking",
+    "color": "#f97316"
+  },
+  {
+    "code": "ADMIN_DAY_9H",
+    "name": "Executive Administration (8am–5pm)",
+    "role": "Admin",
+    "startTime": "08:00",
+    "endTime": "16:00",
+    "description": "Hospital administrative oversight & operations management",
+    "color": "#475569"
+  },
+  {
+    "code": "AUDIT_CALL",
+    "name": "Audit Department (8am - 4pm)",
+    "role": "Finance",
+    "startTime": "08:00",
+    "endTime": "16:00",
+    "description": "Audit Department",
+    "color": "#2563eb"
+  },
+  {
+    "code": "INSURANCE_MORNING_8H",
+    "name": "Insurance Morning (8am - 4pm)",
+    "role": "Finance",
+    "startTime": "08:00",
+    "endTime": "16:00",
+    "description": "Insurance Department",
+    "color": "#2563eb"
+  },
+  {
+    "code": "PYSIOTHERAPHY_MORNING",
+    "name": "Physiotheraphy Morning (8am - 5pm)",
+    "role": "Physiotherapist",
+    "startTime": "08:00",
+    "endTime": "17:00",
+    "description": "Physiotheraphy Department Shift Morning",
+    "color": "#2563eb"
+  },
+  {
+    "code": "MORTICIAN_MORNING",
+    "name": "Mortuary Services (8am - 5pm)",
+    "role": "Mortician",
+    "startTime": "08:00",
+    "endTime": "17:00",
+    "description": "Mortuary Services",
+    "color": "#2563eb"
+  },
+  {
+    "code": "MORTUARY_NIGHT",
+    "name": "Mortuary Services",
+    "role": "Mortician",
+    "startTime": "17:00",
+    "endTime": "08:00",
+    "description": "Mortuary Services",
+    "color": "#2563eb"
+  }
+]

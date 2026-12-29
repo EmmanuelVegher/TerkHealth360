@@ -556,9 +556,13 @@ npm run dist:linux
 </ul>
 </li>
 <li>Click <strong>Save &amp; Generate Hospital Number</strong>. The system issues an automated identifier (e.g., <code>PAT-2026-00412</code>).</li>
-<li><strong>Queue Check-In</strong>:</li>
-<li>Click <strong>Start Encounter</strong>. Select the requested clinic: <code>General OPD</code>, <code>Eye Clinic</code>, <code>Dental Clinic</code>, <code>ANC Maternity</code>, or <code>Emergency</code>.</li>
-<li>Click <strong>Send to Nursing Triage</strong>. The patient is now queued on the nurse's station screen.</li>
+<li><strong>Patient Flow Check-In &amp; Category-Filtered Service Billing (<code>/visits</code>)</strong>:
+  <ul>
+    <li>Click <strong>+ Check-In Patient</strong>, search the patient by Name or Hospital Number (MRN), and choose the <strong>Visit Category</strong> (<code>Outpatient (OPD)</code>, <code>Antenatal (ANC)</code>, <code>Radiology Only</code>, <code>Lab Test Only</code>, <code>Maternity</code>, <code>Labour &amp; Delivery</code>, <code>Paediatric</code>, <code>Physiotherapy</code>, or <code>Emergency</code>).</li>
+    <li>The <strong>Service Item</strong> dropdown automatically filters and relabels to match the selected Visit Category — displaying only <strong>Radiology</strong> studies for <code>Radiology Only</code>, <strong>Laboratory</strong> tests for <code>Lab Test Only</code>, <strong>ANC / OB-GYN</strong> services for <code>Antenatal</code>, and <strong>General / Specialist</strong> consultations for <code>OPD</code> — and bills that exact scan, test, or consultation on check-in.</li>
+  </ul>
+</li>
+<li><strong>Role-Scoped Notifications with Patient Identity</strong>: The top-bar notification bell strictly scopes alerts to your department role and displays each patient's <strong>Full Name</strong> and <strong>Hospital Number (MRN)</strong> beneath every clinical, appointment, lab, radiology, pharmacy, or billing event.</li>
 </ol>
 <hr />
 <h1 id="5-section-b-nursing-staff-triage-inpatient-wards-labour-ward-emergency-icu">5. Section B: Nursing Staff (Triage, Inpatient Wards, Labour Ward, Emergency &amp; ICU)</h1>
@@ -934,7 +938,7 @@ npm run dist:linux
 <hr />
 <h1 id="10-section-g-billing-cashier-finance-health-insurance-nhia-hmo">10. Section G: Billing, Cashier, Finance &amp; Health Insurance (NHIA / HMO)</h1>
 <p><strong>Assigned Staff</strong>: Cashiers, Medical Billing Officers, HMO Desk Officers, Hospital Accountants.<br />
-<strong>Key Modules</strong>: <code>Billing &amp; Cashier Desk</code>, <code>Insurance Portal (NHIA/HMO)</code>, <code>Finance &amp; General Ledger</code>.</p>
+<strong>Key Modules</strong>: <code>Billing &amp; Internal Banking</code>, <code>Insurance Portal (NHIA/HMO)</code>, <code>Finance &amp; General Ledger</code>.</p>
 <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0 20px;overflow-x:auto;">
   <svg viewBox="0 0 1020 116" width="100%" style="min-width:780px;max-width:1020px;display:block;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -969,21 +973,36 @@ npm run dist:linux
   </svg>
 </div>
 <ol>
-<li><strong>Processing Out-of-Pocket Cash Invoices</strong>:</li>
-<li>Open <strong>Billing</strong> -&gt; <strong>Pending Payments</strong>.</li>
-<li>Select patient. The invoice aggregates all consultations, lab tests, and dispensed medications.</li>
-<li>Select payment channel (<em>Cash</em>, <em>POS</em>, <em>Direct Transfer</em>).</li>
-<li>Click <strong>Complete Payment &amp; Print Official Receipt</strong>.</li>
+<li><strong>Auto-Till on Biometric Clock-In &amp; Strict Cash Drawer Gate (<code>/billing</code>)</strong>:
+  <ul>
+    <li>Whenever a <strong>Cashier / Billing / Revenue</strong> officer clocks in via Biometric Attendance, the system automatically opens an active Cash Till (<code>Main Cash Desk — Drawer A</code>, preserving any rostered opening float or defaulting to <code>₦0</code>) so they can begin collecting payments immediately with zero extra steps.</li>
+    <li>Non-cashier duty sessions (Doctors, Nurses, FrontDesk, Lab, Radiology, Pharmacy) are strictly excluded from the <strong>Switch Active Till</strong> selector, and payment collection is blocked until a real Cash Drawer is active.</li>
+  </ul>
+</li>
+<li><strong>Processing Out-of-Pocket Cash Invoices</strong>:
+  <ul>
+    <li>Open <strong>Billing</strong> -&gt; <strong>Pending Payments</strong>, select the patient invoice (aggregating consultations, lab tests, radiology scans, and pack-to-tablet dispensed medications), choose payment channel (<em>Cash</em>, <em>POS</em>, <em>Direct Transfer</em>), and click <strong>Complete Payment &amp; Print Official Receipt</strong>.</li>
+  </ul>
+</li>
 <li><strong>Unified Two-Way Charge Master Catalogue (<code>/billing/charge-master</code>)</strong>:
   <ul>
     <li>Serves as the hospital's live, two-way Single Source of Truth across <strong>Registration</strong>, <strong>Consultation</strong>, <strong>Laboratory</strong>, <strong>Radiology</strong>, <strong>Pharmacy</strong>, <strong>Theatre</strong>, <strong>Maternity</strong>, <strong>Admission</strong>, and <strong>Emergency</strong> tariffs — with instant search, category filter cards, pagination, and Edit controls on every item (including Registration fees).</li>
     <li>When adding a <strong>Laboratory</strong>, <strong>Pharmacy</strong>, or <strong>Radiology</strong> item via <strong>+ Add Service</strong>, search the built-in <strong>Data Dictionary</strong> (LOINC / WHO ATC) to standardize names and automatically sync the item two-way with the department's live PostgreSQL catalog. All custom tariffs and Registration Categories persist in PostgreSQL for full backup portability.</li>
   </ul>
 </li>
-<li><strong>National Health Insurance (NHIA) &amp; HMO Pre-Authorization</strong>:</li>
-<li>Open <strong>Insurance Portal</strong>.</li>
-<li>Input the <strong>HMO Pre-Authorization Code</strong> received from the insurance desk.</li>
-<li>The system automatically handles co-payment splits (e.g., 90% HMO liability, 10% patient copay) and prepares claims for monthly reconciliation.</li>
+<li><strong>Health Insurance (NHIA / HMO) — Dual-Mode Family Dependents &amp; MPI Reconciliation (<code>/insurance-portal</code>)</strong>:
+  <ul>
+    <li>When enrolling a <strong>Family Plan</strong> or <strong>Corporate Group</strong> subscriber, each dependent row supports <strong>two modes</strong>: (1) <strong>Search &amp; Link an Existing Hospital Patient (MPI)</strong>, which auto-fills demographics and immediately activates a linked HMO policy (<code>&lt;PolicyNo&gt;-D1</code>, <code>-D2</code>) on the dependent's own MPI folder; or (2) <strong>Type an Unregistered Beneficiary Name</strong> (<code>Unlinked Beneficiary</code>) without creating premature ghost folders.</li>
+    <li>When an unlinked family beneficiary later visits for routine care or an <strong>Emergency</strong>, click the <strong>+N Dependent(s) · Reconcile</strong> badge on the Principal's row in the Client Registry to either <strong>Link to an Existing MPI Folder</strong> (including retrospective emergency registrations) or <strong>Create a New MPI Folder &amp; Activate HMO</strong> in one click.</li>
+    <li>Input HMO <strong>Pre-Authorization Codes</strong> to automate co-payment splits (e.g., 90% HMO liability, 10% patient copay) and monthly claims reconciliation.</li>
+  </ul>
+</li>
+<li><strong>Payment Vouchers, Non-Permanent Staff Stipends &amp; 3-Stage Bishop Approval Gate (<code>/finance</code> &amp; <code>/bishop</code>)</strong>:
+  <ul>
+    <li>All hospital disbursements — including <strong>Visiting Consultant honoraria</strong>, <strong>Locum fees</strong>, <strong>NYSC stipends</strong>, and vendor invoices — are raised in <strong>Finance -&gt; Payables &amp; Payment Vouchers</strong> (supporting direct lookup of non-permanent staff payees).</li>
+    <li>Every Payment Voucher enforces a mandatory <strong>3-Stage Governance Gate</strong>: <code>1. Accountant Draft</code> -&gt; <code>2. Hospital Administrator Verification</code> -&gt; <code>3. Diocesan Bishop Final Seal</code> (accessible remotely from the <strong>Bishop's Desk -&gt; Payment Voucher Queue</strong>). Disbursement is hard-blocked until the Bishop's Seal is recorded, and releasing payment automatically posts a balanced Double-Entry General Ledger (GL) Journal entry.</li>
+  </ul>
+</li>
 </ol>
 <hr />
 <h1 id="11-section-h-hospital-administration-hr-medical-director-it-system-engineers">11. Section H: Hospital Administration, HR, Medical Director &amp; IT System Engineers</h1>
@@ -1047,7 +1066,9 @@ npm run dist:linux
 <li><strong>Adhoc &amp; Clinical Posting Staff (Student Nurses, NYSC, SIWES Interns, Locum &amp; Visiting Consultants)</strong>:
   <ul>
     <li>In <strong>Onboard &amp; Register Staff</strong> (or <strong>Edit Details</strong>), select the appropriate <strong>Employment / Posting Type</strong> (<code>Student Nurse / Clinical Posting</code>, <code>Adhoc / Locum Staff</code>, <code>NYSC Corps Member</code>, <code>SIWES / Clinical Intern</code>, or <code>Visiting Consultant</code>).</li>
-    <li>Set the <strong>Posting / Contract End Date</strong> (system login automatically locks once their clinical rotation ends), enter their <strong>Sending Institution / School</strong> (e.g., <em>School of Nursing, Nsukka</em>), and toggle <strong>Exclude from Hospital Payroll</strong> so unpaid trainees work real clinical shifts, clock in, and generate verified clinical-hours timesheets without entering hospital payroll disbursements.</li>
+    <li>Selecting a non-permanent category automatically sets the matching <strong>System Role</strong>, trainee/non-permanent <strong>Portfolio Rank</strong> (e.g., <em>Student Nurse (Clinical Posting)</em>, <em>Student Midwife</em>, <em>Intern Nurse (NMCN)</em>, <em>NYSC Nurse / Medical Officer</em>, <em>Visiting Consultant</em>, <em>Locum Officer</em>), and toggles <strong>Exclude from Fixed Monthly Payroll</strong> (paid via Finance Payment Voucher or unpaid).</li>
+    <li>Affiliation and end-date fields adapt automatically to each category (e.g., <em>Training School / Institution</em> for Student Nurses; optional <em>Primary Hospital / Practice Affiliation</em> &amp; open-ended contract for Visiting Consultants; <em>NYSC State Code / Batch</em> for Corps Members). Setting a <strong>Posting End Date</strong> automatically locks system login once the posting concludes.</li>
+    <li><strong>Clean Production Staff Directory</strong>: Demo clinician auto-seeding is disabled so only genuinely onboarded hospital staff appear in the directory, organogram, and duty rosters.</li>
   </ul>
 </li>
 <li><strong>Review, Approve &amp; Archive Timesheets</strong>:
@@ -1070,6 +1091,12 @@ npm run dist:linux
 <p>[!CAUTION]
 Typing <code>HARD-RESET</code> wipes operational clinical encounters, inpatient visits, and bills for new hospital commissioning, while preserving your Super Admin login, Drug Formulary, and ICD-10 libraries. Right beside it, click <strong>Onboard Starter Catalogs</strong> to seed editable baseline Pharmacy drugs, Laboratory test catalogs, and Billing tariffs on a fresh database.</p>
 </blockquote>
+<h3 id="114-executive-only-hybrid-cloud-sync">11.4 Hybrid Local-First &amp; <code>EXECUTIVE_ONLY</code> Cloud Sync (Neon + Online Portal)</h3>
+<ul>
+  <li><strong>Zero-PHI Executive Cloud Mode (<code>CLOUD_SYNC_MODE=EXECUTIVE_ONLY</code>)</strong>: To keep cloud storage ultra-lean (~24 MB) and ensure 100% patient clinical privacy (NDPA compliance), all patient records, encounters, lab/radiology results, and 500k+ terminology dictionaries stay strictly on the hospital's Local Primary PostgreSQL server. Only <strong>14 non-clinical executive governance tables</strong> (<code>users</code> excluding <code>PATIENT</code> accounts, <code>staff</code>, <code>roles</code>, <code>permissions</code>, <code>departments</code>, <code>system_config</code>, <code>hospital_config</code>, <code>banks</code>, <code>tax_filings</code>, <code>attendance_records</code>) replicate to Neon Cloud.</li>
+  <li><strong>Bi-Directional Remote Approvals &amp; Online Clock-In</strong>: Staff, Hospital Administrators, and the Diocesan Bishop can log into the online portal (<code>https://ffhospital.web.app</code>) from anywhere in Nigeria (<code>TZ=Africa/Lagos</code> WAT). Local changes push to Neon in real time via PostgreSQL <code>LISTEN/NOTIFY</code>, the cloud server refreshes its live cache every <strong>15 seconds</strong>, and the hospital's local server pulls remote Admin/Bishop approvals (Payment Vouchers, Timesheets, Leaves, Roster) and online clock-ins back automatically every <strong>20 seconds</strong>.</li>
+  <li><strong>Zero-CLI Automatic Cloud Bootstrap</strong>: Switching <code>NEON_DATABASE_URL</code> to any brand-new empty Neon database in the Electron app automatically creates all tables, unique indexes, and runtime columns online from the bundled <code>cloud_bootstrap.sql</code> on first internet connection — no manual CLI commands required.</li>
+</ul>
 <hr />
 <h1 id="12-section-i-surgical-theatre--operating-room">12. Section I: Surgical Theatre &amp; Operating Room (OR)</h1>
 <p><strong>Assigned Staff</strong>: Surgeons, Anesthetists, Perioperative / Scrub Nurses, Theatre Coordinators.<br />

@@ -16,12 +16,18 @@ const roleSchema = z.object({
 // List all roles
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
+    // Auto-heal any dangling role_permissions rows left behind by backup restores or syncs
+    await prisma.$executeRawUnsafe(
+      `DELETE FROM role_permissions WHERE "permissionId" NOT IN (SELECT id FROM permissions) OR "roleId" NOT IN (SELECT id FROM roles)`
+    ).catch(() => {});
+
     const roles = await prisma.role.findMany({
       include: {
         permissions: {
           include: { permission: true },
         },
       },
+      orderBy: { name: 'asc' },
     });
     res.json(roles);
   } catch (error) {

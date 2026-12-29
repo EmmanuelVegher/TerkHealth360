@@ -50,6 +50,7 @@ import {
   ChevronRight,
   Today,
   Close,
+  Edit,
   Delete,
   AccessTime,
   Psychology,
@@ -173,7 +174,7 @@ interface CentralizedDutyRosterProps {
 }
 
 export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ initialRoleFilter = 'ALL' }) => {
-  const { user } = useAuth();
+  const { user, checkPermission } = useAuth();
   const { enqueueSnackbar } = useSnackbar();
   const location = useLocation();
 
@@ -318,7 +319,93 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
   }, [employees, user, currentEmp, loggedInName]);
 
   const hasSubordinates = mySubordinates.length > 0;
-  const canAssignDuties = isAdmin || hasSubordinates;
+  const isUnitLeadOrDeputy = ['UNIT_LEAD', 'DEPUTY_LEAD'].includes(
+    String((user as any)?.unitLeadershipRole || currentEmp?.unitLeadershipRole || '').toUpperCase()
+  );
+  const canToggleAllUnitShifts = isAdmin || hasSubordinates || isUnitLeadOrDeputy;
+  const canAssignDuties = isAdmin || hasSubordinates || isUnitLeadOrDeputy;
+  // Strictly restrict Configure Shift Definitions to Super Admin, Admin, or roles granted both settings:read and settings:write
+  const canConfigureShifts = useMemo(() => {
+    if (isAdmin) return true;
+    return checkPermission('settings:read') && checkPermission('settings:write');
+  }, [isAdmin, checkPermission]);
+
+  // Strictly authorize ONLY the Nursing Role Unit Lead (unitLeadershipRole === 'UNIT_LEAD' & Nurse role) or Admin/Super Admin
+  const isMatronOrNursingHead = useMemo(() => {
+    if (isAdmin) return true;
+    const leadership = String((user as any)?.unitLeadershipRole || currentEmp?.unitLeadershipRole || '').toUpperCase();
+    if (leadership !== 'UNIT_LEAD') return false;
+    const nurseCheck =
+      (currentEmp ? isEmployeeInRole(currentEmp, 'Nurse') : false) ||
+      String(user?.role || '').toUpperCase() === 'NURSE' ||
+      String(user?.designation || '').toLowerCase().includes('nurs') ||
+      String(user?.designation || '').toLowerCase().includes('matron');
+    return nurseCheck;
+  }, [isAdmin, user, currentEmp, isEmployeeInRole]);
+
+  const pendingMatronShifts = useMemo(() => {
+    const allPending = shifts.filter((s: any) => s.status === 'PENDING_MATRON_APPROVAL');
+    if (isMatronOrNursingHead) return allPending;
+    const myIds = [user?.id, user?.staffId, currentEmp?.id].filter(Boolean).map(String);
+    const myNameLower = (loggedInName || '').toLowerCase();
+    return allPending.filter((s: any) => {
+      const sId = String(s.cashierId || s.userId || '');
+      const sName = String(s.cashierName || s.name || '').toLowerCase();
+      const submittedBy = String(s.submittedBy || s.configuredBy || '').toLowerCase();
+      return (
+        (sId && myIds.includes(sId)) ||
+        (myNameLower && (sName.includes(myNameLower) || submittedBy.includes(myNameLower)))
+      );
+    });
+  }, [shifts, isMatronOrNursingHead, user, currentEmp, loggedInName]);
+
+  const [matronActionLoading, setMatronActionLoading] = useState<string | null>(null);
+  // Clean sub-view & pagination for Duty Sessions & Active Roster (with selectable page size: 10 / 25 / 50 / All)
+  const [sessionSubView, setSessionSubView] = useState<'today' | 'upcoming' | 'missed' | 'till'>('today');
+  const [rosterPage, setRosterPage] = useState<number>(1);
+  const [tillPage, setTillPage] = useState<number>(1);
+  const [rosterPageSize, setRosterPageSize] = useState<number>(25); // 0 = Show All
+  const ROSTER_PAGE_SIZE = rosterPageSize || 10000;
+
+  const handleApproveMatronShift = async (shiftId: string) => {
+    setMatronActionLoading(shiftId);
+    try {
+      const res = await api.post(`/hr/roster/shift/${shiftId}/approve`);
+      enqueueSnackbar(res.data?.message || 'Nursing shift approved and activated.', { variant: 'success' });
+      fetchRosterData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to approve shift', { variant: 'error' });
+    } finally {
+      setMatronActionLoading(null);
+    }
+  };
+
+  const handleRejectMatronShift = async (shiftId: string) => {
+    const reason = window.prompt('Reason for returning this shift to the Ward/Unit Head (optional):') ?? '';
+    setMatronActionLoading(shiftId);
+    try {
+      const res = await api.post(`/hr/roster/shift/${shiftId}/reject`, { reason });
+      enqueueSnackbar(res.data?.message || 'Shift returned to Unit Head.', { variant: 'info' });
+      fetchRosterData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to reject shift', { variant: 'error' });
+    } finally {
+      setMatronActionLoading(null);
+    }
+  };
+
+  const handleApproveAllMatronShifts = async () => {
+    setMatronActionLoading('ALL');
+    try {
+      const res = await api.post('/hr/roster/approve-all-pending');
+      enqueueSnackbar(res.data?.message || 'All pending nursing shifts approved.', { variant: 'success' });
+      fetchRosterData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to approve pending shifts', { variant: 'error' });
+    } finally {
+      setMatronActionLoading(null);
+    }
+  };
 
   // Determine non-admin logged-in user's role
   const userRoleCategory = useMemo(() => {
@@ -429,6 +516,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
   const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
   const [shiftConfigOpen, setShiftConfigOpen] = useState(false);
   const [openAddShift, setOpenAddShift] = useState(false);
+  const [editingShiftCode, setEditingShiftCode] = useState<string | null>(null);
   const [startShiftModal, setStartShiftModal] = useState<any | null>(null);
   const [handoverShiftModal, setHandoverShiftModal] = useState<any | null>(null);
   const [reassignShiftModal, setReassignShiftModal] = useState<any | null>(null);
@@ -472,14 +560,32 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
     return candidateList.filter(e => isEmployeeInRole(e, assignRosterForm.role));
   }, [isAdmin, employees, mySubordinates, assignRosterForm.role, isEmployeeInRole]);
 
-  // Shift templates matching selected role in Assign Dialog (from Configure Shifts definitions)
-  const modalFilteredShifts = useMemo(() => {
-    const roleShifts = configuredShifts.filter((sh: any) => sh.role === assignRosterForm.role);
-    const generalShifts = configuredShifts.filter((sh: any) => sh.role === 'ALL' || !sh.role);
-    const otherShifts = configuredShifts.filter((sh: any) => sh.role !== assignRosterForm.role && sh.role !== 'ALL' && sh.role);
+  const getShiftDisplayName = useCallback(
+    (shiftObj: any): string => {
+      if (!shiftObj) return 'Standard Shift';
+      const code = shiftObj.shiftType || shiftObj.shift || '';
+      const matched = configuredShifts.find(
+        (c: any) => code && String(c.code || '').toUpperCase() === String(code).toUpperCase()
+      );
+      if (matched?.name) return matched.name;
+      if (shiftObj.shiftName && shiftObj.shiftName !== code) return shiftObj.shiftName;
+      return (code || 'Standard Shift').replace(/_/g, ' ');
+    },
+    [configuredShifts]
+  );
 
-    // Prioritize role-specific shifts, then general hospital shifts, then other roles
-    return [...roleShifts, ...generalShifts, ...otherShifts];
+  // Shift templates strictly matching selected role/unit in Assign Dialog (from Configure Shifts definitions)
+  // Never mix unrelated roles' shifts (e.g. Doctor Call Duty or Ambulance) into FrontDesk / Records / Finance / Cashier
+  const modalFilteredShifts = useMemo(() => {
+    const targetRole = String(assignRosterForm.role || '').trim().toLowerCase();
+    const roleShifts = configuredShifts.filter(
+      (sh: any) => String(sh.role || '').trim().toLowerCase() === targetRole
+    );
+    if (roleShifts.length > 0) {
+      return roleShifts;
+    }
+    // Only fall back to General ('ALL') shifts when no role-specific shift has been configured for that unit yet
+    return configuredShifts.filter((sh: any) => !sh.role || String(sh.role).toUpperCase() === 'ALL');
   }, [configuredShifts, assignRosterForm.role]);
 
   // When role changes in Assign Dialog, auto-select first matching staff & appropriate default location & template
@@ -569,12 +675,13 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
   const handleAssignRoleChange = (newRole: string) => {
     const candidateList = isAdmin ? employees : mySubordinates;
     const matching = candidateList.filter(e => isEmployeeInRole(e, newRole));
-    const firstStaff = matching[0] || candidateList[0];
+    const firstStaff = matching[0] || null;
 
-    // Find the first configured shift for this role from the shift definitions
-    const firstRoleShift = configuredShifts.find((s: any) => s.role === newRole) ||
-      configuredShifts.find((s: any) => s.role === 'ALL') ||
-      configuredShifts[0];
+    // Find the first configured shift strictly for this role (fall back to General 'ALL' only if none configured for this role)
+    const targetRoleLower = String(newRole || '').trim().toLowerCase();
+    const firstRoleShift =
+      configuredShifts.find((s: any) => String(s.role || '').trim().toLowerCase() === targetRoleLower) ||
+      configuredShifts.find((s: any) => !s.role || String(s.role).toUpperCase() === 'ALL');
 
     const defShift = firstRoleShift?.code || 'MORNING_8H';
     const stations = ROLE_DUTY_STATIONS[newRole] || ['General Hospital Desk'];
@@ -693,20 +800,25 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       matchingNames.some(n => shiftStaffName.includes(n)) ||
       (role === 'Cashier' && (shiftStaffId === 'cashier' || shiftStaffId === 'cashier01' || shiftStaffId === 'cashier02' || shiftStaffName.includes('cashier') || shiftStaffName.includes('mary') || shiftStaffName.includes('blessing') || shiftStaffName.includes('danladi') || (s.shiftType || '').includes('CASHIER') || (s.cashDrawer || '').toLowerCase().includes('drawer') || (s.location || '').toLowerCase().includes('cash'))) ||
       (role === 'Doctor' && (shiftStaffName.includes('dr.') || (s.shiftType || '').includes('DOCTOR') || (s.location || '').toLowerCase().includes('consult'))) ||
-      (role === 'Nurse' && (shiftStaffName.includes('nurse') || shiftStaffName.includes('matron') || (s.shiftType || '').includes('NURSE') || (s.location || '').toLowerCase().includes('ward'))) ||
+      (role === 'Nurse' && (shiftStaffName.includes('nurse') || shiftStaffName.includes('matron') || String(s.staffRole || '').toLowerCase().includes('nurs') || String(s.staffRole || '').toLowerCase().includes('matron') || (s.shiftType || '').includes('NURSE') || (s.location || '').toLowerCase().includes('ward') || (s.location || '').toLowerCase().includes('triage'))) ||
       (role === 'Pharmacist' && (shiftStaffName.includes('pharm') || (s.shiftType || '').includes('PHARM') || (s.location || '').toLowerCase().includes('pharm'))) ||
       (role === 'Laboratory' && (shiftStaffName.includes('lab') || (s.shiftType || '').includes('LAB') || (s.location || '').toLowerCase().includes('lab'))) ||
       (role === 'FrontDesk' && (shiftStaffName.includes('front') || shiftStaffName.includes('reception') || (s.shiftType || '').includes('FRONT') || (s.location || '').toLowerCase().includes('reception')));
   }, [employees, isEmployeeInRole]);
 
-  // 1) Shifts for "Duty Sessions & Active Roster" Tab (Only logged-in user for non-admins)
+  // 1) Shifts for "Duty Sessions & Active Roster" Tab
+  // Regular staff see only their own shifts; Admins and Unit Leads / Supervisors can toggle between My Shifts and All Unit/Hospital Shifts
   const sessionShifts = useMemo(() => {
     return shifts.filter((s: any) => {
       const isMe = checkIsUserShift(s);
 
-      // Non-admins only see their own shifts in Duty Sessions & Active Roster view
-      if (!isAdmin || myShiftsOnly) {
+      if (myShiftsOnly || (!isAdmin && !canToggleAllUnitShifts)) {
         if (!isMe) return false;
+      } else if (!isAdmin && canToggleAllUnitShifts) {
+        // Unit Lead / Supervisor viewing all unit shifts: scope to their role/unit + self
+        if (!isMe && userRoleCategory !== 'ALL' && !isShiftInRole(s, userRoleCategory)) {
+          return false;
+        }
       }
 
       // Role Filter (For Admins viewing all or selecting specific role)
@@ -874,17 +986,13 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
     const newName = coveringEmp ? `${coveringEmp.firstName} ${coveringEmp.lastName}` : reassignStaffId;
 
     try {
-      await api.post(`/hr/roster/shift/${reassignShiftModal.id}/reassign`, {
+      const res = await api.post(`/hr/roster/shift/${reassignShiftModal.id}/reassign`, {
         newStaffId: reassignStaffId,
         newStaffName: newName,
         handoverNotes: reassignNotes,
-      }).catch(() => api.post(`/billing/cashier/shift/${reassignShiftModal.id}/reassign`, {
-        newCashierId: reassignStaffId,
-        newCashierName: newName,
-        handoverNotes: reassignNotes,
-      }));
+      });
 
-      enqueueSnackbar(`Duty cover successfully delegated to ${newName}`, { variant: 'success' });
+      enqueueSnackbar(res.data?.message || `Duty cover successfully delegated to ${newName}`, { variant: 'success' });
       setReassignShiftModal(null);
       fetchRosterData();
     } catch (err: any) {
@@ -914,7 +1022,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       const sName = selectedEmp ? `${selectedEmp.firstName} ${selectedEmp.lastName}` : assignRosterForm.staffName;
       const matchedShift = configuredShifts.find((sh: any) => sh.code === assignRosterForm.shift);
 
-      await api.post('/hr/roster/schedule', {
+      const res = await api.post('/hr/roster/schedule', {
         ...assignRosterForm,
         shiftType: assignRosterForm.shift,
         shiftName: matchedShift?.name,
@@ -923,7 +1031,10 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
         staffName: sName,
       });
 
-      enqueueSnackbar(`Duty roster schedule successfully assigned to ${sName}!`, { variant: 'success' });
+      enqueueSnackbar(
+        res.data?.message || `Duty roster schedule successfully assigned to ${sName}!`,
+        { variant: res.data?.requiresMatronApproval ? 'info' : 'success' }
+      );
       setScheduleDialogOpen(false);
       fetchRosterData();
     } catch (err: any) {
@@ -941,8 +1052,9 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       if (res.data?.data) {
         setConfiguredShifts(res.data.data);
       }
-      enqueueSnackbar('Shift definition saved successfully', { variant: 'success' });
+      enqueueSnackbar(editingShiftCode ? 'Shift definition updated successfully' : 'Shift definition saved successfully', { variant: 'success' });
       setOpenAddShift(false);
+      setEditingShiftCode(null);
       setShiftForm({
         code: '',
         name: '',
@@ -992,7 +1104,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
           </Typography>
         </Box>
         <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap">
-          {isAdmin && (
+          {canConfigureShifts && (
             <Button
               variant="outlined"
               color="primary"
@@ -1110,7 +1222,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 </>
               ) : myScheduledShiftToday ? (
                 <>
-                  <span>Assigned Shift: <strong>{(myScheduledShiftToday.shiftType || 'MORNING').replace(/_/g, ' ')}</strong></span>
+                  <span>Assigned Shift: <strong>{getShiftDisplayName(myScheduledShiftToday)}</strong></span>
                   <span>·</span>
                   <span>Hours: <strong>{myScheduledShiftToday.startTime} – {myScheduledShiftToday.endTime}</strong></span>
                   <span>·</span>
@@ -1429,6 +1541,14 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 variant={myShiftsOnly ? 'filled' : 'outlined'}
                 sx={{ fontWeight: 800, cursor: 'pointer', height: 28 }}
               />
+            ) : canToggleAllUnitShifts ? (
+              <Chip
+                label={myShiftsOnly ? `My Shifts Only (${loggedInName})` : `All ${userRoleCategory} Shifts`}
+                onClick={() => setMyShiftsOnly(!myShiftsOnly)}
+                color={myShiftsOnly ? 'primary' : 'success'}
+                variant={myShiftsOnly ? 'filled' : 'outlined'}
+                sx={{ fontWeight: 800, cursor: 'pointer', height: 28 }}
+              />
             ) : (
               <Chip
                 label={shiftViewMode === 'sessions' ? `Your Duty Shifts (${loggedInName})` : `All ${userRoleCategory} Roster Shifts`}
@@ -1463,37 +1583,310 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       ══════════════════════════════════════════════════════════════════════ */}
       {shiftViewMode === 'sessions' && (
         <Box>
-          {/* Admin Pre-Configured Shift Rosters Table */}
-          {filteredShifts.some((s: any) => s.status === 'SCHEDULED' || s.status === 'MISSED') && (
-            <Card sx={{ mb: 3, border: '1px solid #c7d2fe', bgcolor: '#f8faff', borderRadius: 2.5 }}>
-              <Box sx={{ p: 2, borderBottom: '1px solid #e0e7ff', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <CalendarMonth sx={{ color: PRIMARY }} />
+          {/* ── Matron in-Charge Nursing Roster Approval Queue ── */}
+          {pendingMatronShifts.length > 0 && (
+            <Card sx={{ mb: 3, border: '1.5px solid #f59e0b', bgcolor: '#fffbeb', borderRadius: 2.5 }}>
+              <Box sx={{ p: 2, borderBottom: '1px solid #fde68a', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
+                <Stack direction="row" spacing={1.2} alignItems="center">
+                  <AdminPanelSettings sx={{ color: '#b45309' }} />
                   <Box>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 800, color: PRIMARY }}>
-                      {isAdmin ? 'Pre-Configured Staff Duty Rosters (Pending Clock-In & Scheduled Cover)' : `Your Pre-Configured Duty Rosters (${loggedInName})`}
+                    <Typography variant="subtitle2" sx={{ fontWeight: 800, color: '#92400e' }}>
+                      Nursing Duty Rosters Awaiting Nursing Unit Lead Approval ({pendingMatronShifts.length})
                     </Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      Shifts scheduled for today are ready for clock-in · Future dates remain locked until duty date · Past unstarted shifts are marked as missed
+                    <Typography variant="caption" sx={{ color: '#b45309' }}>
+                      {isMatronOrNursingHead
+                        ? 'Submitted by Ward / Unit Heads (e.g., Maternity, ICU, OPD). As Nursing Unit Lead, approve shifts below to activate biometric clock-in.'
+                        : 'These nursing shifts require approval from the Nursing Role Unit Lead before becoming active.'}
                     </Typography>
                   </Box>
                 </Stack>
-                <Chip size="small" label={`${filteredShifts.filter((s: any) => s.status === 'SCHEDULED' || s.status === 'MISSED').length} Pre-Assigned`} color="primary" sx={{ fontWeight: 700 }} />
+                {isMatronOrNursingHead && pendingMatronShifts.length > 1 && (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="success"
+                    startIcon={<CheckCircle />}
+                    disabled={matronActionLoading === 'ALL'}
+                    onClick={handleApproveAllMatronShifts}
+                    sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+                  >
+                    {matronActionLoading === 'ALL' ? 'Approving All…' : `Approve All (${pendingMatronShifts.length})`}
+                  </Button>
+                )}
               </Box>
-              <TableContainer>
-                <Table size="small">
-                  <TableHead sx={{ bgcolor: '#eff6ff' }}>
+              <TableContainer sx={{ overflowX: 'hidden' }}>
+                <Table size="small" sx={{ width: '100%', tableLayout: 'fixed', '& .MuiTableCell-root': { px: 1, py: 0.85, fontSize: '0.74rem', wordBreak: 'break-word' } }}>
+                  <TableHead sx={{ bgcolor: '#fef3c7' }}>
                     <TableRow>
-                      {['Shift ID', 'Duty Date', 'Staff Officer & Role', 'Duty Window & Hours', 'Assigned Ward / Station', 'Float / Drawer (If Till)', 'Duty Status', 'Configured By', 'Actions'].map(h => (
-                        <TableCell key={h} sx={{ fontWeight: 700, fontSize: '0.75rem', color: PRIMARY }}>{h}</TableCell>
-                      ))}
+                      <TableCell sx={{ width: '12%', fontWeight: 800, color: '#92400e' }}>Duty Date</TableCell>
+                      <TableCell sx={{ width: '18%', fontWeight: 800, color: '#92400e' }}>Nurse</TableCell>
+                      <TableCell sx={{ width: '24%', fontWeight: 800, color: '#92400e' }}>Shift &amp; Hours</TableCell>
+                      <TableCell sx={{ width: '18%', fontWeight: 800, color: '#92400e' }}>Ward / Unit</TableCell>
+                      <TableCell sx={{ width: '14%', fontWeight: 800, color: '#92400e' }}>Submitted By</TableCell>
+                      <TableCell sx={{ width: '14%', fontWeight: 800, color: '#92400e' }}>Approval</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {filteredShifts
-                      .filter((s: any) => s.status === 'SCHEDULED' || s.status === 'MISSED')
-                      .sort((a: any, b: any) => (a.scheduledDate || '').localeCompare(b.scheduledDate || ''))
-                      .map((shift: any) => {
+                    {pendingMatronShifts.map((shift: any) => (
+                      <TableRow key={shift.id} hover>
+                        <TableCell sx={{ fontWeight: 700 }}>{shift.scheduledDate || todayStr}</TableCell>
+                        <TableCell sx={{ fontWeight: 700 }}>{shift.cashierName || shift.name}</TableCell>
+                        <TableCell>{getShiftDisplayName(shift)} ({shift.startTime || '07:00'} – {shift.endTime || '15:00'})</TableCell>
+                        <TableCell>{shift.location}</TableCell>
+                        <TableCell sx={{ color: 'text.secondary' }}>{shift.submittedBy || shift.configuredBy || 'Unit Head'}</TableCell>
+                        <TableCell>
+                          {isMatronOrNursingHead ? (
+                            <Stack direction="row" spacing={0.6}>
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                disabled={matronActionLoading === shift.id}
+                                onClick={() => handleApproveMatronShift(shift.id)}
+                                sx={{ textTransform: 'none', fontWeight: 800, fontSize: '0.68rem', px: 1, py: 0.25, minWidth: 0 }}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                disabled={matronActionLoading === shift.id}
+                                onClick={() => handleRejectMatronShift(shift.id)}
+                                sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.68rem', px: 1, py: 0.25, minWidth: 0 }}
+                              >
+                                Reject
+                              </Button>
+                            </Stack>
+                          ) : (
+                            <Chip
+                              size="small"
+                              icon={<Lock sx={{ fontSize: '0.72rem !important' }} />}
+                              label="Pending Matron"
+                              color="warning"
+                              variant="outlined"
+                              sx={{ fontWeight: 700, fontSize: '0.66rem' }}
+                            />
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Card>
+          )}
+          {/* ── Clean Sub-View Pill Bar for Duty Sessions & Active Roster ── */}
+          {(() => {
+            const scheduledAndMissed = filteredShifts.filter((s: any) =>
+              s.status === 'SCHEDULED' || s.status === 'MISSED' || s.status === 'PENDING_MATRON_APPROVAL'
+            );
+            const todayScheduled = scheduledAndMissed
+              .filter((s: any) => (s.scheduledDate || todayStr) === todayStr)
+              .sort((a: any, b: any) => (a.startTime || '').localeCompare(b.startTime || ''));
+            const upcomingScheduled = scheduledAndMissed
+              .filter((s: any) => (s.scheduledDate || todayStr) > todayStr)
+              .sort((a: any, b: any) => (a.scheduledDate || '').localeCompare(b.scheduledDate || ''));
+            const pastMissed = scheduledAndMissed
+              .filter((s: any) => (s.scheduledDate || todayStr) < todayStr || s.status === 'MISSED')
+              .sort((a: any, b: any) => (b.scheduledDate || '').localeCompare(a.scheduledDate || ''));
+            const activeOpenSessions = filteredShifts.filter((s: any) => s.status === 'OPEN');
+            const completedOrOpenSessions = filteredShifts.filter((s: any) => s.status !== 'SCHEDULED' && s.status !== 'PENDING_MATRON_APPROVAL');
+
+            const activeRosterList =
+              sessionSubView === 'today'
+                ? todayScheduled
+                : sessionSubView === 'upcoming'
+                ? upcomingScheduled
+                : sessionSubView === 'missed'
+                ? pastMissed
+                : [];
+            const totalRosterPages = Math.max(1, Math.ceil(activeRosterList.length / ROSTER_PAGE_SIZE));
+            const safeRosterPage = Math.min(rosterPage, totalRosterPages);
+            const pagedRosterRows = activeRosterList.slice(
+              (safeRosterPage - 1) * ROSTER_PAGE_SIZE,
+              safeRosterPage * ROSTER_PAGE_SIZE
+            );
+
+            const masterSessionsList =
+              sessionSubView === 'today' ? activeOpenSessions : completedOrOpenSessions;
+            const totalTillPages = Math.max(1, Math.ceil(masterSessionsList.length / ROSTER_PAGE_SIZE));
+            const safeTillPage = Math.min(tillPage, totalTillPages);
+            const pagedMasterSessions = masterSessionsList.slice(
+              (safeTillPage - 1) * ROSTER_PAGE_SIZE,
+              safeTillPage * ROSTER_PAGE_SIZE
+            );
+
+            return (
+              <>
+                <Paper
+                  elevation={0}
+                  sx={{
+                    p: 1.2,
+                    mb: 2.5,
+                    borderRadius: 2.5,
+                    bgcolor: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 1,
+                  }}
+                >
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    <Chip
+                      clickable
+                      label={`Today & Active Now (${todayScheduled.length + activeOpenSessions.length})`}
+                      color={sessionSubView === 'today' ? 'primary' : 'default'}
+                      variant={sessionSubView === 'today' ? 'filled' : 'outlined'}
+                      onClick={() => { setSessionSubView('today'); setRosterPage(1); setTillPage(1); }}
+                      sx={{ fontWeight: 800, fontSize: '0.76rem' }}
+                    />
+                    <Chip
+                      clickable
+                      label={`Upcoming Shifts (${upcomingScheduled.length})`}
+                      color={sessionSubView === 'upcoming' ? 'primary' : 'default'}
+                      variant={sessionSubView === 'upcoming' ? 'filled' : 'outlined'}
+                      onClick={() => { setSessionSubView('upcoming'); setRosterPage(1); }}
+                      sx={{ fontWeight: 700, fontSize: '0.76rem' }}
+                    />
+                    <Chip
+                      clickable
+                      label={`Past / Missed (${pastMissed.length})`}
+                      color={sessionSubView === 'missed' ? 'error' : 'default'}
+                      variant={sessionSubView === 'missed' ? 'filled' : 'outlined'}
+                      onClick={() => { setSessionSubView('missed'); setRosterPage(1); }}
+                      sx={{ fontWeight: 700, fontSize: '0.76rem' }}
+                    />
+                    <Chip
+                      clickable
+                      label={`Sessions & Floating Till Ledger (${completedOrOpenSessions.length})`}
+                      color={sessionSubView === 'till' ? 'secondary' : 'default'}
+                      variant={sessionSubView === 'till' ? 'filled' : 'outlined'}
+                      onClick={() => { setSessionSubView('till'); setTillPage(1); }}
+                      sx={{ fontWeight: 700, fontSize: '0.76rem' }}
+                    />
+                  </Stack>
+
+                  {sessionSubView === 'missed' && isAdmin && pastMissed.length > 0 && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="error"
+                      onClick={async () => {
+                        if (!window.confirm(`Dismiss all ${pastMissed.length} past/missed unstarted shifts?`)) return;
+                        for (const m of pastMissed) {
+                          await api.delete(`/hr/roster/shift/${m.id}`).catch(() => {});
+                        }
+                        enqueueSnackbar(`Cleared ${pastMissed.length} missed past shifts.`, { variant: 'info' });
+                        fetchRosterData();
+                      }}
+                      sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2, fontSize: '0.72rem' }}
+                    >
+                      Dismiss All Missed ({pastMissed.length})
+                    </Button>
+                  )}
+                </Paper>
+
+                {/* Pre-Configured Staff Duty Rosters (Filtered by Sub-View + Paginated 10/page) */}
+                {sessionSubView !== 'till' && (
+                  <Card sx={{ mb: 3, border: '1px solid #c7d2fe', bgcolor: '#f8faff', borderRadius: 2.5 }}>
+                    <Box sx={{ p: 2, borderBottom: '1px solid #e0e7ff', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
+                      <Stack direction="row" spacing={1} alignItems="center">
+                        <CalendarMonth sx={{ color: PRIMARY }} />
+                        <Box>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 800, color: PRIMARY }}>
+                            {sessionSubView === 'today'
+                              ? (isAdmin ? "Today's Scheduled Duty Rosters (Ready for Clock-In)" : `Your Scheduled Duty Roster Today (${loggedInName})`)
+                              : sessionSubView === 'upcoming'
+                              ? 'Upcoming Scheduled Duty Rosters (Future Dates)'
+                              : 'Past Unstarted / Missed Duty Rosters'}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {sessionSubView === 'today'
+                              ? 'Shifts scheduled for today are ready for biometric clock-in 30 minutes before start time'
+                              : sessionSubView === 'upcoming'
+                              ? 'Future shifts remain locked until their scheduled duty date'
+                              : 'Past unstarted shifts are marked missed and can be dismissed to keep the roster clean'}
+                          </Typography>
+                        </Box>
+                      </Stack>
+                      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                        <Chip size="small" label={`${activeRosterList.length} Slot${activeRosterList.length === 1 ? '' : 's'}`} color={sessionSubView === 'missed' ? 'error' : 'primary'} sx={{ fontWeight: 700 }} />
+                        <Select
+                          size="small"
+                          value={rosterPageSize}
+                          onChange={e => { setRosterPageSize(Number(e.target.value)); setRosterPage(1); }}
+                          sx={{ height: 26, fontSize: '0.72rem', fontWeight: 700, bgcolor: '#fff' }}
+                        >
+                          <MenuItem value={10}>10 / page</MenuItem>
+                          <MenuItem value={25}>25 / page</MenuItem>
+                          <MenuItem value={50}>50 / page</MenuItem>
+                          <MenuItem value={0}>Show All ({activeRosterList.length})</MenuItem>
+                        </Select>
+                        {totalRosterPages > 1 && (
+                          <Stack direction="row" spacing={0.5} alignItems="center">
+                            <Button size="small" variant="outlined" disabled={safeRosterPage <= 1} onClick={() => setRosterPage(p => Math.max(1, p - 1))} sx={{ textTransform: 'none', fontWeight: 700, minWidth: 0, px: 1, py: 0.15, fontSize: '0.7rem' }}>
+                              Prev
+                            </Button>
+                            <Typography variant="caption" fontWeight={800}>
+                              {safeRosterPage}/{totalRosterPages}
+                            </Typography>
+                            <Button size="small" variant="outlined" disabled={safeRosterPage >= totalRosterPages} onClick={() => setRosterPage(p => Math.min(totalRosterPages, p + 1))} sx={{ textTransform: 'none', fontWeight: 700, minWidth: 0, px: 1, py: 0.15, fontSize: '0.7rem' }}>
+                              Next
+                            </Button>
+                          </Stack>
+                        )}
+                      </Stack>
+                    </Box>
+                    <TableContainer sx={{ overflowX: 'hidden' }}>
+                      <Table
+                        size="small"
+                        sx={{
+                          width: '100%',
+                          tableLayout: 'fixed',
+                          '& .MuiTableCell-root': {
+                            px: 0.9,
+                            py: 0.85,
+                            fontSize: '0.74rem',
+                            verticalAlign: 'middle',
+                            wordBreak: 'break-word',
+                            overflowWrap: 'anywhere',
+                          },
+                        }}
+                      >
+                        <TableHead sx={{ bgcolor: '#eff6ff' }}>
+                          <TableRow>
+                            {[
+                              { label: 'Shift ID', width: '9%' },
+                              { label: 'Duty Date', width: '11%' },
+                              { label: 'Staff Officer & Role', width: '13%' },
+                              { label: 'Duty Window & Hours', width: '20%' },
+                              { label: 'Assigned Ward / Station', width: '14%' },
+                              { label: 'Float / Till', width: '7%' },
+                              { label: 'Duty Status', width: '10%' },
+                              { label: 'By', width: '7%' },
+                              { label: 'Actions', width: '9%' },
+                            ].map(col => (
+                              <TableCell key={col.label} sx={{ width: col.width, fontWeight: 700, fontSize: '0.72rem', color: PRIMARY, lineHeight: 1.2 }}>
+                                {col.label}
+                              </TableCell>
+                            ))}
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {pagedRosterRows.length === 0 ? (
+                            <TableRow>
+                              <TableCell colSpan={9} align="center" sx={{ py: 3.5, color: 'text.secondary' }}>
+                                {sessionSubView === 'today'
+                                  ? 'No pending scheduled shifts left for today.'
+                                  : sessionSubView === 'upcoming'
+                                  ? 'No upcoming shifts scheduled.'
+                                  : 'No missed past shifts — roster is clean!'}
+                              </TableCell>
+                            </TableRow>
+                          ) : pagedRosterRows.map((shift: any) => {
                         const isMyShift = checkIsUserShift(shift);
                         const sDateStr = shift.scheduledDate || todayStr;
                         const isToday = sDateStr === todayStr;
@@ -1546,18 +1939,18 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                               {isMyShift && <Chip size="small" label={isReliefForMe ? "Cover for You" : "You"} color={isReliefForMe ? "warning" : "success"} sx={{ ml: 1, height: 20, fontSize: '0.65rem', fontWeight: 800 }} />}
                             </TableCell>
                             <TableCell sx={{ fontWeight: 700 }}>
-                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                              <Stack spacing={0.35} alignItems="flex-start">
                                 {isToday ? (
-                                  <Chip size="small" label="TODAY" color="success" sx={{ fontWeight: 900, height: 20, fontSize: '0.65rem' }} />
+                                  <Chip size="small" label="TODAY" color="success" sx={{ fontWeight: 900, height: 18, fontSize: '0.6rem' }} />
                                 ) : isFuture ? (
-                                  <Chip size="small" label="UPCOMING" color="primary" variant="outlined" sx={{ fontWeight: 700, height: 20, fontSize: '0.62rem' }} />
+                                  <Chip size="small" label="UPCOMING" color="primary" variant="outlined" sx={{ fontWeight: 700, height: 18, fontSize: '0.6rem' }} />
                                 ) : (
-                                  <Chip size="small" label="PAST DATE" color="error" variant="outlined" sx={{ fontWeight: 700, height: 20, fontSize: '0.62rem' }} />
+                                  <Chip size="small" label="PAST DATE" color="error" variant="outlined" sx={{ fontWeight: 700, height: 18, fontSize: '0.6rem' }} />
                                 )}
-                                <Typography variant="body2" sx={{ fontWeight: isToday ? 800 : 600, color: isToday ? '#15803d' : isPast ? '#be123c' : '#1e293b' }}>
+                                <Typography variant="caption" sx={{ fontWeight: isToday ? 800 : 600, fontSize: '0.72rem', lineHeight: 1.2, color: isToday ? '#15803d' : isPast ? '#be123c' : '#1e293b' }}>
                                   {formattedDate}
                                 </Typography>
-                              </Box>
+                              </Stack>
                             </TableCell>
                             <TableCell sx={{ fontWeight: 700 }}>
                               <Box>
@@ -1584,9 +1977,20 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                             <TableCell>
                               <Chip
                                 size="small"
-                                icon={<AccessTime sx={{ fontSize: '0.85rem !important' }} />}
-                                label={`${shift.startTime || '07:00'} – ${shift.endTime || '15:00'} (${(shift.shiftType || 'SHIFT').replace(/_/g, ' ')})`}
-                                sx={{ fontWeight: 600, fontSize: '0.72rem' }}
+                                icon={<AccessTime sx={{ fontSize: '0.82rem !important', ml: 0.5 }} />}
+                                label={`${getShiftDisplayName(shift)} (${shift.startTime || '07:00'} – ${shift.endTime || '15:00'})`}
+                                sx={{
+                                  maxWidth: '100%',
+                                  height: 'auto',
+                                  py: 0.4,
+                                  fontWeight: 600,
+                                  fontSize: '0.69rem',
+                                  '& .MuiChip-label': {
+                                    whiteSpace: 'normal',
+                                    lineHeight: 1.25,
+                                    display: 'block',
+                                  },
+                                }}
                               />
                             </TableCell>
                             <TableCell>{shift.location}</TableCell>
@@ -1607,7 +2011,25 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                 </Tooltip>
                               ) : staffHasActiveOpenShift ? (
                                 <Tooltip title={`Cannot start yet — active shift (${activeOngoingShiftForStaff?.shiftNumber || activeOngoingShiftForStaff?.scheduledDate}) is still ongoing.`} arrow>
-                                  <Chip size="small" icon={<Lock sx={{ fontSize: '0.75rem !important' }} />} label="Active Shift Ongoing" color="info" variant="outlined" sx={{ fontWeight: 700, height: 22, fontSize: '0.68rem' }} />
+                                  <Chip
+                                    size="small"
+                                    icon={<Lock sx={{ fontSize: '0.72rem !important' }} />}
+                                    label="Active Shift Ongoing"
+                                    color="info"
+                                    variant="outlined"
+                                    sx={{
+                                      maxWidth: '100%',
+                                      height: 'auto',
+                                      py: 0.3,
+                                      fontWeight: 700,
+                                      fontSize: '0.65rem',
+                                      '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.2 },
+                                    }}
+                                  />
+                                </Tooltip>
+                              ) : shift.status === 'PENDING_MATRON_APPROVAL' ? (
+                                <Tooltip title="Awaiting Nursing Unit Lead (Matron in-Charge) approval before biometric clock-in is activated." arrow>
+                                  <Chip size="small" icon={<Lock sx={{ fontSize: '0.75rem !important' }} />} label="Pending Matron" color="warning" variant="outlined" sx={{ fontWeight: 700, height: 22, fontSize: '0.68rem' }} />
                                 </Tooltip>
                               ) : isToday && isTooEarlyToStart ? (
                                 <Tooltip title={`Clock-in opens 30 minutes before scheduled start time (${startHHMM} on ${formattedDate}).`} arrow>
@@ -1626,7 +2048,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                               )}
                             </TableCell>
                             <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>{shift.configuredBy || 'Admin HR'}</TableCell>
-                            <TableCell sx={{ minWidth: 100, py: 1 }}>
+                            <TableCell sx={{ py: 0.8 }}>
                               {isReliefForMe ? (
                                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, alignItems: 'center' }}>
                                   <Tooltip title={`Clock-In Disabled: You are on Approved ${activeUserLeave?.type || 'Annual'} Leave (${activeUserLeave?.startDate} to ${activeUserLeave?.endDate}). Relief officer ${shift.cashierName || activeUserLeave?.reliefOfficer || 'Assigned Relief Officer'} is assigned to start and perform this duty.`} arrow>
@@ -1649,8 +2071,24 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                   </Typography>
                                 </Box>
                               ) : (
-                                <Stack direction="column" spacing={0.6} sx={{ width: '100%', minWidth: 92 }}>
-                                  {canStartNow ? (
+                                <Stack direction="column" spacing={0.5} sx={{ width: '100%' }}>
+                                  {shift.status === 'PENDING_MATRON_APPROVAL' ? (
+                                    <Tooltip title="Awaiting Nursing Unit Lead approval in the yellow banner above." arrow>
+                                      <span>
+                                        <Button
+                                          size="small"
+                                          fullWidth
+                                          variant="outlined"
+                                          color="warning"
+                                          disabled
+                                          startIcon={<Lock sx={{ fontSize: '0.78rem !important' }} />}
+                                          sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5, fontSize: '0.68rem', py: 0.25 }}
+                                        >
+                                          Pending Approval
+                                        </Button>
+                                      </span>
+                                    </Tooltip>
+                                  ) : canStartNow ? (
                                     <Button
                                       size="small"
                                       fullWidth
@@ -1681,7 +2119,11 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                         </Button>
                                       </span>
                                     </Tooltip>
-                                  ) : isToday && isTooEarlyToStart ? (
+                                  ) : shift.status === 'PENDING_MATRON_APPROVAL' ? (
+                                <Tooltip title="Awaiting Nursing Unit Lead (Matron in-Charge) approval before biometric clock-in is activated." arrow>
+                                  <Chip size="small" icon={<Lock sx={{ fontSize: '0.75rem !important' }} />} label="Pending Matron" color="warning" variant="outlined" sx={{ fontWeight: 700, height: 22, fontSize: '0.68rem' }} />
+                                </Tooltip>
+                              ) : isToday && isTooEarlyToStart ? (
                                     <Tooltip title={`Locked — Shift starts at ${startHHMM} on ${formattedDate}. Clock-in opens 30 minutes before start time.`} arrow>
                                       <span>
                                         <Button
@@ -1726,6 +2168,23 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                                       </span>
                                     </Tooltip>
                                   )}
+                                  {canToggleAllUnitShifts && !isMissed && (
+                                    <Button
+                                      size="small"
+                                      fullWidth
+                                      variant="outlined"
+                                      color="primary"
+                                      startIcon={<PersonAdd sx={{ fontSize: '0.78rem !important' }} />}
+                                      onClick={() => {
+                                        setReassignShiftModal(shift);
+                                        setReassignStaffId('');
+                                        setReassignNotes('');
+                                      }}
+                                      sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5, fontSize: '0.68rem', py: 0.2 }}
+                                    >
+                                      Assign Cover
+                                    </Button>
+                                  )}
                                   <Button
                                     size="small"
                                     fullWidth
@@ -1742,35 +2201,80 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                           </TableRow>
                         );
                       })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </Card>
-          )}
-
-          {/* Master Shifts Table (Active & Closed) */}
-          <TableContainer component={Paper} sx={{ borderRadius: 2.5, boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
-            <Table size="small">
-              <TableHead sx={{ bgcolor: TEAL, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
-                <TableRow>
-                  {['Shift ID', 'Duty Date', 'Ward / Station', 'Staff Officer & Role', 'Opening Float', 'Expected Balance', 'Actual Closing', 'Variance', 'Status / Time', 'Configured By', 'Actions'].map(h => (
-                    <TableCell key={h} sx={{ color: '#fff', fontWeight: 700, fontSize: '0.75rem', py: 1.5 }}>{h}</TableCell>
-                  ))}
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {filteredShifts
-                  .filter((s: any) => s.status !== 'SCHEDULED')
-                  .length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={11} align="center" sx={{ py: 4, color: 'text.secondary' }}>
-                      No active or completed duty shifts found matching the selected filters.
-                    </TableCell>
-                  </TableRow>
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                    {totalRosterPages > 1 && (
+                      <Box sx={{ px: 2, py: 1.2, borderTop: '1px solid #e0e7ff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                          Showing {(safeRosterPage - 1) * ROSTER_PAGE_SIZE + 1}–{Math.min(safeRosterPage * ROSTER_PAGE_SIZE, activeRosterList.length)} of {activeRosterList.length} shifts
+                        </Typography>
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Button size="small" variant="outlined" disabled={safeRosterPage <= 1} onClick={() => setRosterPage(p => Math.max(1, p - 1))} sx={{ textTransform: 'none', fontWeight: 700, minWidth: 70 }}>
+                            Previous
+                          </Button>
+                          <Typography variant="caption" fontWeight={800}>Page {safeRosterPage} / {totalRosterPages}</Typography>
+                          <Button size="small" variant="outlined" disabled={safeRosterPage >= totalRosterPages} onClick={() => setRosterPage(p => Math.min(totalRosterPages, p + 1))} sx={{ textTransform: 'none', fontWeight: 700, minWidth: 70 }}>
+                            Next
+                          </Button>
+                        </Stack>
+                      </Box>
+                    )}
+                  </Card>
                 )}
-                {filteredShifts
-                  .filter((s: any) => s.status !== 'SCHEDULED')
-                  .map((shift: any) => {
+
+                {/* Master Shifts Table (Active On-Duty Now in 'today' view, or Full Sessions & Floating Till Ledger in 'till' view) */}
+                {(sessionSubView === 'today' || sessionSubView === 'till') && (
+                  <Card sx={{ borderRadius: 2.5, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+                    <Box sx={{ px: 2, py: 1.4, bgcolor: '#f0fdfa', borderBottom: '1px solid #ccfbf1', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 800, color: TEAL }}>
+                        {sessionSubView === 'today'
+                          ? `Currently On-Duty Active Sessions (${activeOpenSessions.length})`
+                          : `Active & Completed Duty Sessions · Cashier Floating Till Ledger (${completedOrOpenSessions.length})`}
+                      </Typography>
+                      <Chip size="small" label={sessionSubView === 'today' ? 'LIVE ON-DUTY' : 'TILL & SESSION HISTORY'} color="success" variant="outlined" sx={{ fontWeight: 800, fontSize: '0.65rem' }} />
+                    </Box>
+                    <TableContainer sx={{ overflowX: 'hidden' }}>
+                      <Table
+                        size="small"
+                        sx={{
+                          width: '100%',
+                          tableLayout: 'fixed',
+                          '& .MuiTableCell-root': { px: 0.9, py: 0.9, fontSize: '0.73rem', wordBreak: 'break-word', overflowWrap: 'anywhere' },
+                        }}
+                      >
+                        <TableHead sx={{ bgcolor: TEAL, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
+                          <TableRow>
+                            {[
+                              { label: 'Shift ID', width: '9%' },
+                              { label: 'Duty Date', width: '10%' },
+                              { label: 'Ward / Station', width: '14%' },
+                              { label: 'Staff Officer & Role', width: '15%' },
+                              { label: 'Opening Float', width: '8%' },
+                              { label: 'Expected Bal.', width: '8%' },
+                              { label: 'Actual Closing', width: '8%' },
+                              { label: 'Variance', width: '7%' },
+                              { label: 'Status / Time', width: '8%' },
+                              { label: 'By', width: '6%' },
+                              { label: 'Actions', width: '7%' },
+                            ].map(col => (
+                              <TableCell key={col.label} sx={{ width: col.width, color: '#fff', fontWeight: 700, fontSize: '0.7rem', py: 1.2, lineHeight: 1.2 }}>
+                                {col.label}
+                              </TableCell>
+                            ))}
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {pagedMasterSessions.length === 0 && (
+                            <TableRow>
+                              <TableCell colSpan={11} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                                {sessionSubView === 'today'
+                                  ? 'No staff members are currently clocked in (OPEN) matching the selected filters.'
+                                  : 'No active or completed duty shifts found matching the selected filters.'}
+                              </TableCell>
+                            </TableRow>
+                          )}
+                          {pagedMasterSessions.map((shift: any) => {
                     const isMyShift = checkIsUserShift(shift);
                     const sDateStr = (shift.scheduledDate || shift.openedAt?.slice(0, 10) || shift.closedAt?.slice(0, 10) || shift.createdAt?.slice(0, 10) || todayStr);
                     let formattedDate = sDateStr;
@@ -1880,21 +2384,23 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                               </Box>
                             ) : (
                               <Stack direction="column" spacing={0.6} sx={{ width: '100%', minWidth: 98 }}>
-                                <Button
-                                  size="small"
-                                  fullWidth
-                                  variant="outlined"
-                                  color="primary"
-                                  startIcon={<PersonAdd sx={{ fontSize: '0.85rem !important' }} />}
-                                  onClick={() => {
-                                    setReassignShiftModal(shift);
-                                    setReassignStaffId('');
-                                    setReassignNotes('');
-                                  }}
-                                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5, fontSize: '0.7rem', py: 0.3 }}
-                                >
-                                  Assign Cover
-                                </Button>
+                                {canToggleAllUnitShifts && (
+                                  <Button
+                                    size="small"
+                                    fullWidth
+                                    variant="outlined"
+                                    color="primary"
+                                    startIcon={<PersonAdd sx={{ fontSize: '0.85rem !important' }} />}
+                                    onClick={() => {
+                                      setReassignShiftModal(shift);
+                                      setReassignStaffId('');
+                                      setReassignNotes('');
+                                    }}
+                                    sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5, fontSize: '0.7rem', py: 0.3 }}
+                                  >
+                                    Assign Cover
+                                  </Button>
+                                )}
                                 <Button
                                   size="small"
                                   fullWidth
@@ -1917,9 +2423,30 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                       </TableRow>
                     );
                   })}
-              </TableBody>
-            </Table>
-          </TableContainer>
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                    {totalTillPages > 1 && (
+                      <Box sx={{ px: 2, py: 1.2, borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                          Showing {(safeTillPage - 1) * ROSTER_PAGE_SIZE + 1}–{Math.min(safeTillPage * ROSTER_PAGE_SIZE, masterSessionsList.length)} of {masterSessionsList.length} sessions
+                        </Typography>
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Button size="small" variant="outlined" disabled={safeTillPage <= 1} onClick={() => setTillPage(p => Math.max(1, p - 1))} sx={{ textTransform: 'none', fontWeight: 700, minWidth: 70 }}>
+                            Previous
+                          </Button>
+                          <Typography variant="caption" fontWeight={800}>Page {safeTillPage} / {totalTillPages}</Typography>
+                          <Button size="small" variant="outlined" disabled={safeTillPage >= totalTillPages} onClick={() => setTillPage(p => Math.min(totalTillPages, p + 1))} sx={{ textTransform: 'none', fontWeight: 700, minWidth: 70 }}>
+                            Next
+                          </Button>
+                        </Stack>
+                      </Box>
+                    )}
+                  </Card>
+                )}
+              </>
+            );
+          })()}
         </Box>
       )}
 
@@ -2196,7 +2723,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                         ) : activeOrNext ? (
                           <Chip
                             size="small"
-                            label={(activeOrNext.shiftType || 'MORNING_8H').replace(/_/g, ' ')}
+                            label={getShiftDisplayName(activeOrNext)}
                             sx={{ fontWeight: 700, fontSize: '0.68rem' }}
                           />
                         ) : (
@@ -2345,15 +2872,17 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 <Typography variant="caption" sx={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
                   Step 3: Duty Shift Template *
                 </Typography>
-                <Button
-                  size="small"
-                  variant="text"
-                  startIcon={<Settings sx={{ fontSize: '0.85rem !important' }} />}
-                  onClick={() => setShiftConfigOpen(true)}
-                  sx={{ textTransform: 'none', fontSize: '0.72rem', fontWeight: 700, p: 0 }}
-                >
-                  Configure Shift Definitions
-                </Button>
+                {canConfigureShifts && (
+                  <Button
+                    size="small"
+                    variant="text"
+                    startIcon={<Settings sx={{ fontSize: '0.85rem !important' }} />}
+                    onClick={() => setShiftConfigOpen(true)}
+                    sx={{ textTransform: 'none', fontSize: '0.72rem', fontWeight: 700, p: 0 }}
+                  >
+                    Configure Shift Definitions
+                  </Button>
+                )}
               </Box>
               <Select
                 value={assignRosterForm.shift}
@@ -2533,13 +3062,30 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       </Dialog>
 
       {/* ── Configure Shift Definitions Dialog ── */}
-      <Dialog open={shiftConfigOpen} onClose={() => setShiftConfigOpen(false)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+      <Dialog open={shiftConfigOpen && canConfigureShifts} onClose={() => setShiftConfigOpen(false)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
         <DialogTitle sx={{ fontWeight: 800, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
             <CalendarMonth color="primary" />
             <Typography variant="h6" fontWeight={800}>Hospital Shift Definitions & Timing Rules</Typography>
           </Box>
-          <Button variant="contained" size="small" startIcon={<Add />} onClick={() => setOpenAddShift(true)}>
+          <Button
+            variant="contained"
+            size="small"
+            startIcon={<Add />}
+            onClick={() => {
+              setEditingShiftCode(null);
+              setShiftForm({
+                code: '',
+                name: '',
+                role: 'ALL',
+                startTime: '07:00',
+                endTime: '15:00',
+                description: '',
+                color: '#2563eb',
+              });
+              setOpenAddShift(true);
+            }}
+          >
             Add Custom Shift
           </Button>
         </DialogTitle>
@@ -2583,9 +3129,34 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                     Code: {sh.code} • {sh.description}
                   </Typography>
                 </Box>
-                <IconButton size="small" color="error" onClick={() => handleDeleteShiftDefinition(sh.code)}>
-                  <Delete fontSize="small" />
-                </IconButton>
+                <Stack direction="row" spacing={0.5} alignItems="center">
+                  <Tooltip title="Edit Shift Definition">
+                    <IconButton
+                      size="small"
+                      color="primary"
+                      onClick={() => {
+                        setEditingShiftCode(sh.code);
+                        setShiftForm({
+                          code: sh.code || '',
+                          name: sh.name || '',
+                          role: sh.role || 'ALL',
+                          startTime: sh.startTime || '07:00',
+                          endTime: sh.endTime || '15:00',
+                          description: sh.description || '',
+                          color: sh.color || '#2563eb',
+                        });
+                        setOpenAddShift(true);
+                      }}
+                    >
+                      <Edit fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title="Delete Shift Definition">
+                    <IconButton size="small" color="error" onClick={() => handleDeleteShiftDefinition(sh.code)}>
+                      <Delete fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                </Stack>
               </Box>
             ))}
           </Box>
@@ -2595,9 +3166,20 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
         </DialogActions>
       </Dialog>
 
-      {/* ── Dialog: Add Custom Shift Definition ── */}
-      <Dialog open={openAddShift} onClose={() => setOpenAddShift(false)} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 800 }}>Add New Shift Definition</DialogTitle>
+      {/* ── Dialog: Add / Edit Custom Shift Definition ── */}
+      <Dialog
+        open={openAddShift && canConfigureShifts}
+        onClose={() => {
+          setOpenAddShift(false);
+          setEditingShiftCode(null);
+        }}
+        maxWidth="xs"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 800 }}>
+          {editingShiftCode ? 'Edit Shift Definition' : 'Add New Shift Definition'}
+        </DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextField
@@ -2605,6 +3187,8 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
               placeholder="e.g. ICU_NIGHT_12H"
               value={shiftForm.code}
               onChange={e => setShiftForm({ ...shiftForm, code: e.target.value })}
+              disabled={Boolean(editingShiftCode)}
+              helperText={editingShiftCode ? 'Shift code is locked while editing an existing shift.' : undefined}
               fullWidth
               size="small"
             />
@@ -2629,7 +3213,11 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                 <MenuItem value="Cashier">Cashiers & Revenue</MenuItem>
                 <MenuItem value="Pharmacist">Pharmacy</MenuItem>
                 <MenuItem value="Laboratory">Laboratory</MenuItem>
-                <MenuItem value="FrontDesk">Front Desk</MenuItem>
+                <MenuItem value="Radiologist">Radiology & Imaging</MenuItem>
+                <MenuItem value="Physiotherapist">Physiotherapy & Rehab</MenuItem>
+                <MenuItem value="FrontDesk">Front Desk & Medical Records</MenuItem>
+                <MenuItem value="Finance">Finance, Audit & Insurance</MenuItem>
+                <MenuItem value="Mortician">Mortuary & Funeral</MenuItem>
                 <MenuItem value="Admin">Administration</MenuItem>
               </Select>
             </FormControl>
@@ -2810,20 +3398,56 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                   <Typography variant="body1" fontWeight={800} color={PRIMARY}>{reassignShiftModal.cashierName}</Typography>
                   <Typography variant="caption" color="text.secondary">{reassignShiftModal.location}</Typography>
                 </Box>
-                <FormControl fullWidth size="small">
-                  <InputLabel>Select Covering Staff Officer *</InputLabel>
-                  <Select
-                    value={reassignStaffId}
-                    label="Select Covering Staff Officer *"
-                    onChange={e => setReassignStaffId(e.target.value)}
-                  >
-                    {employees.map(emp => (
-                      <MenuItem key={emp.id} value={emp.id}>
-                        {emp.firstName} {emp.lastName} ({emp.role || emp.designation})
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
+                {(() => {
+                  // Match ONLY staff with the same hospital role as the shift (or Unit Lead's role), across ALL departments (e.g., IPD Nurse covering Maternity Nurse)
+                  const shiftRoleCategory =
+                    ALL_ROSTER_ROLE_KEYS.find(rk => isShiftInRole(reassignShiftModal, rk)) ||
+                    (!isAdmin && userRoleCategory !== 'ALL' ? userRoleCategory : 'ALL');
+                  const currentOfficerId = String(reassignShiftModal.cashierId || reassignShiftModal.empId || '').toLowerCase();
+                  const currentOfficerCleanName = String(reassignShiftModal.cashierName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+
+                  const eligibleCoverStaff = employees.filter(emp => {
+                    const empFullName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim().toLowerCase();
+                    if (
+                      (currentOfficerId && String(emp.id || '').toLowerCase() === currentOfficerId) ||
+                      (currentOfficerCleanName && empFullName && empFullName === currentOfficerCleanName)
+                    ) {
+                      return false; // Exclude the officer currently assigned to this shift
+                    }
+                    if (shiftRoleCategory && shiftRoleCategory !== 'ALL') {
+                      return isEmployeeInRole(emp, shiftRoleCategory);
+                    }
+                    return true;
+                  });
+
+                  return (
+                    <FormControl fullWidth size="small">
+                      <InputLabel>Select Covering Staff Officer *</InputLabel>
+                      <Select
+                        value={reassignStaffId}
+                        label="Select Covering Staff Officer *"
+                        onChange={e => setReassignStaffId(e.target.value)}
+                      >
+                        {eligibleCoverStaff.length === 0 ? (
+                          <MenuItem disabled value="">
+                            No other {shiftRoleCategory !== 'ALL' ? shiftRoleCategory : ''} staff available to cover
+                          </MenuItem>
+                        ) : (
+                          eligibleCoverStaff.map(emp => (
+                            <MenuItem key={emp.id} value={emp.id}>
+                              {emp.firstName} {emp.lastName} ({emp.role || emp.designation}{emp.department ? ` · ${emp.department}` : ''})
+                            </MenuItem>
+                          ))
+                        )}
+                      </Select>
+                      <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, fontSize: '0.68rem' }}>
+                        {shiftRoleCategory !== 'ALL'
+                          ? `Showing ${eligibleCoverStaff.length} ${shiftRoleCategory} staff across all departments (cross-ward cover enabled).`
+                          : `Showing ${eligibleCoverStaff.length} eligible staff members.`}
+                      </Typography>
+                    </FormControl>
+                  );
+                })()}
                 <TextField
                   label="Cover Assignment Reason / Notes"
                   placeholder="e.g. Emergency relief cover approved by supervisor..."

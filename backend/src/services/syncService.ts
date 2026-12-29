@@ -788,24 +788,36 @@ export async function setupListenNotify(): Promise<void> {
 
 let _cloudWatcherTimer: ReturnType<typeof setInterval> | null = null;
 const _lastSeenCloudConfigTs = new Map<string, number>();
+let _cloudWatcherInitialized = false;
+
+function isCloudPrimaryInstance(): boolean {
+  return Boolean(
+    process.env.RENDER === 'true' ||
+    process.env.DATABASE_URL?.includes('neon.tech')
+  );
+}
 
 // ── Cloud Instance Live Cache Watcher (for Render / CLOUD-only deployments) ──
-// When running on Render (SYNC_ONLINE=false or activeLayer=CLOUD), the local
-// hospital server pushes new clock-ins, roster shifts, timesheets, and vouchers
-// directly into Neon's system_config. This lightweight 15s check detects newer
-// updatedAt timestamps and refreshes Node.js in-memory caches immediately.
+// When running on Render (DATABASE_URL points to Neon, RENDER=true, SYNC_ONLINE=false,
+// or activeLayer=CLOUD), the local hospital server pushes new clock-ins, roster shifts,
+// timesheets, and vouchers directly into Neon's system_config. This lightweight 15s
+// check detects newer updatedAt timestamps and refreshes Node.js in-memory caches immediately.
 async function checkCloudConfigFreshness(): Promise<void> {
   try {
     const activeLayer = getLayer();
-    const pool = activeLayer === 'CLOUD'
-      ? cloudPool
-      : getPoolForLayer(activeLayer === 'OFFLINE' ? 'CLOUD' : (activeLayer as Exclude<DbLayer, 'OFFLINE'>));
+    const pool = isCloudPrimaryInstance()
+      ? getPoolForLayer('PRIMARY')
+      : activeLayer === 'CLOUD'
+        ? cloudPool
+        : getPoolForLayer(activeLayer === 'OFFLINE' ? 'CLOUD' : (activeLayer as Exclude<DbLayer, 'OFFLINE'>));
     const { rows } = await pool.query<{ key: string; updatedAt: Date }>(`
       SELECT "key", "updatedAt"
       FROM "system_config"
       WHERE "key" IN (
         'HR_ATTENDANCE_LOGS',
         'HR_ROSTER_SHIFTS',
+        'HR_ROSTER_SHIFT_DEFINITIONS',
+        'HR_ROLE_PORTFOLIOS',
         'HR_TIMESHEETS',
         'HR_LEAVE_REQUESTS',
         'HR_EMPLOYEES_METADATA',
@@ -818,13 +830,14 @@ async function checkCloudConfigFreshness(): Promise<void> {
     for (const r of rows) {
       const ts = new Date(r.updatedAt).getTime();
       const prev = _lastSeenCloudConfigTs.get(r.key);
-      if (prev === undefined) {
+      if (!_cloudWatcherInitialized) {
         _lastSeenCloudConfigTs.set(r.key, ts);
-      } else if (ts > prev) {
+      } else if (prev === undefined || ts > prev) {
         _lastSeenCloudConfigTs.set(r.key, ts);
         changedKeys.push(r.key);
       }
     }
+    _cloudWatcherInitialized = true;
 
     if (changedKeys.length === 0) return;
 
@@ -862,17 +875,21 @@ async function checkCloudConfigFreshness(): Promise<void> {
 export async function startSyncService(): Promise<void> {
   if (isListening || _timer || _cloudWatcherTimer) return;
 
-  const mode = SYNC_ONLINE ? `ONLINE (Real-time LISTEN/NOTIFY + Bi-Directional ${CLOUD_SYNC_MODE})` : 'CLOUD/OFFLINE (Live DB Cache Watcher active)';
+  const isCloudHost = isCloudPrimaryInstance();
+  const mode = (isCloudHost || !SYNC_ONLINE)
+    ? 'CLOUD PRIMARY (Live 15s Neon Cache Watcher active)'
+    : `ONLINE (Real-time LISTEN/NOTIFY + Bi-Directional ${CLOUD_SYNC_MODE})`;
   console.log(`[SyncService] Started — mode=${mode}`);
 
-  // When running on Render (SYNC_ONLINE=false) or direct CLOUD mode, watch Neon
-  // system_config timestamps every 15s so local clock-ins/updates appear live online.
-  if (!SYNC_ONLINE || getLayer() === 'CLOUD') {
+  // When running on Render (DATABASE_URL=Neon or RENDER=true), SYNC_ONLINE=false,
+  // or direct CLOUD mode, watch Neon system_config timestamps every 15s so local
+  // clock-ins, shifts, and vouchers appear live online without restarting Render.
+  if (isCloudHost || !SYNC_ONLINE || getLayer() === 'CLOUD') {
     void checkCloudConfigFreshness();
     _cloudWatcherTimer = setInterval(() => {
       void checkCloudConfigFreshness();
     }, 15_000);
-    if (!SYNC_ONLINE) return;
+    if (isCloudHost || !SYNC_ONLINE) return;
   }
 
   // Sync existing local data to cloud first

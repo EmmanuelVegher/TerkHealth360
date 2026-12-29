@@ -573,6 +573,20 @@ router.post('/charge-master', async (req: Request, res: Response) => {
       chargeMasterItems.push(item);
     }
     persistCustomChargeMaster();
+    // Two-way live sync to Insurance Tariffs & Code Master
+    import('./insurance.js')
+      .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+        upsertInsuranceTariffFromChargeMaster({
+          code: item.code,
+          name: item.name,
+          category: item.category,
+          basePrice: item.basePrice,
+          nhiaPrice: item.nhiaPrice,
+          hmoPrice: item.hmoPrice,
+          isActive: item.isActive,
+        })
+      )
+      .catch(() => {});
     await logAudit({ userId: (req as any).user?.id, action: 'CREATE_CHARGE_ITEM', resourceType: 'ChargeMaster', resourceId: item.id, changes: item });
     res.status(201).json({ success: true, message: `"${name}" added to Charge Master and persisted.`, data: item });
   } catch (err: any) {
@@ -598,6 +612,17 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
         },
       });
       await logAudit({ userId: (req as any).user?.id, action: 'UPDATE_CHARGE_ITEM', resourceType: 'LabTestCatalog', resourceId: updatedLab.id, changes: { name, basePrice, unit } });
+      import('./insurance.js')
+        .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+          upsertInsuranceTariffFromChargeMaster({
+            code: updatedLab.testCode || updatedLab.id,
+            name: updatedLab.testName,
+            category: 'Laboratory',
+            basePrice: Number(updatedLab.price || 0),
+            isActive: updatedLab.isActive,
+          })
+        )
+        .catch(() => {});
       return res.json({ success: true, syncedDepartment: 'Laboratory LIMS', data: updatedLab });
     }
 
@@ -621,6 +646,17 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
         },
       });
       await logAudit({ userId: (req as any).user?.id, action: 'UPDATE_CHARGE_ITEM', resourceType: 'PharmacyInventoryItem', resourceId: updatedPharm.id, changes: { name, basePrice, unit, unitsPerPack: unitsPerPackVal, allowSplitDispensing: allowSplitVal } });
+      import('./insurance.js')
+        .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+          upsertInsuranceTariffFromChargeMaster({
+            code: updatedPharm.itemCode || updatedPharm.id,
+            name: updatedPharm.genericName,
+            category: 'Pharmacy',
+            basePrice: Number(updatedPharm.price || 0),
+            isActive: updatedPharm.isActive,
+          })
+        )
+        .catch(() => {});
       return res.json({ success: true, syncedDepartment: 'Pharmacy Inventory', data: updatedPharm });
     }
 
@@ -635,6 +671,17 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
         }
       });
       await logAudit({ userId: (req as any).user?.id, action: 'UPDATE_CHARGE_ITEM', resourceType: 'RadiologyImagingCatalogItem', resourceId: updatedRad.id, changes: { name, basePrice } });
+      import('./insurance.js')
+        .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+          upsertInsuranceTariffFromChargeMaster({
+            code: updatedRad.code || updatedRad.id,
+            name: updatedRad.name,
+            category: 'Radiology',
+            basePrice: Number(updatedRad.price || 0),
+            isActive: true,
+          })
+        )
+        .catch(() => {});
       return res.json({ success: true, syncedDepartment: 'Radiology PACS', data: updatedRad });
     }
 
@@ -654,6 +701,19 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
     if (isActive !== undefined) item.isActive = Boolean(isActive);
 
     persistCustomChargeMaster();
+    import('./insurance.js')
+      .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+        upsertInsuranceTariffFromChargeMaster({
+          code: item.code,
+          name: item.name,
+          category: item.category,
+          basePrice: item.basePrice,
+          nhiaPrice: item.nhiaPrice,
+          hmoPrice: item.hmoPrice,
+          isActive: item.isActive,
+        })
+      )
+      .catch(() => {});
     await logAudit({
       userId: (req as any).user?.id,
       action: 'UPDATE_CHARGE_ITEM',
@@ -3629,6 +3689,69 @@ export function seedStarterBillingCatalog() {
     }
   }
   return { created, skipped, total: chargeMasterItems.length };
+}
+
+export function getCustomChargeMasterItems() {
+  return [...chargeMasterItems];
+}
+
+export async function syncChargeMasterFromInsuranceTariff(tariff: {
+  code: string;
+  name: string;
+  category: string;
+  basePrice: number;
+  nhiaPrice?: number;
+  hmoPrice?: number;
+}) {
+  const code = String(tariff.code || '').trim().toUpperCase();
+  const name = String(tariff.name || '').trim();
+  if (!code || !name) return;
+
+  const basePrice = Math.max(0, Number(tariff.basePrice || 0));
+
+  // 1. Update PostgreSQL department catalog if matched by code
+  const dbLab = await prisma.labTestCatalog.findFirst({ where: { testCode: { equals: code, mode: 'insensitive' } } }).catch(() => null);
+  if (dbLab) {
+    await prisma.labTestCatalog.update({ where: { id: dbLab.id }, data: { testName: name, price: basePrice } }).catch(() => {});
+    return;
+  }
+  const dbPharm = await prisma.pharmacyInventoryItem.findFirst({ where: { itemCode: { equals: code, mode: 'insensitive' } } }).catch(() => null);
+  if (dbPharm) {
+    await prisma.pharmacyInventoryItem.update({ where: { id: dbPharm.id }, data: { genericName: name, price: basePrice } }).catch(() => {});
+    return;
+  }
+  const dbRad = await prisma.radiologyImagingCatalogItem.findFirst({ where: { code: { equals: code, mode: 'insensitive' } } }).catch(() => null);
+  if (dbRad) {
+    await prisma.radiologyImagingCatalogItem.update({ where: { id: dbRad.id }, data: { name, price: basePrice } }).catch(() => {});
+    return;
+  }
+
+  // 2. Otherwise update or append into persisted Charge Master items
+  const existing = chargeMasterItems.find(
+    (c) => String(c.code || '').toUpperCase() === code || String(c.name || '').toLowerCase() === name.toLowerCase()
+  );
+  if (existing) {
+    existing.name = name;
+    existing.category = tariff.category || existing.category;
+    existing.basePrice = basePrice;
+    if (tariff.nhiaPrice !== undefined) existing.nhiaPrice = Number(tariff.nhiaPrice);
+    if (tariff.hmoPrice !== undefined) existing.hmoPrice = Number(tariff.hmoPrice);
+  } else {
+    chargeMasterItems.push({
+      id: `CM-INS-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+      code,
+      name,
+      category: tariff.category || 'General',
+      basePrice,
+      nhiaPrice: tariff.nhiaPrice !== undefined ? Number(tariff.nhiaPrice) : Math.round(basePrice * 0.7),
+      hmoPrice: tariff.hmoPrice !== undefined ? Number(tariff.hmoPrice) : Math.round(basePrice * 0.85),
+      isActive: true,
+      vat: 0,
+      unit: 'Per Service',
+      effectiveDate: new Date().toISOString().slice(0, 10),
+    });
+  }
+  persistCustomChargeMaster();
 }
 
 export function resetBillingMemoryState(options?: { clearPersisted?: boolean }) {

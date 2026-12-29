@@ -172,16 +172,18 @@ export function useAttendanceStatus(): AttendanceStatusData {
 
       const queryParams = `?staffName=${encodeURIComponent(currentFullName)}&username=${encodeURIComponent(currentUsername)}&email=${encodeURIComponent(currentEmail)}&staffId=${encodeURIComponent(currentStaffId)}`;
 
-      const [statusRes, attRes, shiftsRes, leaveRes] = await Promise.all([
+      const [statusRes, attRes, shiftsRes, leaveRes, configRes] = await Promise.all([
         api.get(`/hr/attendance/status/${targetEmpId}${queryParams}`).catch(() => null),
         api.get('/hr/attendance').catch(() => ({ data: { data: [] } })),
         api.get('/hr/roster/shifts').catch(() => api.get('/billing/cashier/shifts')).catch(() => ({ data: { data: [] } })),
         api.get('/hr/leave/requests').catch(() => api.get('/hr/leaves')).catch(() => ({ data: { data: [] } })),
+        api.get('/hr/roster/config').catch(() => ({ data: { data: [] } })),
       ]);
 
       const list: any[] = attRes?.data?.data || [];
       const shifts: any[] = shiftsRes?.data?.data || [];
       const leavesList: any[] = leaveRes?.data?.data || [];
+      const shiftDefs: any[] = configRes?.data?.data || [];
       const fromEndpoint = statusRes?.data?.data;
 
       // Check active approved leave directly from leave list
@@ -266,6 +268,7 @@ export function useAttendanceStatus(): AttendanceStatusData {
         todayLog: todayLog || null,
         activeShift: activeShift || null,
         scheduledShift: scheduledShift || null,
+        shiftDefs,
         shiftAccess: fromEndpoint?.shiftAccess || null,
         isOnApprovedLeave: isLeaveActiveToday,
         approvedLeave: activeApprovedLeave,
@@ -378,8 +381,25 @@ export function useAttendanceStatus(): AttendanceStatusData {
 
   const shiftName = useMemo(() => {
     const s = serverState.activeShift || serverState.scheduledShift || serverState.activeLog || serverState.todayLog;
-    if (s?.shiftType || s?.shift || localClock?.shiftName) {
-      return s?.shiftType || s?.shift || localClock?.shiftName;
+    // Standing Leadership Duty (8am–4pm for Unit Leads, 8am–5pm for Nursing Lead & Deputy) when not clocked into a separate shift
+    if (!isClockedIn && serverState.shiftAccess?.assignedShift?.id === 'STANDING_LEADERSHIP' && serverState.shiftAccess?.assignedShift?.label) {
+      return serverState.shiftAccess.assignedShift.label;
+    }
+    const rawCode = s?.shiftType || s?.shift || '';
+    const defs: any[] = (serverState as any).shiftDefs || [];
+    if (rawCode || s?.shiftName || localClock?.shiftName) {
+      const matchedDef = defs.find(
+        (d: any) =>
+          (rawCode && String(d.code || '').toUpperCase() === String(rawCode).toUpperCase()) ||
+          (s?.shiftName && String(d.name || '').toLowerCase() === String(s.shiftName).toLowerCase())
+      );
+      if (matchedDef?.name) return matchedDef.name;
+      if (s?.shiftName && s.shiftName !== rawCode) return s.shiftName;
+      if (localClock?.shiftName && localClock.shiftName !== rawCode) return localClock.shiftName;
+      return rawCode || s?.shiftName || localClock?.shiftName;
+    }
+    if (serverState.shiftAccess?.assignedShift?.id === 'STANDING_LEADERSHIP' && serverState.shiftAccess?.assignedShift?.label) {
+      return serverState.shiftAccess.assignedShift.label;
     }
     if (!isClockedIn && ((!serverState.activeShift && !serverState.scheduledShift) || serverState.shiftAccess?.reason === 'NO_ASSIGNED_SHIFT')) {
       return 'No Shift Scheduled Today';
@@ -488,6 +508,8 @@ export function useAttendanceStatus(): AttendanceStatusData {
     const normShift = shiftName.toLowerCase();
     if (normShift.includes('12h') || normShift.includes('12-hour')) {
       shiftTotalHours = 12;
+    } else if (normShift.includes('9h') || normShift.includes('8am–5pm') || normShift.includes('8am-5pm') || normShift.includes('08:00 – 17:00')) {
+      shiftTotalHours = 9;
     } else if (normShift.includes('24h') || normShift.includes('call')) {
       shiftTotalHours = 24;
     }

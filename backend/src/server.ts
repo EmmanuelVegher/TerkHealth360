@@ -395,8 +395,8 @@ async function bootstrap() {
     if (phase) phase.status = status;
   };
 
-  // Start HTTP server immediately
-  app.listen(PORT, () => {
+  // Start HTTP server immediately on all LAN IPv4/IPv6 interfaces (0.0.0.0)
+  app.listen(Number(PORT), '0.0.0.0', () => {
     serverReady = true;
     setPhase('server', 'done');
     console.log(`\n┌──────────────────────────────────────────────────────┐`);

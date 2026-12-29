@@ -22,6 +22,7 @@ import {
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
 import { alpha } from '@mui/material/styles';
 
 const C = {
@@ -48,8 +49,18 @@ const SCHEME_CATEGORY_LABELS: Record<string, { label: string; color: string }> =
 
 export default function InsurancePortal() {
   const { enqueueSnackbar } = useSnackbar();
+  const { user } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+
+  // Segregation of Duties: Only Finance / Accounts / Admin / Super Admin / Bishop can record bank capitation remittances
+  const canRecordCapitation = useMemo(() => {
+    const roleUp = String(user?.role || '').toUpperCase();
+    const rolesUp = Array.isArray((user as any)?.roles) ? (user as any).roles.map((r: any) => String(r).toUpperCase()) : [];
+    const desigLow = String(user?.designation || '').toLowerCase();
+    const allowed = ['ACCOUNTANT', 'FINANCE', 'CFO', 'BURSAR', 'ADMIN', 'SUPER_ADMIN', 'BISHOP'];
+    return allowed.includes(roleUp) || rolesUp.some((r: string) => allowed.includes(r)) || /(accountant|finance|cfo|bursar|admin|bishop)/.test(desigLow);
+  }, [user]);
 
   // ── Tab Management ────────────────────────────────────────────────────────
   // 0: Schemes & Client Registry (Merged with Monthly Enrollee Register)
@@ -162,6 +173,7 @@ export default function InsurancePortal() {
   const [tariffCategories, setTariffCategories] = useState<string[]>([]);
   const [tariffCategoryFilter, setTariffCategoryFilter] = useState('ALL');
   const [tariffSearch, setTariffSearch] = useState('');
+  const [syncingChargeMaster, setSyncingChargeMaster] = useState(false);
   const [openAddTariffDialog, setOpenAddTariffDialog] = useState(false);
   const [openEditTariffDialog, setOpenEditTariffDialog] = useState(false);
   const [openDeleteTariffDialog, setOpenDeleteTariffDialog] = useState(false);
@@ -250,9 +262,30 @@ export default function InsurancePortal() {
       relationship: string;
       gender: string;
       age: string;
+      phone?: string;
       nationalId?: string;
+      linkedPatientId?: string | null;
+      linkedMrn?: string | null;
+      linkStatus?: 'LINKED_TO_MPI' | 'UNLINKED_BENEFICIARY';
     }>,
   });
+
+  // Family Dependents & Emergency/Routine MPI Reconciliation Modal state
+  const [reconcileClient, setReconcileClient] = useState<any | null>(null);
+  const [reconcilingDep, setReconcilingDep] = useState<any | null>(null);
+  const [depPatientToLink, setDepPatientToLink] = useState<any | null>(null);
+  const [depReconcileLoading, setDepReconcileLoading] = useState(false);
+  const [cardPreviewClient, setCardPreviewClient] = useState<any | null>(null);
+  const [cardPrintFormat, setCardPrintFormat] = useState<'CR80_PVC' | 'PAPER_CARD'>('CR80_PVC');
+  const [newDepForm, setNewDepForm] = useState<{
+    name: string;
+    relationship: string;
+    gender: string;
+    age: string;
+    phone: string;
+    linkedPatientId: string | null;
+    linkedMrn: string | null;
+  }>({ name: '', relationship: 'SPOUSE', gender: 'FEMALE', age: '', phone: '', linkedPatientId: null, linkedMrn: null });
 
   const [schemeForm, setSchemeForm] = useState<any>({
     code: '',
@@ -511,9 +544,232 @@ export default function InsurancePortal() {
       ...prev,
       coveredDependents: [
         ...(prev.coveredDependents || []),
-        { id: `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`, name: '', relationship: 'SPOUSE', gender: 'FEMALE', age: '30', nationalId: '' }
+        {
+          id: `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          name: '',
+          relationship: 'SPOUSE',
+          gender: 'FEMALE',
+          age: '30',
+          phone: '',
+          nationalId: '',
+          linkedPatientId: null,
+          linkedMrn: null,
+          linkStatus: 'UNLINKED_BENEFICIARY',
+        }
       ]
     }));
+  };
+
+  // Resolve Principal Subscriber details for a Dependent card (by principalPolicyId or base membershipNumber)
+  const getPrincipalForDependent = useCallback((depClient: any) => {
+    if (!depClient?.isDependentPolicy) return null;
+    if (depClient.principalPolicyId) {
+      const byId = clients.find((c: any) => c.id === depClient.principalPolicyId);
+      if (byId) return byId;
+    }
+    const baseMem = String(depClient.membershipNumber || '').replace(/-D\d+$/i, '');
+    if (baseMem && baseMem !== depClient.membershipNumber) {
+      const byBase = clients.find((c: any) => c.membershipNumber === baseMem && !c.isDependentPolicy);
+      if (byBase) return byBase;
+    }
+    return null;
+  }, [clients]);
+
+  // Print Insurance Hand Card (CR80 PVC Plastic Card OR Paper Hand Card)
+  const handlePrintInsuranceCard = () => {
+    if (!cardPreviewClient) return;
+    const c = cardPreviewClient;
+    const schemeMatch = schemes.find((s: any) => s.code === c.schemeCode);
+    const accent = schemeMatch?.color || '#1e3a8a';
+    const principalObj = getPrincipalForDependent(c);
+    const isPvc = cardPrintFormat === 'CR80_PVC';
+
+    const backContentHtml = c.isDependentPolicy
+      ? `
+        <div style="font-size:10px;font-weight:800;color:#0f172a;text-transform:uppercase;letter-spacing:0.4px;border-bottom:1.5px solid ${accent};padding-bottom:3px;margin-bottom:6px;">
+          Principal Subscriber Details
+        </div>
+        <table style="width:100%;font-size:9.5px;border-collapse:collapse;">
+          <tr><td style="color:#64748b;padding:2px 0;width:38%;">Principal Name:</td><td style="font-weight:800;color:#0f172a;">${principalObj?.name || c.principalName || 'Registered Principal'}</td></tr>
+          <tr><td style="color:#64748b;padding:2px 0;">Principal Folder:</td><td style="font-weight:700;font-family:monospace;">#${principalObj?.folderNumber || '—'}</td></tr>
+          <tr><td style="color:#64748b;padding:2px 0;">Principal Policy:</td><td style="font-weight:700;font-family:monospace;">${principalObj?.membershipNumber || String(c.membershipNumber || '').replace(/-D\d+$/i, '')}</td></tr>
+          <tr><td style="color:#64748b;padding:2px 0;">Principal Phone:</td><td style="font-weight:700;">${principalObj?.phone || '—'}</td></tr>
+          <tr><td style="color:#64748b;padding:2px 0;">Relationship:</td><td style="font-weight:800;color:${accent};">${c.dependentRelationship || 'FAMILY DEPENDENT'}</td></tr>
+          <tr><td style="color:#64748b;padding:2px 0;">Plan Tier:</td><td style="font-weight:700;">${c.planName || 'Standard Plan'}</td></tr>
+        </table>
+      `
+      : `
+        <div style="font-size:10px;font-weight:800;color:#0f172a;text-transform:uppercase;letter-spacing:0.4px;border-bottom:1.5px solid ${accent};padding-bottom:3px;margin-bottom:5px;">
+          Covered Family Beneficiaries (${(c.coveredDependents || []).length})
+        </div>
+        ${(c.coveredDependents || []).length === 0
+          ? `<div style="font-size:9px;color:#64748b;padding:8px 0;">Individual / Principal Subscriber Only — No registered dependents attached.</div>`
+          : `<table style="width:100%;font-size:8.5px;border-collapse:collapse;">
+              <thead>
+                <tr style="background:#f1f5f9;color:#334155;">
+                  <th style="text-align:left;padding:2.5px 4px;">#</th>
+                  <th style="text-align:left;padding:2.5px 4px;">Beneficiary Name</th>
+                  <th style="text-align:left;padding:2.5px 4px;">Relation</th>
+                  <th style="text-align:left;padding:2.5px 4px;">Folder / Policy No.</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(c.coveredDependents || []).map((d: any, i: number) => `
+                  <tr style="border-bottom:1px solid #e2e8f0;">
+                    <td style="padding:2.5px 4px;font-weight:700;">${i + 1}</td>
+                    <td style="padding:2.5px 4px;font-weight:700;color:#0f172a;">${d.name || '—'}</td>
+                    <td style="padding:2.5px 4px;">${d.relationship || 'DEP'}</td>
+                    <td style="padding:2.5px 4px;font-family:monospace;font-size:8px;">${d.linkedMrn ? '#' + d.linkedMrn : (c.membershipNumber + '-D' + (i + 1))}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>`
+        }
+      `;
+
+    const win = window.open('', '_blank', 'width=900,height=700');
+    if (!win) return;
+    win.document.write(`
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Insurance Hand Card — ${c.name}</title>
+        <style>
+          @page { size: ${isPvc ? '85.6mm 54mm' : 'A4 portrait'}; margin: ${isPvc ? '0' : '12mm'}; }
+          * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+          body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #fff; }
+          .sheet { display: flex; flex-direction: column; gap: ${isPvc ? '0' : '14px'}; align-items: ${isPvc ? 'stretch' : 'center'}; }
+          .card {
+            width: ${isPvc ? '85.6mm' : '105mm'};
+            min-height: ${isPvc ? '54mm' : '64mm'};
+            border: ${isPvc ? 'none' : '1.5px dashed #94a3b8'};
+            border-radius: ${isPvc ? '0' : '10px'};
+            overflow: hidden;
+            background: #ffffff;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            page-break-after: ${isPvc ? 'always' : 'avoid'};
+          }
+          .front-hdr { background: linear-gradient(135deg, #0f172a, ${accent}); color: #fff; padding: 8px 10px; display: flex; justify-content: space-between; align-items: center; }
+          .body { padding: 8px 10px; flex: 1; }
+          .ftr { background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 5px 10px; font-size: 7.5px; color: #475569; display: flex; justify-content: space-between; }
+          .pill { display: inline-block; padding: 1.5px 6px; border-radius: 999px; font-size: 7.5px; font-weight: 800; letter-spacing: 0.3px; }
+        </style>
+      </head>
+      <body>
+        <div class="sheet">
+          <!-- FRONT OF CARD -->
+          <div class="card">
+            <div class="front-hdr">
+              <div>
+                <div style="font-size:10px;font-weight:800;letter-spacing:0.3px;">FAITH FOUNDATION MISSION HOSPITAL</div>
+                <div style="font-size:7.5px;opacity:0.88;">Nsukka, Enugu State · Health Insurance Hand Card</div>
+              </div>
+              <div style="background:rgba(255,255,255,0.2);padding:2px 6px;border-radius:4px;font-size:8.5px;font-weight:800;">
+                ${c.schemeCode || 'HMO'}
+              </div>
+            </div>
+            <div class="body">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                <span class="pill" style="background:${c.isDependentPolicy ? '#e0f2fe' : '#ede9fe'};color:${c.isDependentPolicy ? '#0369a1' : '#6d28d9'};">
+                  ${c.isDependentPolicy ? `COVERED DEPENDENT (${c.dependentRelationship || 'FAMILY'})` : 'PRINCIPAL SUBSCRIBER'}
+                </span>
+                <span style="font-size:8px;font-weight:800;color:#15803d;">● ${c.status || 'ACTIVE'}</span>
+              </div>
+              <div style="font-size:13px;font-weight:800;color:#0f172a;margin-bottom:4px;">${c.name}</div>
+              <table style="width:100%;font-size:9px;border-collapse:collapse;">
+                <tr><td style="color:#64748b;padding:1.5px 0;width:36%;">Hospital Folder:</td><td style="font-weight:800;font-family:monospace;color:#1e3a8a;">#${c.folderNumber}</td></tr>
+                <tr><td style="color:#64748b;padding:1.5px 0;">Policy Number:</td><td style="font-weight:800;font-family:monospace;">${c.membershipNumber}</td></tr>
+                <tr><td style="color:#64748b;padding:1.5px 0;">Scheme &amp; Plan:</td><td style="font-weight:700;">${schemeMatch?.shortName || c.schemeName} · ${c.planName}</td></tr>
+                <tr><td style="color:#64748b;padding:1.5px 0;">Bio / Blood:</td><td style="font-weight:600;">${c.age} yrs · ${c.gender} · ${c.bloodGroup || '—'} / ${c.genotype || '—'}</td></tr>
+              </table>
+            </div>
+            <div class="ftr">
+              <span>Valid: ${c.effectiveDate ? String(c.effectiveDate).slice(0, 10) : 'Active'} → ${c.expiryDate ? String(c.expiryDate).slice(0, 10) : 'Valid'}</span>
+              <span>Present at Reception &amp; Cashier</span>
+            </div>
+          </div>
+
+          <!-- BACK OF CARD -->
+          <div class="card">
+            <div class="body">${backContentHtml}</div>
+            <div class="ftr">
+              <span>Faith Foundation Mission Hospital, Nsukka · Insurance Desk</span>
+              <span>${c.membershipNumber}</span>
+            </div>
+          </div>
+        </div>
+        <script>window.onload = function() { window.print(); };</script>
+      </body>
+      </html>
+    `);
+    win.document.close();
+  };
+
+  // Add & link a new Family Dependent onto an existing Principal policy (never replaces the Principal)
+  const handleAddDependentToPolicy = async () => {
+    if (!reconcileClient) return;
+    if (!newDepForm.name.trim() && !newDepForm.linkedPatientId) {
+      enqueueSnackbar('Search an existing patient or enter the dependent name.', { variant: 'warning' });
+      return;
+    }
+    setDepReconcileLoading(true);
+    try {
+      const res = await api.post(`/insurance/clients/${reconcileClient.id}/dependents`, {
+        name: newDepForm.name.trim(),
+        relationship: newDepForm.relationship,
+        gender: newDepForm.gender,
+        age: newDepForm.age ? Number(newDepForm.age) : undefined,
+        phone: newDepForm.phone.trim() || undefined,
+        linkedPatientId: newDepForm.linkedPatientId || undefined,
+      });
+      enqueueSnackbar(res.data?.message || 'Family dependent added!', { variant: 'success' });
+      if (res.data?.data?.coveredDependents) {
+        setReconcileClient((prev: any) => prev ? {
+          ...prev,
+          coverageScope: res.data.data.coverageScope || 'FAMILY',
+          coveredDependents: res.data.data.coveredDependents,
+        } : null);
+      }
+      setNewDepForm({ name: '', relationship: 'SPOUSE', gender: 'FEMALE', age: '', phone: '', linkedPatientId: null, linkedMrn: null });
+      fetchAllData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to add family dependent', { variant: 'error' });
+    } finally {
+      setDepReconcileLoading(false);
+    }
+  };
+
+  // Reconcile an unlinked family beneficiary to an existing MPI folder or create a new MPI folder
+  const handleReconcileDependent = async (mode: 'LINK_EXISTING' | 'CREATE_NEW') => {
+    if (!reconcileClient || !reconcilingDep) return;
+    if (mode === 'LINK_EXISTING' && !depPatientToLink) {
+      enqueueSnackbar('Select an existing hospital patient folder to link.', { variant: 'warning' });
+      return;
+    }
+    setDepReconcileLoading(true);
+    try {
+      const payload = mode === 'LINK_EXISTING'
+        ? { patientId: depPatientToLink.id }
+        : { createNewPatient: true, phone: reconcilingDep.phone || '' };
+      const res = await api.post(`/insurance/clients/${reconcileClient.id}/dependents/${reconcilingDep.id}/link`, payload);
+      enqueueSnackbar(res.data?.message || 'Dependent reconciled & HMO policy activated!', { variant: 'success' });
+      const updatedDep = res.data?.data?.dependent;
+      if (updatedDep) {
+        setReconcileClient((prev: any) => prev ? {
+          ...prev,
+          coveredDependents: (prev.coveredDependents || []).map((d: any) => d.id === updatedDep.id ? updatedDep : d),
+        } : null);
+      }
+      setReconcilingDep(null);
+      setDepPatientToLink(null);
+      fetchAllData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to reconcile family dependent', { variant: 'error' });
+    } finally {
+      setDepReconcileLoading(false);
+    }
   };
 
   // Remove family dependent row
@@ -559,11 +815,40 @@ export default function InsurancePortal() {
     }
   };
 
-  // Open Link Patient Dialog
+  // Open Unified Household & MPI Reconciliation Dialog (covers both Provisional Principal & all Family Dependents)
   const handleOpenLinkFolder = (client: any) => {
-    setClientToLink(client);
+    setReconcileClient(client);
+    setReconcilingDep(null);
+    setDepPatientToLink(null);
     setPatientToLink(null);
-    setOpenLinkFolderDialog(true);
+  };
+
+  // Link Provisional Principal inside the unified Household & MPI Reconciliation dialog
+  const handleLinkProvisionalPrincipal = async () => {
+    if (!reconcileClient || !patientToLink) {
+      enqueueSnackbar('Please select a registered hospital patient folder to link as Principal.', { variant: 'warning' });
+      return;
+    }
+    setLinkingPatient(true);
+    try {
+      const res = await api.post(`/insurance/clients/${reconcileClient.id}/link-patient`, {
+        patientId: patientToLink.id,
+      });
+      enqueueSnackbar(res.data?.message || 'Provisional Principal linked to permanent MPI folder!', { variant: 'success' });
+      setReconcileClient((prev: any) => prev ? {
+        ...prev,
+        patientId: patientToLink.id,
+        folderNumber: patientToLink.patientNumber,
+        name: patientToLink.fullName || prev.name,
+        isProvisionalFolder: false,
+      } : null);
+      setPatientToLink(null);
+      fetchAllData();
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to link provisional principal folder', { variant: 'error' });
+    } finally {
+      setLinkingPatient(false);
+    }
   };
 
   // Execute Link Patient to Policy
@@ -597,7 +882,7 @@ export default function InsurancePortal() {
         ...prev,
         plans: [
           ...(prev.plans || []),
-          { name: '', maxAnnualLimit: 1500000, copayPercentage: prev.defaultCopayPercentage || 10, deductibleAmount: 0 }
+          { name: '', maxAnnualLimit: 1500000, copayPercentage: prev.defaultCopayPercentage || 10, deductibleAmount: 0, maxDependents: (prev.code === 'NHIA' || prev.code === 'NHIS') ? 5 : 4 }
         ]
       }));
     } else {
@@ -605,7 +890,7 @@ export default function InsurancePortal() {
         ...prev,
         plans: [
           ...(prev.plans || []),
-          { name: '', maxAnnualLimit: 1500000, copayPercentage: prev.defaultCopayPercentage || 10, deductibleAmount: 0 }
+          { name: '', maxAnnualLimit: 1500000, copayPercentage: prev.defaultCopayPercentage || 10, deductibleAmount: 0, maxDependents: 4 }
         ]
       }));
     }
@@ -686,6 +971,7 @@ export default function InsurancePortal() {
           maxAnnualLimit: p.maxAnnualLimit || 1000000,
           copayPercentage: p.copayPercentage !== undefined ? p.copayPercentage : (scheme.defaultCopayPercentage || 10),
           deductibleAmount: p.deductibleAmount || 0,
+          maxDependents: p.maxDependents !== undefined ? Number(p.maxDependents) : ((scheme.code === 'NHIA' || scheme.code === 'NHIS') ? 5 : 4),
         }))
       : [
           {
@@ -1272,6 +1558,19 @@ export default function InsurancePortal() {
     }
   };
 
+  const handleSyncFromChargeMaster = async () => {
+    setSyncingChargeMaster(true);
+    try {
+      const res = await api.post('/insurance/tariffs/sync-charge-master');
+      enqueueSnackbar(res.data?.message || 'Synced Cashier Charge Master items into Insurance Tariffs.', { variant: 'success' });
+      await fetchAllData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to sync from Charge Master', { variant: 'error' });
+    } finally {
+      setSyncingChargeMaster(false);
+    }
+  };
+
   const handleExportTariffsCsv = () => {
     if (tariffs.length === 0) {
       enqueueSnackbar('No tariffs available to export', { variant: 'info' });
@@ -1738,28 +2037,40 @@ export default function InsurancePortal() {
                 </Stack>
               </Box>
 
-              {/* Client Registry Table */}
-              <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, border: '1px solid #e2e8f0' }}>
-                <Table size="small">
+              {/* Client Registry Table (Compact Wrapped Layout — Zero Horizontal Scroll) */}
+              <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, border: '1px solid #e2e8f0', overflowX: 'hidden' }}>
+                <Table
+                  size="small"
+                  sx={{
+                    width: '100%',
+                    tableLayout: 'fixed',
+                    '& th, & td': {
+                      px: 1,
+                      py: 0.9,
+                      fontSize: '0.76rem',
+                      whiteSpace: 'normal',
+                      wordBreak: 'break-word',
+                      verticalAlign: 'middle',
+                    },
+                  }}
+                >
                   <TableHead sx={{ bgcolor: '#f8fafc' }}>
                     <TableRow>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Folder & Status</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Client / Principal</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Coverage Scope</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Age / Gender</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Phone Number</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Scheme & Plan</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Policy / Enrollee No.</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Residential Address</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Blood / Genotype</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }}>Status</TableCell>
-                      <TableCell sx={{ fontWeight: 800, color: C.navy }} align="right">Actions</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '11%' }}>Folder & Status</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '15%' }}>Client / Principal</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '11%' }}>Coverage Scope</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '10%' }}>Bio & Blood</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '15%' }}>Contact & Address</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '14%' }}>Scheme & Plan</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '12%' }}>Policy No.</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '6%' }}>Status</TableCell>
+                      <TableCell sx={{ fontWeight: 800, color: C.navy, width: '6%' }} align="right">Actions</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
                     {filteredClients.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={11} align="center" sx={{ py: 4, color: C.gray }}>
+                        <TableCell colSpan={9} align="center" sx={{ py: 4, color: C.gray }}>
                           No insured clients found matching the selected filter. Click "Enroll Client into Scheme" to add an enrollee.
                         </TableCell>
                       </TableRow>
@@ -1784,34 +2095,83 @@ export default function InsurancePortal() {
                               <Typography variant="body2" sx={{ fontWeight: 700, color: C.navy }}>
                                 {client.name}
                               </Typography>
-                              {client.coveredDependents && client.coveredDependents.length > 0 && (
-                                <Tooltip title={`Covered Dependents: ${client.coveredDependents.map((d: any) => `${d.name} (${d.relationship})`).join(', ')}`}>
-                                  <Typography variant="caption" sx={{ color: C.purple, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                              {!client.isDependentPolicy && client.coveredDependents && client.coveredDependents.length > 0 && (
+                                <Tooltip title="Click to view & reconcile linked/unlinked family dependents to MPI patient folders">
+                                  <Typography
+                                    variant="caption"
+                                    onClick={() => {
+                                      setReconcileClient(client);
+                                      setReconcilingDep(null);
+                                      setDepPatientToLink(null);
+                                    }}
+                                    sx={{
+                                      color: C.purple,
+                                      fontWeight: 700,
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: 0.5,
+                                      cursor: 'pointer',
+                                      '&:hover': { textDecoration: 'underline' },
+                                    }}
+                                  >
                                     <FamilyRestroom sx={{ fontSize: 13 }} /> +{client.coveredDependents.length} Dependent{client.coveredDependents.length > 1 ? 's' : ''}
+                                    {client.coveredDependents.some((d: any) => !d.linkedPatientId && d.linkStatus !== 'LINKED_TO_MPI') && (
+                                      <Chip
+                                        label="Reconcile"
+                                        size="small"
+                                        sx={{ height: 16, fontSize: '0.58rem', fontWeight: 800, bgcolor: '#fef3c7', color: '#b45309', ml: 0.4 }}
+                                      />
+                                    )}
                                   </Typography>
                                 </Tooltip>
                               )}
                             </TableCell>
                             <TableCell>
-                              <Chip
-                                icon={client.coverageScope === 'FAMILY' ? <FamilyRestroom sx={{ fontSize: '13px !important' }} /> : <Person sx={{ fontSize: '13px !important' }} />}
-                                label={client.coverageScope === 'FAMILY' ? `Family (${client.coveredDependents?.length || 0} Dep.)` : client.coverageScope === 'CORPORATE_GROUP' ? 'Corporate' : 'Individual (Self)'}
-                                size="small"
-                                variant="outlined"
-                                sx={{
-                                  fontWeight: 700,
-                                  fontSize: '0.68rem',
-                                  borderColor: client.coverageScope === 'FAMILY' ? '#c084fc' : '#cbd5e1',
-                                  color: client.coverageScope === 'FAMILY' ? C.purple : C.navy,
-                                  bgcolor: client.coverageScope === 'FAMILY' ? '#faf5ff' : 'transparent',
-                                }}
-                              />
+                              {client.isDependentPolicy ? (
+                                <Tooltip title={client.principalName ? `Covered Dependent (${client.dependentRelationship || 'Family'}) under Principal: ${client.principalName}` : 'Covered Family Dependent (Manage dependents on Principal row)'}>
+                                  <Chip
+                                    icon={<Person sx={{ fontSize: '13px !important' }} />}
+                                    label={client.dependentRelationship ? `Dependent (${client.dependentRelationship})` : 'Dependent'}
+                                    size="small"
+                                    variant="outlined"
+                                    sx={{
+                                      fontWeight: 700,
+                                      fontSize: '0.68rem',
+                                      borderColor: '#0ea5e9',
+                                      color: '#0369a1',
+                                      bgcolor: '#f0f9ff',
+                                    }}
+                                  />
+                                </Tooltip>
+                              ) : (
+                                <Chip
+                                  icon={client.coverageScope === 'FAMILY' ? <FamilyRestroom sx={{ fontSize: '13px !important' }} /> : <Person sx={{ fontSize: '13px !important' }} />}
+                                  label={client.coverageScope === 'FAMILY' ? `Family (${client.coveredDependents?.length || 0} Dep.)` : client.coverageScope === 'CORPORATE_GROUP' ? 'Corporate' : 'Individual (Self)'}
+                                  size="small"
+                                  variant="outlined"
+                                  sx={{
+                                    fontWeight: 700,
+                                    fontSize: '0.68rem',
+                                    borderColor: client.coverageScope === 'FAMILY' ? '#c084fc' : '#cbd5e1',
+                                    color: client.coverageScope === 'FAMILY' ? C.purple : C.navy,
+                                    bgcolor: client.coverageScope === 'FAMILY' ? '#faf5ff' : 'transparent',
+                                  }}
+                                />
+                              )}
                             </TableCell>
                             <TableCell>
-                              {client.age} yrs · {client.gender}
+                              <Typography variant="caption" sx={{ display: 'block', fontWeight: 600, color: C.navy }}>
+                                {client.age} yrs · {client.gender}
+                              </Typography>
+                              <Chip label={`${client.bloodGroup} · ${client.genotype}`} size="small" variant="outlined" sx={{ fontWeight: 600, fontSize: '0.62rem', height: 18, mt: 0.3 }} />
                             </TableCell>
-                            <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.82rem' }}>
-                              {client.phone}
+                            <TableCell>
+                              <Typography variant="caption" sx={{ display: 'block', fontFamily: 'monospace', fontWeight: 600, color: C.navy }}>
+                                {client.phone}
+                              </Typography>
+                              <Typography variant="caption" sx={{ display: 'block', color: C.gray, fontSize: '0.68rem', lineHeight: 1.25 }}>
+                                {client.address}
+                              </Typography>
                             </TableCell>
                             <TableCell>
                               <Chip
@@ -1821,42 +2181,65 @@ export default function InsurancePortal() {
                                   bgcolor: alpha(schemeMatch?.color || C.blue, 0.12),
                                   color: schemeMatch?.color || C.blue,
                                   fontWeight: 700,
-                                  fontSize: '0.68rem',
+                                  fontSize: '0.64rem',
+                                  height: 'auto',
+                                  py: 0.25,
+                                  '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.2 },
                                   mb: 0.3
                                 }}
                               />
-                              <Typography variant="caption" sx={{ display: 'block', color: C.gray, fontSize: '0.7rem' }}>
+                              <Typography variant="caption" sx={{ display: 'block', color: C.gray, fontSize: '0.68rem', lineHeight: 1.2 }}>
                                 {client.planName}
                               </Typography>
                             </TableCell>
-                            <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: C.navy }}>
+                            <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: C.navy, fontSize: '0.72rem' }}>
                               {client.membershipNumber}
-                            </TableCell>
-                            <TableCell sx={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              <Tooltip title={client.address}><Typography variant="caption">{client.address}</Typography></Tooltip>
-                            </TableCell>
-                            <TableCell>
-                              <Chip label={`${client.bloodGroup} · ${client.genotype}`} size="small" variant="outlined" sx={{ fontWeight: 600, fontSize: '0.68rem' }} />
                             </TableCell>
                             <TableCell>
                               <Chip
                                 label={client.status}
                                 size="small"
                                 color={client.status === 'ACTIVE' ? 'success' : 'warning'}
-                                sx={{ fontWeight: 700, fontSize: '0.68rem' }}
+                                sx={{ fontWeight: 700, fontSize: '0.62rem', height: 20 }}
                               />
                             </TableCell>
                             <TableCell align="right">
-                              <Stack direction="row" spacing={0.5} justifyContent="flex-end">
-                                <Tooltip title="Link / Update Hospital Patient Folder (Records Staff)">
+                              <Stack direction="row" spacing={0.3} justifyContent="flex-end" alignItems="center">
+                                <Tooltip title="Print Preview & Print Insurance Hand Card (Plastic / Paper)">
                                   <IconButton
                                     size="small"
-                                    onClick={() => handleOpenLinkFolder(client)}
-                                    sx={{ color: client.isProvisionalFolder ? C.amber : C.gray, '&:hover': { color: C.blue, bgcolor: '#eff6ff' } }}
+                                    onClick={() => setCardPreviewClient(client)}
+                                    sx={{ color: C.blue, '&:hover': { bgcolor: '#eff6ff' } }}
                                   >
-                                    <LinkIcon fontSize="small" />
+                                    <Print fontSize="small" />
                                   </IconButton>
                                 </Tooltip>
+                                {!client.isDependentPolicy ? (
+                                  <Tooltip title="Add / Manage Family Dependents & Reconcile Beneficiaries">
+                                    <IconButton
+                                      size="small"
+                                      onClick={() => {
+                                        setReconcileClient(client);
+                                        setReconcilingDep(null);
+                                        setDepPatientToLink(null);
+                                      }}
+                                      sx={{ color: C.purple, '&:hover': { bgcolor: '#faf5ff' } }}
+                                    >
+                                      <FamilyRestroom fontSize="small" />
+                                    </IconButton>
+                                  </Tooltip>
+                                ) : null}
+                                {client.isProvisionalFolder && !client.isDependentPolicy && (
+                                  <Tooltip title="Link Provisional Principal Walk-in to Permanent Hospital Folder">
+                                    <IconButton
+                                      size="small"
+                                      onClick={() => handleOpenLinkFolder(client)}
+                                      sx={{ color: C.amber, '&:hover': { color: C.blue, bgcolor: '#eff6ff' } }}
+                                    >
+                                      <LinkIcon fontSize="small" />
+                                    </IconButton>
+                                  </Tooltip>
+                                )}
                               </Stack>
                             </TableCell>
                           </TableRow>
@@ -2101,18 +2484,33 @@ export default function InsurancePortal() {
                 </Grid>
               </Grid>
 
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-                <Typography variant="subtitle1" sx={{ fontWeight: 800, color: C.navy }}>
-                  Capitation Ledger & Monthly Bank Remittance
-                </Typography>
-                <Button
-                  variant="contained"
-                  startIcon={<Add />}
-                  onClick={() => setOpenAddCapitationDialog(true)}
-                  sx={{ bgcolor: C.blue, textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
-                >
-                  Record Monthly Capitation
-                </Button>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+                <Box>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 800, color: C.navy }}>
+                    Capitation Ledger & Monthly Bank Remittance
+                  </Typography>
+                  {!canRecordCapitation && (
+                    <Typography variant="caption" color="text.secondary">
+                      Read-Only Reconciliation View — Monthly bank remittances are recorded by the <strong>Finance / Accounts Office</strong>. Use variance alerts below for HMO follow-up.
+                    </Typography>
+                  )}
+                </Box>
+                {canRecordCapitation ? (
+                  <Button
+                    variant="contained"
+                    startIcon={<Add />}
+                    onClick={() => setOpenAddCapitationDialog(true)}
+                    sx={{ bgcolor: C.blue, textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                  >
+                    Record Monthly Capitation
+                  </Button>
+                ) : (
+                  <Chip
+                    label="Read-Only · Recorded by Finance Office"
+                    size="small"
+                    sx={{ bgcolor: '#eff6ff', color: C.blue, fontWeight: 700, border: '1px solid #bfdbfe' }}
+                  />
+                )}
               </Box>
 
               <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
@@ -2220,9 +2618,19 @@ export default function InsurancePortal() {
                           <Chip
                             label={claim.status}
                             size="small"
-                            color={claim.status === 'PAID' ? 'success' : (claim.status === 'APPROVED' ? 'info' : 'warning')}
+                            color={claim.status === 'PAID' ? 'success' : (claim.status === 'PARTIALLY_PAID' ? 'warning' : (claim.status === 'APPROVED' ? 'info' : 'warning'))}
                             sx={{ fontWeight: 700, fontSize: '0.68rem' }}
                           />
+                          {Number(claim.settledAmount || 0) > 0 && (
+                            <Typography variant="caption" sx={{ display: 'block', color: C.green, fontWeight: 700, fontSize: '0.66rem', mt: 0.3 }}>
+                              Paid: ₦{Number(claim.settledAmount).toLocaleString()}{claim.glJournalId ? ` · ${claim.glJournalId}` : ''}
+                            </Typography>
+                          )}
+                          {Number(claim.vettedShortfall || 0) > 0 && (
+                            <Typography variant="caption" sx={{ display: 'block', color: C.red, fontWeight: 700, fontSize: '0.65rem' }}>
+                              Shortfall: -₦{Number(claim.vettedShortfall).toLocaleString()} ({claim.shortfallTreatment === 'CONTEST_WITH_HMO' ? 'Contest w/ HMO' : 'Write-Off'})
+                            </Typography>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -2501,6 +2909,21 @@ export default function InsurancePortal() {
                             </TableCell>
                             <TableCell sx={{ textAlign: 'center' }}>
                               <Stack direction="row" spacing={0.5} justifyContent="center">
+                                {auth.status === 'PENDING' && (
+                                  <Tooltip title="Verify HMO Coverage, Enter PA Code & Approve (Automatically deducts HMO cover on Cashier bill)">
+                                    <Button
+                                      size="small"
+                                      variant="contained"
+                                      color="success"
+                                      onClick={() => {
+                                        handleOpenEditAuth({ ...auth, status: 'APPROVED' });
+                                      }}
+                                      sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.7rem', py: 0.3, px: 1, borderRadius: 1.5 }}
+                                    >
+                                      Verify & Approve
+                                    </Button>
+                                  </Tooltip>
+                                )}
                                 {auth.status === 'APPROVED' && (
                                   <Tooltip title="Mark as Claimed / Used at Clinic">
                                     <IconButton
@@ -3108,7 +3531,17 @@ export default function InsurancePortal() {
                   />
                 </Stack>
 
-                <Stack direction="row" spacing={1.5}>
+                <Stack direction="row" spacing={1.5} flexWrap="wrap">
+                  <Button
+                    variant="outlined"
+                    color="success"
+                    startIcon={<Refresh />}
+                    disabled={syncingChargeMaster}
+                    sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                    onClick={handleSyncFromChargeMaster}
+                  >
+                    {syncingChargeMaster ? 'Syncing Charge Master…' : 'Sync from Charge Master'}
+                  </Button>
                   <Button
                     variant="outlined"
                     startIcon={<FileDownload />}
@@ -3699,22 +4132,42 @@ export default function InsurancePortal() {
             </Grid>
 
             {/* If Family Plan or Corporate Plan: Dynamic Dependents Builder */}
-            {(clientForm.coverageScope === 'FAMILY' || clientForm.coverageScope === 'CORPORATE_GROUP') && (
+            {(clientForm.coverageScope === 'FAMILY' || clientForm.coverageScope === 'CORPORATE_GROUP') && (() => {
+              const activeSchemeObj = schemes.find((s: any) => s.code === clientForm.schemeCode);
+              const activePlanObj = activeSchemeObj?.plans?.find((p: any) => p.id === clientForm.planId) || activeSchemeObj?.plans?.[0];
+              const maxDepCap = activePlanObj?.maxDependents !== undefined ? Number(activePlanObj.maxDependents) : 4;
+              const currentDepCount = clientForm.coveredDependents?.length || 0;
+              const atLimit = currentDepCount >= maxDepCap;
+              return (
               <Box sx={{ mt: 2, pt: 2, borderTop: '1px dashed #cbd5e1' }}>
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy }}>
-                    Covered Family Dependents / Beneficiaries ({clientForm.coveredDependents?.length || 0})
-                  </Typography>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy }}>
+                      Covered Family Dependents / Beneficiaries
+                    </Typography>
+                    <Chip
+                      label={`${currentDepCount} / ${maxDepCap} Max`}
+                      size="small"
+                      color={atLimit ? 'warning' : 'primary'}
+                      sx={{ fontWeight: 800, fontSize: '0.68rem', height: 22 }}
+                    />
+                  </Stack>
                   <Button
                     size="small"
                     variant="outlined"
                     startIcon={<Add />}
+                    disabled={atLimit}
                     onClick={handleAddDependentRow}
                     sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
                   >
-                    Add Dependent
+                    {atLimit ? `Plan Limit Reached (${maxDepCap})` : 'Add Dependent'}
                   </Button>
                 </Box>
+                {maxDepCap === 0 && (
+                  <Alert severity="warning" sx={{ borderRadius: 2, mb: 1.5 }}>
+                    <strong>Individual-Only Tier:</strong> "{activePlanObj?.name || 'This plan'}" is configured for <strong>0 dependents</strong>. Choose a Family plan tier or update Max Dependents in Schemes Configuration.
+                  </Alert>
+                )}
 
                 {(!clientForm.coveredDependents || clientForm.coveredDependents.length === 0) ? (
                   <Alert severity="info" sx={{ borderRadius: 2 }}>
@@ -3723,19 +4176,97 @@ export default function InsurancePortal() {
                 ) : (
                   <Stack spacing={1.5}>
                     {clientForm.coveredDependents.map((dep: any, index: number) => (
-                      <Paper key={dep.id || index} variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#fff' }}>
-                        <Grid container spacing={1.5} alignItems="center">
-                          <Grid item xs={12} sm={4}>
-                            <TextField
-                              fullWidth
+                      <Paper key={dep.id || index} variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: dep.linkedPatientId ? '#f0fdf4' : '#fff', borderColor: dep.linkedPatientId ? '#86efac' : undefined }}>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+                          {dep.linkedPatientId ? (
+                            <Chip
+                              icon={<CheckCircle sx={{ fontSize: '14px !important' }} />}
+                              label={`Linked MPI Patient · Folder #${dep.linkedMrn} (HMO Policy Auto-Activates)`}
                               size="small"
-                              label="Dependent Full Name"
-                              placeholder="e.g. Mary Eze"
-                              value={dep.name}
-                              onChange={(e) => handleDependentFieldChange(index, 'name', e.target.value)}
+                              color="success"
+                              sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22 }}
+                            />
+                          ) : (
+                            <Chip
+                              icon={<PersonSearch sx={{ fontSize: '14px !important' }} />}
+                              label="Search Existing MPI Patient OR Type Name for Unregistered Beneficiary"
+                              size="small"
+                              sx={{ fontWeight: 700, fontSize: '0.66rem', height: 22, bgcolor: '#fef3c7', color: '#92400e' }}
+                            />
+                          )}
+                          {dep.linkedPatientId && (
+                            <Button
+                              size="small"
+                              color="inherit"
+                              onClick={() => {
+                                setClientForm((prev: any) => {
+                                  const updated = [...(prev.coveredDependents || [])];
+                                  updated[index] = { ...updated[index], linkedPatientId: null, linkedMrn: null, linkStatus: 'UNLINKED_BENEFICIARY' };
+                                  return { ...prev, coveredDependents: updated };
+                                });
+                              }}
+                              sx={{ textTransform: 'none', fontSize: '0.68rem', py: 0 }}
+                            >
+                              Unlink MPI
+                            </Button>
+                          )}
+                        </Box>
+                        <Grid container spacing={1.5} alignItems="center">
+                          <Grid item xs={12} sm={4.5}>
+                            <Autocomplete
+                              freeSolo
+                              size="small"
+                              options={registeredPatients.filter((p) => p.id !== clientForm.patientId)}
+                              getOptionLabel={(opt: any) =>
+                                typeof opt === 'string'
+                                  ? opt
+                                  : `${opt.fullName} (Folder #${opt.patientNumber}) · ${opt.gender || ''}`
+                              }
+                              inputValue={dep.name || ''}
+                              onInputChange={(_, val, reason) => {
+                                if (val.length >= 2) searchHospitalPatients(val);
+                                if (reason === 'input') {
+                                  setClientForm((prev: any) => {
+                                    const updated = [...(prev.coveredDependents || [])];
+                                    updated[index] = {
+                                      ...updated[index],
+                                      name: val,
+                                      linkedPatientId: null,
+                                      linkedMrn: null,
+                                      linkStatus: 'UNLINKED_BENEFICIARY',
+                                    };
+                                    return { ...prev, coveredDependents: updated };
+                                  });
+                                }
+                              }}
+                              onChange={(_, val: any) => {
+                                if (val && typeof val === 'object') {
+                                  setClientForm((prev: any) => {
+                                    const updated = [...(prev.coveredDependents || [])];
+                                    updated[index] = {
+                                      ...updated[index],
+                                      name: val.fullName || '',
+                                      gender: String(val.gender || 'FEMALE').toUpperCase() === 'MALE' ? 'MALE' : 'FEMALE',
+                                      age: val.age ? String(val.age) : updated[index].age,
+                                      phone: val.phone || updated[index].phone || '',
+                                      linkedPatientId: val.id,
+                                      linkedMrn: val.patientNumber,
+                                      linkStatus: 'LINKED_TO_MPI',
+                                    };
+                                    return { ...prev, coveredDependents: updated };
+                                  });
+                                }
+                              }}
+                              renderInput={(params) => (
+                                <TextField
+                                  {...params}
+                                  label="Search MPI Patient or Type Beneficiary Name"
+                                  placeholder="Search name/MRN or type e.g. Mary Eze"
+                                />
+                              )}
                             />
                           </Grid>
-                          <Grid item xs={6} sm={2.5}>
+                          <Grid item xs={6} sm={2.2}>
                             <FormControl fullWidth size="small">
                               <InputLabel>Relationship</InputLabel>
                               <Select
@@ -3752,7 +4283,7 @@ export default function InsurancePortal() {
                               </Select>
                             </FormControl>
                           </Grid>
-                          <Grid item xs={6} sm={2}>
+                          <Grid item xs={6} sm={1.8}>
                             <FormControl fullWidth size="small">
                               <InputLabel>Gender</InputLabel>
                               <Select
@@ -3765,7 +4296,7 @@ export default function InsurancePortal() {
                               </Select>
                             </FormControl>
                           </Grid>
-                          <Grid item xs={6} sm={1.5}>
+                          <Grid item xs={4} sm={1.3}>
                             <TextField
                               fullWidth
                               size="small"
@@ -3776,6 +4307,16 @@ export default function InsurancePortal() {
                             />
                           </Grid>
                           <Grid item xs={6} sm={1.5}>
+                            <TextField
+                              fullWidth
+                              size="small"
+                              label="Phone (Opt.)"
+                              placeholder="080..."
+                              value={dep.phone || ''}
+                              onChange={(e) => handleDependentFieldChange(index, 'phone', e.target.value)}
+                            />
+                          </Grid>
+                          <Grid item xs={2} sm={0.7}>
                             <IconButton
                               color="error"
                               size="small"
@@ -3791,7 +4332,8 @@ export default function InsurancePortal() {
                   </Stack>
                 )}
               </Box>
-            )}
+              );
+            })()}
           </Paper>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
@@ -3803,6 +4345,527 @@ export default function InsurancePortal() {
             sx={{ bgcolor: C.blue, textTransform: 'none', fontWeight: 700 }}
           >
             {clientForm.isNewPatient ? "Register & Enroll Walk-in Enrollee" : "Enroll Patient into Scheme"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ══════════════════════════════════════════════════════════════════════
+          DIALOG: INSURANCE HAND CARD PRINT PREVIEW (PLASTIC CR80 / PAPER CARD)
+         ══════════════════════════════════════════════════════════════════ */}
+      <Dialog
+        open={Boolean(cardPreviewClient)}
+        onClose={() => setCardPreviewClient(null)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800, color: C.navy, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <Print sx={{ color: C.blue }} />
+            <span>Insurance Hand Card — Print Preview</span>
+          </Box>
+          <Stack direction="row" spacing={1}>
+            <Chip
+              label="Plastic PVC Card (CR80)"
+              onClick={() => setCardPrintFormat('CR80_PVC')}
+              color={cardPrintFormat === 'CR80_PVC' ? 'primary' : 'default'}
+              variant={cardPrintFormat === 'CR80_PVC' ? 'filled' : 'outlined'}
+              size="small"
+              sx={{ fontWeight: 700, cursor: 'pointer' }}
+            />
+            <Chip
+              label="Paper Hand Card (A4 Cut-Out)"
+              onClick={() => setCardPrintFormat('PAPER_CARD')}
+              color={cardPrintFormat === 'PAPER_CARD' ? 'primary' : 'default'}
+              variant={cardPrintFormat === 'PAPER_CARD' ? 'filled' : 'outlined'}
+              size="small"
+              sx={{ fontWeight: 700, cursor: 'pointer' }}
+            />
+          </Stack>
+        </DialogTitle>
+        <DialogContent dividers sx={{ bgcolor: '#f1f5f9' }}>
+          {cardPreviewClient && (() => {
+            const c = cardPreviewClient;
+            const schemeMatch = schemes.find((s: any) => s.code === c.schemeCode);
+            const accent = schemeMatch?.color || C.blue;
+            const principalObj = getPrincipalForDependent(c);
+            return (
+              <Grid container spacing={2.5} justifyContent="center">
+                {/* FRONT PREVIEW */}
+                <Grid item xs={12} md={6}>
+                  <Typography variant="caption" sx={{ fontWeight: 800, color: C.gray, display: 'block', mb: 0.8, textAlign: 'center', textTransform: 'uppercase' }}>
+                    Front of Hand Card
+                  </Typography>
+                  <Paper elevation={3} sx={{ borderRadius: 2.5, overflow: 'hidden', border: '1px solid #cbd5e1', minHeight: 225, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                    <Box sx={{ background: `linear-gradient(135deg, #0f172a, ${accent})`, color: '#fff', p: 1.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Box>
+                        <Typography variant="caption" sx={{ fontWeight: 900, display: 'block', letterSpacing: 0.4, lineHeight: 1.2 }}>
+                          FAITH FOUNDATION MISSION HOSPITAL
+                        </Typography>
+                        <Typography variant="caption" sx={{ fontSize: '0.65rem', opacity: 0.85 }}>
+                          Nsukka · Health Insurance Hand Card
+                        </Typography>
+                      </Box>
+                      <Chip label={c.schemeCode || 'HMO'} size="small" sx={{ bgcolor: 'rgba(255,255,255,0.2)', color: '#fff', fontWeight: 800, height: 22, fontSize: '0.68rem' }} />
+                    </Box>
+                    <Box sx={{ p: 1.8, flex: 1 }}>
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 0.8 }}>
+                        <Chip
+                          label={c.isDependentPolicy ? `COVERED DEPENDENT (${c.dependentRelationship || 'FAMILY'})` : 'PRINCIPAL SUBSCRIBER'}
+                          size="small"
+                          sx={{
+                            height: 20,
+                            fontSize: '0.63rem',
+                            fontWeight: 800,
+                            bgcolor: c.isDependentPolicy ? '#e0f2fe' : '#ede9fe',
+                            color: c.isDependentPolicy ? '#0369a1' : '#6d28d9',
+                          }}
+                        />
+                        <Typography variant="caption" sx={{ fontWeight: 800, color: C.green }}>● {c.status || 'ACTIVE'}</Typography>
+                      </Box>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 900, color: C.navy, mb: 0.6 }}>{c.name}</Typography>
+                      <Typography variant="caption" display="block"><strong>Folder No:</strong> <span style={{ fontFamily: 'monospace', color: C.blue, fontWeight: 800 }}>#{c.folderNumber}</span></Typography>
+                      <Typography variant="caption" display="block"><strong>Policy No:</strong> <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{c.membershipNumber}</span></Typography>
+                      <Typography variant="caption" display="block"><strong>Scheme &amp; Plan:</strong> {schemeMatch?.shortName || c.schemeName} · {c.planName}</Typography>
+                      <Typography variant="caption" display="block" color="text.secondary"><strong>Bio / Blood:</strong> {c.age} yrs · {c.gender} · {c.bloodGroup || '—'} / {c.genotype || '—'}</Typography>
+                    </Box>
+                    <Box sx={{ px: 1.5, py: 0.8, bgcolor: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between' }}>
+                      <Typography variant="caption" sx={{ fontSize: '0.65rem', color: C.gray }}>
+                        Valid: {c.effectiveDate ? String(c.effectiveDate).slice(0, 10) : 'Active'} → {c.expiryDate ? String(c.expiryDate).slice(0, 10) : 'Valid'}
+                      </Typography>
+                      <Typography variant="caption" sx={{ fontSize: '0.65rem', color: C.gray, fontWeight: 700 }}>Present at Reception</Typography>
+                    </Box>
+                  </Paper>
+                </Grid>
+
+                {/* BACK PREVIEW */}
+                <Grid item xs={12} md={6}>
+                  <Typography variant="caption" sx={{ fontWeight: 800, color: C.gray, display: 'block', mb: 0.8, textAlign: 'center', textTransform: 'uppercase' }}>
+                    Back of Hand Card ({c.isDependentPolicy ? 'Principal Details' : 'Covered Beneficiaries'})
+                  </Typography>
+                  <Paper elevation={3} sx={{ borderRadius: 2.5, overflow: 'hidden', border: '1px solid #cbd5e1', minHeight: 225, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                    <Box sx={{ p: 1.8, flex: 1 }}>
+                      {c.isDependentPolicy ? (
+                        <>
+                          <Typography variant="caption" sx={{ fontWeight: 800, color: C.navy, textTransform: 'uppercase', display: 'block', borderBottom: `2px solid ${accent}`, pb: 0.4, mb: 1 }}>
+                            Principal Subscriber Details
+                          </Typography>
+                          <Stack spacing={0.5}>
+                            <Typography variant="caption"><strong>Principal Name:</strong> {principalObj?.name || c.principalName || 'Registered Principal'}</Typography>
+                            <Typography variant="caption"><strong>Principal Folder:</strong> <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>#{principalObj?.folderNumber || '—'}</span></Typography>
+                            <Typography variant="caption"><strong>Principal Policy:</strong> <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{principalObj?.membershipNumber || String(c.membershipNumber || '').replace(/-D\d+$/i, '')}</span></Typography>
+                            <Typography variant="caption"><strong>Principal Phone:</strong> {principalObj?.phone || '—'}</Typography>
+                            <Typography variant="caption"><strong>Relationship:</strong> <span style={{ color: accent, fontWeight: 800 }}>{c.dependentRelationship || 'FAMILY DEPENDENT'}</span></Typography>
+                            <Typography variant="caption"><strong>Plan Tier:</strong> {c.planName}</Typography>
+                          </Stack>
+                        </>
+                      ) : (
+                        <>
+                          <Typography variant="caption" sx={{ fontWeight: 800, color: C.navy, textTransform: 'uppercase', display: 'block', borderBottom: `2px solid ${accent}`, pb: 0.4, mb: 1 }}>
+                            Covered Family Beneficiaries ({(c.coveredDependents || []).length})
+                          </Typography>
+                          {(c.coveredDependents || []).length === 0 ? (
+                            <Typography variant="caption" color="text.secondary">
+                              Individual / Principal Subscriber Only — No registered dependents attached.
+                            </Typography>
+                          ) : (
+                            <Table size="small" sx={{ '& td, & th': { py: 0.4, px: 0.6, fontSize: '0.68rem' } }}>
+                              <TableHead sx={{ bgcolor: '#f1f5f9' }}>
+                                <TableRow>
+                                  <TableCell sx={{ fontWeight: 800 }}>#</TableCell>
+                                  <TableCell sx={{ fontWeight: 800 }}>Name</TableCell>
+                                  <TableCell sx={{ fontWeight: 800 }}>Rel.</TableCell>
+                                  <TableCell sx={{ fontWeight: 800 }}>Folder / Policy No.</TableCell>
+                                </TableRow>
+                              </TableHead>
+                              <TableBody>
+                                {(c.coveredDependents || []).map((d: any, idx: number) => (
+                                  <TableRow key={d.id || idx}>
+                                    <TableCell>{idx + 1}</TableCell>
+                                    <TableCell sx={{ fontWeight: 700 }}>{d.name}</TableCell>
+                                    <TableCell>{d.relationship}</TableCell>
+                                    <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.64rem' }}>
+                                      {d.linkedMrn ? `#${d.linkedMrn}` : `${c.membershipNumber}-D${idx + 1}`}
+                                    </TableCell>
+                                  </TableRow>
+                                ))}
+                              </TableBody>
+                            </Table>
+                          )}
+                        </>
+                      )}
+                    </Box>
+                    <Box sx={{ px: 1.5, py: 0.8, bgcolor: '#f8fafc', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between' }}>
+                      <Typography variant="caption" sx={{ fontSize: '0.64rem', color: C.gray }}>Faith Foundation Mission Hospital · Insurance Desk</Typography>
+                      <Typography variant="caption" sx={{ fontSize: '0.64rem', fontFamily: 'monospace', color: C.gray }}>{c.membershipNumber}</Typography>
+                    </Box>
+                  </Paper>
+                </Grid>
+              </Grid>
+            );
+          })()}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setCardPreviewClient(null)} sx={{ textTransform: 'none' }}>Close</Button>
+          <Button
+            variant="contained"
+            startIcon={<Print />}
+            onClick={handlePrintInsuranceCard}
+            sx={{ bgcolor: C.blue, textTransform: 'none', fontWeight: 700 }}
+          >
+            Print {cardPrintFormat === 'CR80_PVC' ? 'Plastic PVC Card (CR80)' : 'Paper Hand Card'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ══════════════════════════════════════════════════════════════════════
+          DIALOG: FAMILY DEPENDENTS & MPI / EMERGENCY RECONCILIATION
+         ══════════════════════════════════════════════════════════════════ */}
+      <Dialog
+        open={Boolean(reconcileClient)}
+        onClose={() => { setReconcileClient(null); setReconcilingDep(null); setDepPatientToLink(null); }}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800, color: C.navy, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            <FamilyRestroom sx={{ color: C.purple }} />
+            <span>Household & MPI Reconciliation (Principal + Dependents)</span>
+          </Box>
+          {reconcileClient && (
+            <Chip
+              label={`${reconcileClient.schemeCode || ''} · ${reconcileClient.membershipNumber || ''}`}
+              size="small"
+              sx={{ fontWeight: 700, bgcolor: '#eff6ff', color: C.blue }}
+            />
+          )}
+        </DialogTitle>
+        <DialogContent dividers>
+          {reconcileClient && (
+            <Stack spacing={2}>
+              {/* Section 1: Principal Subscriber Status & Provisional Folder Linking */}
+              {reconcileClient.isProvisionalFolder ? (
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#fffbeb', borderColor: '#f59e0b' }}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.2 }}>
+                    <Box>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy }}>
+                        1. Principal Subscriber: {reconcileClient.name}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        Current Folder: <strong>#{reconcileClient.folderNumber} (Provisional Walk-In)</strong> · Plan: <strong>{reconcileClient.planName}</strong>
+                      </Typography>
+                    </Box>
+                    <Chip label="PROVISIONAL PRINCIPAL" size="small" sx={{ bgcolor: '#fef3c7', color: '#b45309', fontWeight: 800, fontSize: '0.68rem' }} />
+                  </Box>
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.2} alignItems="center">
+                    <Autocomplete
+                      fullWidth
+                      size="small"
+                      options={registeredPatients}
+                      value={patientToLink}
+                      getOptionLabel={(p: any) => `${p.fullName} (Folder #${p.patientNumber}) · Phone: ${p.phone || '—'} · ${p.gender || ''}`}
+                      loading={patientSearchLoading}
+                      onInputChange={(_, val) => {
+                        if (val.length >= 2) searchHospitalPatients(val);
+                      }}
+                      onChange={(_, val) => setPatientToLink(val)}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          label="Link Provisional Principal to Permanent MPI Folder"
+                          placeholder="Search registered hospital patient by Name or Folder No..."
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      )}
+                    />
+                    <Button
+                      variant="contained"
+                      startIcon={<LinkIcon />}
+                      disabled={!patientToLink || linkingPatient}
+                      onClick={handleLinkProvisionalPrincipal}
+                      sx={{ textTransform: 'none', fontWeight: 700, bgcolor: C.amber, '&:hover': { bgcolor: '#c2410c' }, whiteSpace: 'nowrap', px: 2.2 }}
+                    >
+                      {linkingPatient ? 'Linking…' : 'Link Principal'}
+                    </Button>
+                  </Stack>
+                  <Typography variant="caption" sx={{ color: '#92400e', display: 'block', mt: 0.8 }}>
+                    Linking the Principal preserves all {reconcileClient.coveredDependents?.length || 0} attached family dependent(s) listed below.
+                  </Typography>
+                </Paper>
+              ) : (
+                <Alert severity="success" sx={{ borderRadius: 2 }}>
+                  <strong>1. Principal Subscriber (Linked MPI):</strong> {reconcileClient.name} (Folder <strong>#{reconcileClient.folderNumber}</strong>) · <strong>{reconcileClient.planName}</strong>.
+                  <br />
+                  Add new family dependents below or reconcile unlinked beneficiaries in 1 click without modifying the Principal.
+                </Alert>
+              )}
+
+              {/* Inline Add & Link New Dependent to this Principal's Policy */}
+              {(() => {
+                const maxDepCap = reconcileClient.maxDependents !== undefined ? Number(reconcileClient.maxDependents) : 4;
+                const usedCount = (reconcileClient.coveredDependents || []).length;
+                const atCap = usedCount >= maxDepCap;
+                return (
+              <Paper variant="outlined" sx={{ p: 1.8, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.2, flexWrap: 'wrap', gap: 1 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy, display: 'flex', alignItems: 'center', gap: 0.7 }}>
+                    <PersonAdd sx={{ fontSize: 17, color: C.blue }} /> Add / Link Family Dependent to {reconcileClient.name}
+                  </Typography>
+                  <Chip
+                    label={`${usedCount} / ${maxDepCap} Dependents Used`}
+                    size="small"
+                    color={atCap ? 'warning' : 'primary'}
+                    sx={{ fontWeight: 800, fontSize: '0.68rem' }}
+                  />
+                </Box>
+                {atCap ? (
+                  <Alert severity="warning" sx={{ borderRadius: 1.5 }}>
+                    <strong>Plan Dependent Limit Reached ({usedCount}/{maxDepCap}):</strong> "{reconcileClient.planName}" allows up to <strong>{maxDepCap}</strong> dependent(s). Update <em>Max Dependents</em> in Schemes Configuration to increase this tier's limit.
+                  </Alert>
+                ) : (
+                <>
+                <Grid container spacing={1.2} alignItems="center">
+                  <Grid item xs={12} sm={4.5}>
+                    <Autocomplete
+                      freeSolo
+                      size="small"
+                      options={registeredPatients.filter((p) => p.id !== reconcileClient.patientId)}
+                      getOptionLabel={(opt: any) =>
+                        typeof opt === 'string' ? opt : `${opt.fullName} (Folder #${opt.patientNumber}) · ${opt.gender || ''}`
+                      }
+                      inputValue={newDepForm.name}
+                      onInputChange={(_, val, reason) => {
+                        if (val.length >= 2) searchHospitalPatients(val);
+                        if (reason === 'input') {
+                          setNewDepForm((prev) => ({ ...prev, name: val, linkedPatientId: null, linkedMrn: null }));
+                        }
+                      }}
+                      onChange={(_, val: any) => {
+                        if (val && typeof val === 'object') {
+                          setNewDepForm((prev) => ({
+                            ...prev,
+                            name: val.fullName || '',
+                            gender: String(val.gender || 'FEMALE').toUpperCase() === 'MALE' ? 'MALE' : 'FEMALE',
+                            age: val.age ? String(val.age) : prev.age,
+                            phone: val.phone || prev.phone,
+                            linkedPatientId: val.id,
+                            linkedMrn: val.patientNumber,
+                          }));
+                        }
+                      }}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          label="Search MPI Patient or Type Name"
+                          placeholder="Search Folder/Name or type beneficiary..."
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      )}
+                    />
+                  </Grid>
+                  <Grid item xs={6} sm={2.2}>
+                    <FormControl fullWidth size="small" sx={{ bgcolor: '#fff' }}>
+                      <InputLabel>Relationship</InputLabel>
+                      <Select
+                        value={newDepForm.relationship}
+                        label="Relationship"
+                        onChange={(e) => setNewDepForm((prev) => ({ ...prev, relationship: e.target.value }))}
+                      >
+                        <MenuItem value="SPOUSE">Spouse</MenuItem>
+                        <MenuItem value="CHILD">Child</MenuItem>
+                        <MenuItem value="PARENT">Parent</MenuItem>
+                        <MenuItem value="SIBLING">Sibling</MenuItem>
+                        <MenuItem value="WARD">Ward</MenuItem>
+                        <MenuItem value="OTHER">Other</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Grid>
+                  <Grid item xs={6} sm={1.8}>
+                    <FormControl fullWidth size="small" sx={{ bgcolor: '#fff' }}>
+                      <InputLabel>Gender</InputLabel>
+                      <Select
+                        value={newDepForm.gender}
+                        label="Gender"
+                        onChange={(e) => setNewDepForm((prev) => ({ ...prev, gender: e.target.value }))}
+                      >
+                        <MenuItem value="MALE">Male</MenuItem>
+                        <MenuItem value="FEMALE">Female</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Grid>
+                  <Grid item xs={4} sm={1.3}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      type="number"
+                      label="Age"
+                      value={newDepForm.age}
+                      onChange={(e) => setNewDepForm((prev) => ({ ...prev, age: e.target.value }))}
+                      sx={{ bgcolor: '#fff' }}
+                    />
+                  </Grid>
+                  <Grid item xs={8} sm={2.2}>
+                    <Button
+                      fullWidth
+                      variant="contained"
+                      size="small"
+                      disabled={depReconcileLoading || (!newDepForm.name.trim() && !newDepForm.linkedPatientId)}
+                      onClick={handleAddDependentToPolicy}
+                      sx={{ textTransform: 'none', fontWeight: 700, bgcolor: C.blue, height: 38 }}
+                    >
+                      {newDepForm.linkedPatientId ? '+ Link Patient' : '+ Add Beneficiary'}
+                    </Button>
+                  </Grid>
+                </Grid>
+                {newDepForm.linkedMrn && (
+                  <Typography variant="caption" sx={{ color: C.green, fontWeight: 700, display: 'block', mt: 0.7 }}>
+                    ✓ Selected existing MPI Patient (Folder #{newDepForm.linkedMrn}) — HMO policy will auto-activate on their folder.
+                  </Typography>
+                )}
+                </>
+                )}
+              </Paper>
+                );
+              })()}
+
+              {(!reconcileClient.coveredDependents || reconcileClient.coveredDependents.length === 0) && (
+                <Alert severity="warning" sx={{ borderRadius: 2 }}>
+                  No family dependents are registered on this policy yet. Use the form above to link an existing patient or add a beneficiary.
+                </Alert>
+              )}
+
+              <Stack spacing={1.5}>
+                {(reconcileClient.coveredDependents || []).map((dep: any) => {
+                  const isLinked = Boolean(dep.linkedPatientId || dep.linkStatus === 'LINKED_TO_MPI');
+                  const isEditingThis = reconcilingDep?.id === dep.id;
+                  return (
+                    <Paper
+                      key={dep.id}
+                      variant="outlined"
+                      sx={{
+                        p: 2,
+                        borderRadius: 2,
+                        bgcolor: isLinked ? '#f0fdf4' : '#fffbeb',
+                        borderColor: isLinked ? '#86efac' : '#fde68a',
+                      }}
+                    >
+                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                        <Box>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy }}>
+                            {dep.name} <Typography component="span" variant="caption" sx={{ color: C.gray, fontWeight: 700 }}>({dep.relationship} · {dep.gender || '—'}{dep.age !== undefined ? ` · ${dep.age} yrs` : ''})</Typography>
+                          </Typography>
+                          {dep.enrolledName && dep.enrolledName !== dep.name && (
+                            <Typography variant="caption" sx={{ color: '#64748b', fontStyle: 'italic', display: 'block', fontSize: '0.68rem' }}>
+                              HMO Card / Pre-Link Name: "{dep.enrolledName}"{dep.reconciledAt ? ` · Reconciled ${new Date(dep.reconciledAt).toLocaleDateString('en-GB')}` : ''}
+                            </Typography>
+                          )}
+                          {dep.phone && (
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              Phone: {dep.phone}
+                            </Typography>
+                          )}
+                        </Box>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                          {isLinked ? (
+                            <Chip
+                              icon={<CheckCircle sx={{ fontSize: '15px !important' }} />}
+                              label={`Linked MPI #${dep.linkedMrn || 'ACTIVE'} · HMO Active`}
+                              color="success"
+                              size="small"
+                              sx={{ fontWeight: 700 }}
+                            />
+                          ) : (
+                            <>
+                              <Chip
+                                icon={<Warning sx={{ fontSize: '15px !important' }} />}
+                                label="Unlinked Beneficiary"
+                                size="small"
+                                sx={{ bgcolor: '#fef3c7', color: '#92400e', fontWeight: 700 }}
+                              />
+                              <Button
+                                size="small"
+                                variant="contained"
+                                startIcon={<LinkIcon />}
+                                onClick={() => {
+                                  setReconcilingDep(isEditingThis ? null : dep);
+                                  setDepPatientToLink(null);
+                                  if (dep.name && dep.name.length >= 2) searchHospitalPatients(dep.name.split(' ')[0]);
+                                }}
+                                sx={{ textTransform: 'none', fontWeight: 700, bgcolor: C.blue }}
+                              >
+                                {isEditingThis ? 'Cancel' : 'Link / Reconcile to MPI'}
+                              </Button>
+                            </>
+                          )}
+                        </Box>
+                      </Box>
+
+                      {isEditingThis && !isLinked && (
+                        <Box sx={{ mt: 2, pt: 2, borderTop: '1px dashed #cbd5e1' }}>
+                          <Typography variant="caption" sx={{ fontWeight: 700, color: C.navy, display: 'block', mb: 1 }}>
+                            Option 1: Link to Existing Hospital Patient Folder (Routine or Retrospective Emergency Intake)
+                          </Typography>
+                          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems="center">
+                            <Autocomplete
+                              fullWidth
+                              size="small"
+                              options={registeredPatients}
+                              value={depPatientToLink}
+                              getOptionLabel={(p: any) => `${p.fullName} (Folder #${p.patientNumber}) · Phone: ${p.phone || '—'} · ${p.gender || ''}`}
+                              loading={patientSearchLoading}
+                              onInputChange={(_, val) => {
+                                if (val.length >= 2) searchHospitalPatients(val);
+                              }}
+                              onChange={(_, val) => setDepPatientToLink(val)}
+                              renderInput={(params) => (
+                                <TextField
+                                  {...params}
+                                  label="Search Existing MPI Patient (Name / Folder No)"
+                                  placeholder="Type name or hospital number..."
+                                />
+                              )}
+                            />
+                            <Button
+                              variant="contained"
+                              color="success"
+                              disabled={!depPatientToLink || depReconcileLoading}
+                              onClick={() => handleReconcileDependent('LINK_EXISTING')}
+                              sx={{ textTransform: 'none', fontWeight: 700, whiteSpace: 'nowrap', px: 2.5 }}
+                            >
+                              {depReconcileLoading ? 'Linking…' : 'Link & Activate HMO'}
+                            </Button>
+                          </Stack>
+
+                          <Divider sx={{ my: 1.5 }}>
+                            <Typography variant="caption" color="text.secondary" fontWeight={700}>OR</Typography>
+                          </Divider>
+
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                            <Typography variant="caption" color="text.secondary">
+                              <strong>Option 2:</strong> Dependent has never visited the hospital before? Create their official MPI Folder & activate their HMO policy now:
+                            </Typography>
+                            <Button
+                              variant="outlined"
+                              size="small"
+                              startIcon={<PersonAdd />}
+                              disabled={depReconcileLoading}
+                              onClick={() => handleReconcileDependent('CREATE_NEW')}
+                              sx={{ textTransform: 'none', fontWeight: 700 }}
+                            >
+                              Create New MPI Folder & Link
+                            </Button>
+                          </Box>
+                        </Box>
+                      )}
+                    </Paper>
+                  );
+                })}
+              </Stack>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => { setReconcileClient(null); setReconcilingDep(null); setDepPatientToLink(null); }} sx={{ textTransform: 'none', fontWeight: 700 }}>
+            Close
           </Button>
         </DialogActions>
       </Dialog>
@@ -4299,7 +5362,7 @@ export default function InsurancePortal() {
                   {editSchemeForm.plans?.map((pl: any, idx: number) => (
                     <Paper key={idx} variant="outlined" sx={{ p: 1.5, borderRadius: 1.5, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
                       <Grid container spacing={1.5} alignItems="center">
-                        <Grid item xs={12} sm={5}>
+                        <Grid item xs={12} sm={4}>
                           <TextField
                             fullWidth
                             size="small"
@@ -4309,7 +5372,7 @@ export default function InsurancePortal() {
                             onChange={(e) => handlePlanFieldChange(idx, 'name', e.target.value, true)}
                           />
                         </Grid>
-                        <Grid item xs={12} sm={4}>
+                        <Grid item xs={12} sm={3}>
                           <TextField
                             fullWidth
                             size="small"
@@ -4322,7 +5385,7 @@ export default function InsurancePortal() {
                             }}
                           />
                         </Grid>
-                        <Grid item xs={9} sm={2}>
+                        <Grid item xs={5} sm={2}>
                           <TextField
                             fullWidth
                             size="small"
@@ -4335,7 +5398,20 @@ export default function InsurancePortal() {
                             }}
                           />
                         </Grid>
-                        <Grid item xs={3} sm={1} sx={{ textAlign: 'center' }}>
+                        <Grid item xs={5} sm={2}>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            type="number"
+                            label="Max Dependents"
+                            inputProps={{ min: 0, max: 20 }}
+                            value={pl.maxDependents ?? 4}
+                            onChange={(e) => handlePlanFieldChange(idx, 'maxDependents', Math.max(0, Number(e.target.value) || 0), true)}
+                            helperText="0 = Principal only"
+                            FormHelperTextProps={{ sx: { mx: 0, fontSize: '0.62rem' } }}
+                          />
+                        </Grid>
+                        <Grid item xs={2} sm={1} sx={{ textAlign: 'center' }}>
                           <Tooltip title="Remove Plan Tier">
                             <span>
                               <IconButton

@@ -10,17 +10,43 @@ const router = Router();
 
 const superAdminGuard = (req: any, res: Response, next: any) => {
   const user = req.user;
-  const isSuperAdmin = Boolean(
-    user?.role === 'SUPER_ADMIN' ||
-    user?.roles?.includes('SUPER_ADMIN') ||
-    user?.role?.toUpperCase() === 'SUPER_ADMIN' ||
-    (user?.designation || '').toLowerCase().includes('super admin')
+  const roleUpper = String(user?.role || '').toUpperCase();
+  const rolesUpper = (Array.isArray(user?.roles) ? user.roles : []).map((r: any) => String(r).toUpperCase());
+  const desigLower = String(user?.designation || '').toLowerCase();
+
+  const isAuthorized = Boolean(
+    [
+      'SUPER_ADMIN',
+      'ADMIN',
+      'RECEPTIONIST',
+      'RECORD_OFFICER',
+      'FRONT_DESK',
+      'HIM',
+      'DOCTOR',
+      'NURSE',
+      'INSURANCE_OFFICER',
+      'HMO_OFFICER',
+      'STAFF',
+    ].includes(roleUpper) ||
+    rolesUpper.some((r: string) =>
+      ['SUPER_ADMIN', 'ADMIN', 'RECEPTIONIST', 'RECORD_OFFICER', 'FRONT_DESK', 'HIM', 'DOCTOR', 'NURSE', 'INSURANCE_OFFICER', 'HMO_OFFICER'].includes(r)
+    ) ||
+    desigLower.includes('super admin') ||
+    desigLower.includes('admin') ||
+    desigLower.includes('record') ||
+    desigLower.includes('reception') ||
+    desigLower.includes('front desk') ||
+    desigLower.includes('health information') ||
+    desigLower.includes('insurance') ||
+    desigLower.includes('hmo') ||
+    desigLower.includes('doctor') ||
+    desigLower.includes('nurse')
   );
 
-  if (!isSuperAdmin) {
+  if (!isAuthorized) {
     return res.status(403).json({
       success: false,
-      message: 'Access Denied: The Record Migration Station is restricted to Super Administrators only.'
+      message: 'Access Denied: The Record Migration Station is restricted to Medical Records Officers, Clinical Staff, Insurance Officers, and Administrators.'
     });
   }
   next();

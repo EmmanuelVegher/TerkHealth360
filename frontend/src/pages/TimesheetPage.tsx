@@ -504,11 +504,12 @@ export default function TimesheetPage() {
       }));
   }, [employees]);
 
-  // Executive Administrators & Bishop Dropdown Options — strictly from live database employees (no hardcoded demo names)
+  // Executive Administrators & Bishop Dropdown Options — strictly from live database employees
+  // Prioritizes Hospital Administrator role first (not Super Admin), then Bishop, then Medical Director, then Super Admin
   const EXECUTIVE_ADMIN_OPTIONS = useMemo(() => {
     if (!employees || employees.length === 0) return [];
 
-    return employees.filter((emp: any) => {
+    const filtered = employees.filter((emp: any) => {
       const role = (emp.role || emp.designation || '').toLowerCase();
       const dept = (emp.department || '').toLowerCase();
       return (
@@ -518,12 +519,36 @@ export default function TimesheetPage() {
         dept.includes('executive') ||
         dept.includes('diocese')
       );
-    }).map((emp: any) => ({
-      id: emp.id || emp.employeeId,
-      name: `${emp.firstName} ${emp.lastName}`.trim(),
-      title: emp.role || emp.designation || 'Hospital Administrator',
-      isBishop: (emp.role || '').toLowerCase().includes('bishop') || (emp.department || '').toLowerCase().includes('diocese')
-    }));
+    }).map((emp: any) => {
+      const fullName = `${emp.firstName} ${emp.lastName}`.trim();
+      const roleLower = String(emp.role || '').toLowerCase();
+      const desigLower = String(emp.designation || '').toLowerCase();
+      const nameLower = fullName.toLowerCase();
+      const isSuperAdminAccount =
+        roleLower.includes('super_admin') ||
+        roleLower.includes('super admin') ||
+        desigLower.includes('super admin') ||
+        nameLower.includes('superadmin');
+      const isBishop = roleLower.includes('bishop') || (emp.department || '').toLowerCase().includes('diocese');
+      const isHospitalAdmin =
+        !isSuperAdminAccount &&
+        !isBishop &&
+        (roleLower.includes('hospital administrator') ||
+          roleLower === 'admin' ||
+          roleLower === 'administrator' ||
+          desigLower.includes('hospital administrator') ||
+          nameLower.includes('hospital administrator'));
+      const priority = isHospitalAdmin ? 0 : isBishop ? 1 : !isSuperAdminAccount ? 2 : 3;
+      return {
+        id: emp.id || emp.employeeId,
+        name: fullName,
+        title: emp.role || emp.designation || 'Hospital Administrator',
+        isBishop,
+        priority,
+      };
+    });
+
+    return filtered.sort((a, b) => a.priority - b.priority);
   }, [employees]);
 
   // Keep selectedAdmin aligned with real DB executives
@@ -762,6 +787,26 @@ export default function TimesheetPage() {
     let totalActualStudyLeaveHours = 0;
     let totalActualTrainingHours = 0;
     let totalOffDutyDays = 0;
+    const coverReceivedRecords: Array<{
+      date: string;
+      day: number;
+      hours: number;
+      coveredByName: string;
+      coverAuthorizedBy: string;
+      coverReason: string;
+      clockIn: string;
+      clockOut: string;
+    }> = [];
+    const coverProvidedRecords: Array<{
+      date: string;
+      day: number;
+      hours: number;
+      coveredForName: string;
+      coverAuthorizedBy: string;
+      coverReason: string;
+      clockIn: string;
+      clockOut: string;
+    }> = [];
 
     for (let d = 1; d <= totalDays; d++) {
       const dateObj = new Date(year, monthIdx, d);
@@ -789,16 +834,83 @@ export default function TimesheetPage() {
         const sDate = s.scheduledDate || s.date;
         if (sDate !== dateStr) return false;
         if (String(s.shiftType || '').toUpperCase() === 'OFF_DUTY') return false;
+        const isCoverForMe =
+          Boolean(s.isCoverShift || s.isReliefShift || s.coveredForStaffName) &&
+          matchesThisStaff(s.coveredForStaffId || s.previousCashierId, undefined, s.coveredForStaffName || s.relievingFor || s.previousCashierName);
+        if (isCoverForMe) return true;
+        // Skip shifts where this staff is only covering someone else (attributed to the covered colleague)
+        if (Boolean(s.isCoverShift || s.isReliefShift || s.coveredForStaffName) && !isCoverForMe) return false;
         return matchesThisStaff(s.cashierId || s.empId, s.userId, s.cashierName || s.name);
       });
 
-      const dayAttendanceLogs = (attendanceList || []).filter((a: any) =>
+      const rawOwnAttendanceLogs = (attendanceList || []).filter((a: any) =>
         a.date === dateStr &&
         a.status !== 'ABSENT' &&
         a.clockIn && a.clockIn !== '—' &&
         matchesThisStaff(a.empId || a.staffId, a.userId, a.name)
       );
+
+      // Separate out shifts this staff worked as cover for a colleague (do not double-count in this staff's regular hours)
+      const coverProvidedLogsToday = rawOwnAttendanceLogs.filter((a: any) =>
+        Boolean(a.isCoverShift || a.isReliefShift || a.coveredForStaffName) &&
+        !matchesThisStaff(a.coveredForStaffId, undefined, a.coveredForStaffName)
+      );
+      for (const cp of coverProvidedLogsToday) {
+        coverProvidedRecords.push({
+          date: dateStr,
+          day: d,
+          hours: calcAttendanceDecimalHours(cp),
+          coveredForName: cp.coveredForStaffName || cp.relievingFor || 'Colleague',
+          coverAuthorizedBy: cp.coverAuthorizedBy || 'Unit Lead',
+          coverReason: cp.coverReason || cp.notes || 'Authorized Shift Cover',
+          clockIn: cp.clockIn || '—',
+          clockOut: (cp.clockOut && cp.clockOut !== '—') ? cp.clockOut : 'Active',
+        });
+      }
+
+      // Attendance logs where a colleague covered THIS staff's shift (attribute hours to THIS staff's timesheet with badge)
+      const coveredForMeLogs = (attendanceList || []).filter((a: any) =>
+        a.date === dateStr &&
+        a.status !== 'ABSENT' &&
+        a.clockIn && a.clockIn !== '—' &&
+        Boolean(a.isCoverShift || a.isReliefShift || a.coveredForStaffName) &&
+        matchesThisStaff(a.coveredForStaffId, undefined, a.coveredForStaffName) &&
+        !matchesThisStaff(a.empId || a.staffId, a.userId, a.name)
+      );
+
+      const ownRegularLogs = rawOwnAttendanceLogs.filter((a: any) => !coverProvidedLogsToday.includes(a));
+      const dayAttendanceLogs = [...ownRegularLogs, ...coveredForMeLogs];
       const primaryAtt = dayAttendanceLogs[0] || null;
+
+      const isCoveredShiftMatch = Boolean(
+        coveredForMeLogs.length > 0 ||
+        (matchingShift && (matchingShift.isCoverShift || matchingShift.isReliefShift) &&
+          matchesThisStaff(matchingShift.coveredForStaffId || matchingShift.previousCashierId, undefined, matchingShift.coveredForStaffName || matchingShift.relievingFor || matchingShift.previousCashierName))
+      );
+      const primaryCoverLog = coveredForMeLogs[0] || null;
+      const coveredByName = primaryCoverLog
+        ? (primaryCoverLog.coveredByStaffName || primaryCoverLog.name || 'Colleague')
+        : (isCoveredShiftMatch ? (matchingShift?.coveredByStaffName || matchingShift?.cashierName || 'Colleague') : '');
+      const coverAuthorizedBy = primaryCoverLog
+        ? (primaryCoverLog.coverAuthorizedBy || 'Unit Lead')
+        : (isCoveredShiftMatch ? (matchingShift?.coverAuthorizedBy || matchingShift?.reassignedBy || 'Unit Lead') : '');
+      const coverReason = primaryCoverLog
+        ? (primaryCoverLog.coverReason || primaryCoverLog.notes || 'Authorized Shift Cover')
+        : (isCoveredShiftMatch ? (matchingShift?.coverReason || matchingShift?.reassignmentNotes || 'Authorized Shift Cover') : '');
+
+      if (coveredForMeLogs.length > 0) {
+        const covHours = Math.round(coveredForMeLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0) * 10) / 10;
+        coverReceivedRecords.push({
+          date: dateStr,
+          day: d,
+          hours: covHours,
+          coveredByName: coveredByName.replace(/\s*\([^)]*\)\s*$/, '').trim(),
+          coverAuthorizedBy,
+          coverReason,
+          clockIn: primaryCoverLog?.clockIn || '—',
+          clockOut: (primaryCoverLog?.clockOut && primaryCoverLog.clockOut !== '—') ? primaryCoverLog.clockOut : 'Active',
+        });
+      }
 
       const isHoliday = !!matchingHoliday;
       const isLeave = !!matchingLeave;
@@ -977,6 +1089,10 @@ export default function TimesheetPage() {
         shiftStatus,
         isScheduledShift: isScheduled,
         isCompletedShift: isCompleted,
+        isCoveredByColleague: isCoveredShiftMatch && (coveredForMeLogs.length > 0 || actualProjH > 0 || Boolean(matchingShift)),
+        coveredByName: coveredByName ? coveredByName.replace(/\s*\([^)]*\)\s*$/, '').trim() : '',
+        coverAuthorizedBy,
+        coverReason,
         deductionStatus: 'Normal',
         deductionHours: 0,
         totalDaily: totalDailyActual
@@ -1009,6 +1125,8 @@ export default function TimesheetPage() {
       totalTrainingHours: totalActualTrainingHours,
       totalHoursWorked: totalHoursWorkedToDate,
       compliancePercentage,
+      coverReceivedRecords,
+      coverProvidedRecords,
       days
     };
   }
@@ -1046,9 +1164,10 @@ export default function TimesheetPage() {
       const userFullName = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.username || '';
 
       let activeUserSignature = sigData?.signatureData || null;
-      if (sigData) {
-        setSavedSignature(sigData);
-      }
+      setSavedSignature(sigData || null);
+      try {
+        localStorage.removeItem('user_digital_signature');
+      } catch (_) {}
 
       // For every user (Staff, Nurse, Doctor, Supervisor, Accountant, Hospital Administrator, Bishop),
       // Tab 0 ("Monthly Timesheet Grid") ALWAYS loads their OWN personal timesheet record!
@@ -1612,9 +1731,39 @@ export default function TimesheetPage() {
     }
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const result = ev.target?.result as string;
-      setUploadedSigPreview(result);
-      enqueueSnackbar('Signature image loaded successfully! Click "Save & Set Active Signature" to apply.', { variant: 'info' });
+      const rawDataUrl = ev.target?.result as string;
+      if (!rawDataUrl) return;
+      // SVG can be kept directly; raster PNG/JPG images are cleanly resized to max 600x220 PNG so they always persist reliably
+      if (file.type === 'image/svg+xml') {
+        setUploadedSigPreview(rawDataUrl);
+        enqueueSnackbar('Signature image loaded! Click "Save & Set Active Signature" to save it to your account.', { variant: 'info' });
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 600;
+        const maxH = 220;
+        const scale = Math.min(1, maxW / (img.width || maxW), maxH / (img.height || maxH));
+        const targetW = Math.max(1, Math.round((img.width || 300) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 100) * scale));
+        const offscreen = document.createElement('canvas');
+        offscreen.width = targetW;
+        offscreen.height = targetH;
+        const ctx = offscreen.getContext('2d');
+        if (ctx) {
+          ctx.clearRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          setUploadedSigPreview(offscreen.toDataURL('image/png'));
+        } else {
+          setUploadedSigPreview(rawDataUrl);
+        }
+        enqueueSnackbar('Signature image optimized & loaded! Click "Save & Set Active Signature" to save it to your account.', { variant: 'info' });
+      };
+      img.onerror = () => {
+        setUploadedSigPreview(rawDataUrl);
+        enqueueSnackbar('Signature image loaded! Click "Save & Set Active Signature" to save it to your account.', { variant: 'info' });
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -1649,7 +1798,9 @@ export default function TimesheetPage() {
       });
       setSavedSignature(res.data.data);
       try {
-        localStorage.setItem('user_digital_signature', sigData);
+        localStorage.removeItem('user_digital_signature');
+        const userSigKey = `user_digital_signature_${user?.id || user?.username || 'me'}`;
+        localStorage.setItem(userSigKey, sigData);
       } catch (e) {}
 
       // Immediately synchronize active timesheet in state if it belongs to this user
@@ -3128,18 +3279,20 @@ export default function TimesheetPage() {
                             setDayAuditModalOpen(true);
                           }}
                           sx={{
-                            bgcolor: bgColor,
+                            bgcolor: d.isCoveredByColleague ? '#f5f3ff' : bgColor,
                             cursor: 'pointer',
                             transition: 'all 0.15s ease',
                             '&:hover': { outline: '2px solid #2563eb', bgcolor: alpha('#2563eb', 0.05) }
                           }}
                         >
                           <Tooltip title={
-                            d.isFuture 
+                            d.isCoveredByColleague
+                              ? `Shift Covered by ${d.coveredByName} (${d.projectHours.toFixed(1)}h) · Authorized by ${d.coverAuthorizedBy || 'Unit Lead'}${d.coverReason ? ` · ${d.coverReason}` : ''}`
+                              : d.isFuture 
                               ? `Upcoming Roster Shift: Scheduled on ${d.date} (Awaiting Clock-in)`
                               : (d.shiftLabel || (isOff ? 'Roster Off-Duty Rest Day' : `Completed Shift: ${d.clockIn} – ${d.clockOut} (${d.projectHours}h)`))
                           }>
-                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.2 }}>
                               {isOff ? (
                                 <Typography variant="caption" sx={{ color: '#64748b', fontWeight: 800, fontSize: '0.72rem' }}>
                                   OFF
@@ -3150,9 +3303,24 @@ export default function TimesheetPage() {
                                 </Typography>
                               ) : (
                                 <>
-                                  <Typography variant="body2" fontWeight={800} color="#2563eb">
+                                  <Typography variant="body2" fontWeight={800} color={d.isCoveredByColleague ? '#6d28d9' : '#2563eb'}>
                                     {d.projectHours.toFixed(1)}
                                   </Typography>
+                                  {d.isCoveredByColleague && (
+                                    <Chip
+                                      label="Covered"
+                                      size="small"
+                                      sx={{
+                                        height: 14,
+                                        fontSize: '0.52rem',
+                                        fontWeight: 800,
+                                        bgcolor: '#ede9fe',
+                                        color: '#6d28d9',
+                                        border: '1px solid #c4b5fd',
+                                        '& .MuiChip-label': { px: 0.5 },
+                                      }}
+                                    />
+                                  )}
                                   {d.deductionHours > 0 && (
                                     <Typography variant="caption" sx={{ color: '#dc2626', fontWeight: 800, fontSize: '0.65rem', lineHeight: 1 }}>
                                       -{d.deductionHours.toFixed(1)}
@@ -3300,14 +3468,22 @@ export default function TimesheetPage() {
                                 </Typography>
                               ) : (
                                 <Box sx={{ textAlign: 'center' }}>
-                                  <Typography variant="caption" sx={{ color: '#0f766e', fontSize: '0.68rem', fontWeight: 800, display: 'block', lineHeight: 1.1 }}>
+                                  <Typography variant="caption" sx={{ color: d.isCoveredByColleague ? '#6d28d9' : '#0f766e', fontSize: '0.68rem', fontWeight: 800, display: 'block', lineHeight: 1.1 }}>
                                     {d.clockIn.split(' ')[0]} - {d.clockOut.split(' ')[0]}
                                   </Typography>
-                                  <Chip
-                                    label="✓ Handover"
-                                    size="small"
-                                    sx={{ height: 14, fontSize: '0.55rem', fontWeight: 800, bgcolor: '#dcfce7', color: '#166534', mt: 0.2 }}
-                                  />
+                                  {d.isCoveredByColleague ? (
+                                    <Chip
+                                      label={`By ${String(d.coveredByName || 'Colleague').split(' ')[0]}`}
+                                      size="small"
+                                      sx={{ height: 14, fontSize: '0.53rem', fontWeight: 800, bgcolor: '#ede9fe', color: '#6d28d9', border: '1px solid #c4b5fd', mt: 0.2, '& .MuiChip-label': { px: 0.5 } }}
+                                    />
+                                  ) : (
+                                    <Chip
+                                      label="✓ Handover"
+                                      size="small"
+                                      sx={{ height: 14, fontSize: '0.55rem', fontWeight: 800, bgcolor: '#dcfce7', color: '#166534', mt: 0.2 }}
+                                    />
+                                  )}
                                 </Box>
                               )}
                             </Box>
@@ -3454,6 +3630,92 @@ export default function TimesheetPage() {
               </Table>
             </Box>
           </Card>
+
+          {/* ─── Shift Cover Audit Summary Footnote ───────────────────────── */}
+          {(((currentGrid as any).coverReceivedRecords?.length || 0) > 0 || ((currentGrid as any).coverProvidedRecords?.length || 0) > 0) && (
+            <Card elevation={2} sx={{ p: 2.2, mb: 3, borderRadius: 2.5, bgcolor: '#f5f3ff', border: '1px solid #ddd6fe' }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1, mb: 1.5 }}>
+                <Typography variant="subtitle2" fontWeight={800} sx={{ color: '#5b21b6' }}>
+                  Shift Cover Audit Trail (Unit Lead Authorized)
+                </Typography>
+                <Chip
+                  label="Supervisor Review"
+                  size="small"
+                  sx={{ bgcolor: '#ede9fe', color: '#6d28d9', fontWeight: 800, fontSize: '0.7rem', border: '1px solid #c4b5fd' }}
+                />
+              </Box>
+
+              {((currentGrid as any).coverReceivedRecords?.length || 0) > 0 && (
+                <Box sx={{ mb: ((currentGrid as any).coverProvidedRecords?.length || 0) > 0 ? 1.5 : 0 }}>
+                  <Typography variant="caption" fontWeight={800} sx={{ color: '#6d28d9', display: 'block', mb: 0.75 }}>
+                    Shifts Covered by Colleagues (Hours Reflected in This Timesheet with "Covered" Badge):
+                  </Typography>
+                  <Stack spacing={0.75}>
+                    {((currentGrid as any).coverReceivedRecords || []).map((rec: any, idx: number) => (
+                      <Box
+                        key={`cov-rec-${idx}`}
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 1,
+                          px: 1.5,
+                          py: 0.85,
+                          borderRadius: 1.5,
+                          bgcolor: '#ffffff',
+                          border: '1px solid #e9d5ff',
+                        }}
+                      >
+                        <Typography variant="caption" sx={{ color: '#1e293b', fontWeight: 700 }}>
+                          {rec.date} ({rec.clockIn} – {rec.clockOut}) · <strong>{Number(rec.hours || 0).toFixed(1)} hrs</strong> — Covered by{' '}
+                          <span style={{ color: '#6d28d9' }}>{rec.coveredByName}</span>
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: '#64748b' }}>
+                          Authorized by {rec.coverAuthorizedBy}{rec.coverReason ? ` · ${rec.coverReason}` : ''}
+                        </Typography>
+                      </Box>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+
+              {((currentGrid as any).coverProvidedRecords?.length || 0) > 0 && (
+                <Box>
+                  <Typography variant="caption" fontWeight={800} sx={{ color: '#0f766e', display: 'block', mb: 0.75 }}>
+                    Shifts Worked as Cover for Colleagues (Attributed to Colleague's Timesheet · Not Double-Counted Here):
+                  </Typography>
+                  <Stack spacing={0.75}>
+                    {((currentGrid as any).coverProvidedRecords || []).map((rec: any, idx: number) => (
+                      <Box
+                        key={`cov-prov-${idx}`}
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 1,
+                          px: 1.5,
+                          py: 0.85,
+                          borderRadius: 1.5,
+                          bgcolor: '#ffffff',
+                          border: '1px solid #ccfbf1',
+                        }}
+                      >
+                        <Typography variant="caption" sx={{ color: '#1e293b', fontWeight: 700 }}>
+                          {rec.date} ({rec.clockIn} – {rec.clockOut}) · <strong>{Number(rec.hours || 0).toFixed(1)} hrs</strong> — Covered for{' '}
+                          <span style={{ color: '#0f766e' }}>{rec.coveredForName}</span>
+                        </Typography>
+                        <Typography variant="caption" sx={{ color: '#64748b' }}>
+                          Authorized by {rec.coverAuthorizedBy}{rec.coverReason ? ` · ${rec.coverReason}` : ''}
+                        </Typography>
+                      </Box>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+            </Card>
+          )}
 
           {/* ─── Deductions & Adjustments Summary Section ───────────────────── */}
           {deductionsSummary.length > 0 && (

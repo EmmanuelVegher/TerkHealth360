@@ -235,6 +235,7 @@ function App() {
         <Route path="finance/budgets/reconciliations" element={<Finance defaultTab={1} defaultSubTab={1} />} />
         <Route path="finance/budgets/trends"      element={<Finance defaultTab={1} defaultSubTab={2} />} />
         <Route path="finance/budgets/payables"    element={<Finance defaultTab={1} defaultSubTab={3} />} />
+        <Route path="finance/budgets/hmo-settlements" element={<Finance defaultTab={1} defaultSubTab={4} />} />
         {/* Assets, Grants & Taxes */}
         <Route path="finance/assets"              element={<Finance defaultTab={2} defaultSubTab={0} />} />
         <Route path="finance/assets/register"     element={<Finance defaultTab={2} defaultSubTab={0} />} />

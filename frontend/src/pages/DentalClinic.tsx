@@ -1647,7 +1647,7 @@ export default function DentalClinic() {
       });
 
       if (res.data?.success) {
-        const msg = `🎉 Invoiced ₦${Number(res.data.totalBilled).toLocaleString()}! Invoice #${res.data.invoiceNumber} posted to Hospital Billing & Cashier for ${targetPatient.firstName} ${targetPatient.lastName}.`;
+        const msg = `🎉 Invoiced ₦${Number(res.data.totalBilled).toLocaleString()}! Invoice #${res.data.invoiceNumber} posted to Hospital Billing & Internal Banking for ${targetPatient.firstName} ${targetPatient.lastName}.`;
         setStatusMessage({ type: 'success', text: msg });
         enqueueSnackbar(msg, {
           variant: 'success',
@@ -1721,7 +1721,7 @@ export default function DentalClinic() {
       if (res.data?.success) {
         const total = res.data.totalBilled || res.data.data?.invoice?.total || 0;
         const invNum = res.data.invoiceNumber || res.data.data?.invoice?.fhirId || res.data.data?.invoice?.id?.slice(0, 8);
-        const msg = `🎉 Invoiced ₦${Number(total).toLocaleString()}! Invoice #${invNum} posted to Hospital Billing & Cashier.`;
+        const msg = `🎉 Invoiced ₦${Number(total).toLocaleString()}! Invoice #${invNum} posted to Hospital Billing & Internal Banking.`;
         setStatusMessage({ type: 'success', text: msg });
         enqueueSnackbar(msg, {
           variant: 'success',

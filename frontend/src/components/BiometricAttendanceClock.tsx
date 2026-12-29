@@ -276,6 +276,30 @@ export const BiometricAttendanceClock: React.FC = () => {
 
   // Data States
   const [attendanceList, setAttendanceList] = useState<any[]>([]);
+  const [configuredShiftDefs, setConfiguredShiftDefs] = useState<any[]>([]);
+
+  const resolveShiftDisplayName = useCallback(
+    (rawVal?: string | null, fallbackName?: string | null): string => {
+      const raw = String(rawVal || '').trim();
+      if (raw) {
+        const rawUpper = raw.toUpperCase();
+        const exact = configuredShiftDefs.find(
+          (d: any) =>
+            String(d.code || '').toUpperCase() === rawUpper ||
+            String(d.name || '').toLowerCase() === raw.toLowerCase()
+        );
+        if (exact?.name) return exact.name;
+
+        const embedded = configuredShiftDefs.find(
+          (d: any) => d.code && rawUpper.includes(String(d.code).toUpperCase())
+        );
+        if (embedded?.name) return embedded.name;
+      }
+      if (fallbackName && fallbackName !== raw) return fallbackName;
+      return raw || 'Standard Day Shift (07:00 – 15:00)';
+    },
+    [configuredShiftDefs]
+  );
   const [shifts, setShifts] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
@@ -377,13 +401,18 @@ export const BiometricAttendanceClock: React.FC = () => {
     const queryParams = `?staffName=${encodeURIComponent(currentFullName)}&username=${encodeURIComponent(currentUsername)}&email=${encodeURIComponent(currentEmail)}&staffId=${encodeURIComponent(currentStaffId)}`;
 
     try {
-      const [attRes, shiftsRes, empRes, statusRes, leaveRes] = await Promise.all([
+      const [attRes, shiftsRes, empRes, statusRes, leaveRes, shiftConfigRes] = await Promise.all([
         api.get(`/hr/attendance?date=${dateToQuery}`).catch(() => api.get('/hr/attendance')).catch(() => ({ data: { data: [] } })),
         api.get('/hr/roster/shifts').catch(() => api.get('/billing/cashier/shifts')).catch(() => ({ data: { data: [] } })),
         api.get('/hr/employees').catch(() => ({ data: { data: [] } })),
         api.get(`/hr/attendance/status/${targetEmpId}${queryParams}`).catch(() => null),
         api.get('/hr/leave/requests').catch(() => api.get('/hr/leaves')).catch(() => ({ data: { data: [] } })),
+        api.get('/hr/roster/config').catch(() => ({ data: { data: [] } })),
       ]);
+
+      if (shiftConfigRes?.data?.data && Array.isArray(shiftConfigRes.data.data)) {
+        setConfiguredShiftDefs(shiftConfigRes.data.data);
+      }
 
       if (attRes.data?.data) {
         setAttendanceList(attRes.data.data);
@@ -905,8 +934,14 @@ export const BiometricAttendanceClock: React.FC = () => {
       const clockOutLocation = log.clockOutLocation || (isActive ? 'Pending Departure' : clockInLocation);
       const isSameFacility = !isActive && !isAbsent && clockInLocation !== '—' && clockOutLocation !== '—' && clockInLocation.trim() === clockOutLocation.trim();
 
+      const resolvedShiftDisplay = resolveShiftDisplayName(
+        matchingShift?.shiftType || log.shift,
+        matchingShift?.shiftName
+      );
+
       return {
         ...log,
+        shift: resolvedShiftDisplay,
         clockInLocation,
         clockOutLocation,
         isSameFacility,
@@ -934,6 +969,9 @@ export const BiometricAttendanceClock: React.FC = () => {
         );
 
         if (isRostered || configuredShift) {
+          const resolvedAbsentShift = configuredShift
+            ? resolveShiftDisplayName(configuredShift.shiftType, configuredShift.shiftName)
+            : (schedule?.shiftName || 'Standard Scheduled Shift (08:00 – 16:00)');
           absentLogs.push({
             id: `ATT-ABSENT-${empId}-${selectedDate}`,
             empId: empId,
@@ -949,7 +987,7 @@ export const BiometricAttendanceClock: React.FC = () => {
             hours: '0h 0m',
             status: 'ABSENT',
             source: 'DUTY_ROSTER_SCHEDULE',
-            shift: schedule?.shiftName || 'Standard Scheduled Shift (08:00 – 16:00)',
+            shift: resolvedAbsentShift,
             notes: 'Configured on duty roster for shift but has not clocked in',
             isAbsent: true,
             isActive: false,
@@ -960,7 +998,7 @@ export const BiometricAttendanceClock: React.FC = () => {
     });
 
     return [...existingMapped, ...absentLogs];
-  }, [attendanceList, selectedDate, employees, shifts]);
+  }, [attendanceList, selectedDate, employees, shifts, resolveShiftDisplayName]);
 
   // Filter Attendance Register for Tab 1
   const filteredRegister = useMemo(() => {
@@ -1471,9 +1509,12 @@ export const BiometricAttendanceClock: React.FC = () => {
                 <Paper elevation={0} sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
                   <Stack spacing={1}>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Typography variant="caption" color="text.secondary">Shift Type & Hours:</Typography>
-                      <Typography variant="caption" fontWeight={800} color={PRIMARY}>
-                        {myActiveShift?.shiftType || myScheduledShiftToday?.shiftType || 'Standard Day Shift (07:00 – 15:00)'}
+                      <Typography variant="caption" color="text.secondary">Shift Display Name:</Typography>
+                      <Typography variant="caption" fontWeight={800} color={PRIMARY} sx={{ textAlign: 'right' }}>
+                        {resolveShiftDisplayName(
+                          myActiveShift?.shiftType || myScheduledShiftToday?.shiftType,
+                          myActiveShift?.shiftName || myScheduledShiftToday?.shiftName
+                        )}
                       </Typography>
                     </Box>
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1766,7 +1807,7 @@ export const BiometricAttendanceClock: React.FC = () => {
                             </Box>
                           )}
                         </TableCell>
-                        <TableCell sx={{ fontSize: '0.75rem', fontWeight: 600 }}>{logShift}</TableCell>
+                        <TableCell sx={{ fontSize: '0.75rem', fontWeight: 600 }}>{resolveShiftDisplayName(logShift)}</TableCell>
                         <TableCell sx={{ fontSize: '0.75rem', fontWeight: 700 }}>
                           {logDate === todayStr ? (
                             <Chip size="small" label="TODAY" color="success" sx={{ height: 20, fontSize: '0.62rem', fontWeight: 800 }} />

@@ -24,7 +24,7 @@ import { getSyncStatus, reverseSyncFromCloud } from '../services/syncService.js'
 import { readRecentEvents }          from '../utils/failoverLog.js';
 import { authMiddleware }            from '../middleware/auth.js';
 import { isHardResetActive, setHardResetActive } from '../utils/resetState.js';
-import { resetHRMemoryState, employees } from './hr.js';
+import { resetHRMemoryState, employees, persistConfiguredShiftDefinitions, persistRolePortfolios } from './hr.js';
 import { resetBillingMemoryState, seedStarterBillingCatalog } from './billing.js';
 import { resetMortuaryMemoryState } from './mortuary.js';
 import { resetFinanceMemoryState } from './finance.js';
@@ -315,6 +315,7 @@ const PRESERVED_TABLES = new Set([
   'departments',
   'user_departments',
   'hospital_config',
+  'system_config',
   'system_configs',
   'federal_health_facilities',
   'terminology_concepts',
@@ -553,7 +554,11 @@ router.post('/truncate-database', async (req: Request, res: Response) => {
       timeout: 3600000 // 1 hour transaction ceiling so growing databases never time out
     });
 
-    // 5. Optionally configure new hospital profile
+    // 5. Re-persist preserved hospital shift templates & role designations so Hard Reset NEVER wipes them
+    persistConfiguredShiftDefinitions();
+    persistRolePortfolios();
+
+    // Optionally configure new hospital profile
     if (newHospitalName && typeof newHospitalName === 'string' && newHospitalName.trim()) {
       await prisma.hospitalConfig.upsert({
         where: { moduleKey: 'HOSPITAL_NAME' },
@@ -629,6 +634,7 @@ const HARD_RESET_PRESERVED_TABLES = new Set([
   'role_permissions',
   'departments',
   'hospital_config',
+  'system_config',
   'system_configs',
   'federal_health_facilities',
   'terminology_concepts',

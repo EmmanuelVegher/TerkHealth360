@@ -113,14 +113,15 @@ export const normalizeStaffRole = (role?: string, designation?: string, departme
 // ── Role → Portfolio / Rank / Sub-Specialty Level Hierarchical Mapping ────────
 export const PORTFOLIO_MAP: Record<string, string[]> = {
   'Doctor': [
-    'Chief Medical Director (CMD)',
     'Chief Medical Director / Board Chair',
+    'Chief Medical Director (CMD)',
     'Medical Director (MD)',
     'Clinical Services Director & Consultant',
     'Director of Medical Services',
     'Chief Consultant Physician',
     'Chief Consultant Surgeon',
     'Senior Consultant Specialist',
+    'Visiting Consultant',
     'Consultant Physician',
     'Consultant Surgeon',
     'Consultant Obstetrician & Gynaecologist',
@@ -134,32 +135,33 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Principal Medical Officer (PMO)',
     'Senior Medical Officer (SMO)',
     'Medical Officer (MO)',
-    'House Officer (Junior Resident)',
-    'Visiting Consultant',
     'Locum Medical Officer',
     'NYSC Medical Officer',
+    'House Officer (Junior Resident)',
     'Medical Student (Clinical Posting)',
   ],
   'Nurse': [
     'Director of Nursing Services (DNS)',
-    'Chief Nursing Officer (CNO)',
     'Chief Nursing Officer / Directorate Head',
+    'Chief Nursing Officer (CNO)',
+    'Chief Matron',
     'Assistant Chief Nursing Officer (ACNO)',
+    'Matron',
     'Principal Nursing Officer (PNO)',
-    'Senior Nursing Officer (SNO)',
-    'Nursing Officer I (NO I)',
-    'Nursing Officer II (NO II)',
     'Matron / Ward Sister',
-    'Registered Nurse (RN)',
-    'Registered Midwife (RM)',
+    'Senior Nursing Officer (SNO)',
     'Perioperative Specialist Nurse',
     'Intensive Care (ICU) Specialist Nurse',
     'Emergency & Critical Care Specialist Nurse',
+    'Nursing Officer I (NO I)',
+    'Nursing Officer II (NO II)',
+    'Registered Nurse (RN)',
+    'Registered Midwife (RM)',
+    'Locum / Adhoc Nurse',
+    'NYSC Nurse',
+    'Intern Nurse (NMCN)',
     'Student Nurse (Clinical Posting)',
     'Student Midwife (Clinical Posting)',
-    'Intern Nurse (NMCN)',
-    'NYSC Nurse',
-    'Locum / Adhoc Nurse',
   ],
   'Pharmacist': [
     'Director of Pharmacy Services (DPS)',
@@ -170,9 +172,9 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Clinical Pharmacist Specialist',
     'Pharmacist Grade I',
     'Pharmacist Grade II',
-    'Intern Pharmacist',
-    'NYSC Pharmacist',
     'Locum Pharmacist',
+    'NYSC Pharmacist',
+    'Intern Pharmacist',
     'SIWES / Pharmacy Student',
   ],
   'Pharmacy Technician': [
@@ -193,9 +195,9 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Senior Medical Laboratory Scientist (SMLS)',
     'Medical Laboratory Scientist I',
     'Medical Laboratory Scientist II',
-    'Intern Medical Laboratory Scientist',
-    'NYSC Medical Laboratory Scientist',
     'Locum Lab Scientist',
+    'NYSC Medical Laboratory Scientist',
+    'Intern Medical Laboratory Scientist',
     'SIWES / Medical Lab Student',
   ],
   'Lab Technician': [
@@ -227,12 +229,14 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Principal Accountant',
     'Senior Accountant',
     'Payroll & Tax Accountant',
+    'Accountant I',
+    'Accountant II',
   ],
   'Cashier': [
     'Head of Treasury & Billing',
     'Senior Cashier & Shift Lead',
-    'Cashier / Billing Officer',
     'Revenue & Reconciliation Officer',
+    'Cashier / Billing Officer',
     'Front Desk Cashier',
     'POS & E-Payment Cashier',
     'Pharmacy / Lab Point-of-Sale Cashier',
@@ -248,15 +252,15 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Senior Radiologist',
     'Chief Radiographer',
     'Senior Radiographer',
-    'Radiographer I',
-    'Radiographer II',
     'Sonographer / Ultrasound Specialist',
     'MRI / CT Scan Technologist',
+    'Radiographer I',
+    'Radiographer II',
     'X-Ray Technician',
   ],
   'Pathologist': [
-    'Consultant Pathologist',
     'Chief Consultant Histopathologist',
+    'Consultant Pathologist',
     'Clinical Pathologist',
     'Haematopathologist',
     'Forensic Pathologist',
@@ -274,8 +278,8 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
   'Mortician': [
     'Chief Mortuary Superintendent',
     'Senior Mortician / Embalmer',
-    'Mortuary Technician',
     'Funeral Services Coordinator',
+    'Mortuary Technician',
   ],
   'Record Officer': [
     'Head of Health Information Management (HIM)',
@@ -291,9 +295,9 @@ export const PORTFOLIO_MAP: Record<string, string[]> = {
     'Insurance Reconciliation Officer',
   ],
   'Secretary': [
+    'Executive Assistant to CMD/MD',
     'Principal Confidential Secretary',
     'Senior Confidential Secretary',
-    'Executive Assistant to CMD/MD',
     'Departmental Secretary',
   ],
   'Bishop': [
@@ -356,6 +360,18 @@ const Staff = () => {
 
   // ── State ─────────────────────────────────────────────────────────────
   const [open, setOpen]           = useState(false);
+  const [dynamicPortfolioMap, setDynamicPortfolioMap] = useState<Record<string, string[]>>(() => ({ ...PORTFOLIO_MAP }));
+
+  useEffect(() => {
+    api.get('/hr/designations')
+      .then(res => {
+        const saved = res.data?.data;
+        if (saved && typeof saved === 'object' && Object.keys(saved).length > 0) {
+          setDynamicPortfolioMap({ ...PORTFOLIO_MAP, ...saved });
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [tabIdx, setTabIdx]       = useState(0);
   const [search, setSearch]       = useState('');
   const [form, setForm]           = useState({ ...emptyForm });
@@ -857,7 +873,7 @@ const Staff = () => {
               <Grid item xs={12} sm={6}>
                 <Autocomplete
                   freeSolo
-                  options={PORTFOLIO_MAP[form.role] || [
+                  options={dynamicPortfolioMap[form.role] || PORTFOLIO_MAP[form.role] || [
                     'Senior Consultant',
                     'Consultant Specialist',
                     'Senior Medical Officer',

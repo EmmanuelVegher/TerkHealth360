@@ -154,6 +154,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
     'Governance, Risk & BI': false,
     'Internal Banking': true,
     'Billing': true,
+    'Billing & Internal Banking': true,
     'Charge Master Catalogue': true,
     'Cashier Operations': false,
     'Insurance & Claims': false,
@@ -182,6 +183,9 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
     'Mortuary & Funeral': true,
     'Insurance HMO': true,
     'Finance Management': true,
+    'Financial Ledger': true,
+    'Budgets & Cost Centres': true,
+    'Assets, Grants & Taxes': true,
     'Security IAM': true,
     'System Architecture': true,
     'Reports': true,
@@ -277,6 +281,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
           ],
         },
         { text: 'Patients (MPI)', icon: <People />,            path: '/patients',     permission: 'patient:read', allowedDesignations: ['Doctor', 'Nurse', 'Record Officer', 'Secretary', 'Admin'] },
+        { text: 'AI Paper Folder Scan', icon: <CameraAlt />, path: '/record-migration', allowedDesignations: ['Super Admin', 'Admin', 'Record Officer', 'Receptionist', 'Front Desk Officer', 'Doctor', 'Nurse'] },
         {
           text: 'Data & Record Migration',
           icon: <SyncAlt />,
@@ -608,7 +613,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       label: 'Finance & HR',
       items: [
         {
-          text: 'Billing & Cashier Desk',
+          text: 'Billing & Internal Banking',
           icon: <Receipt />,
           path: '/billing',
           permission: 'finance:read',
@@ -752,7 +757,6 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
             },
           ],
         },
-        /*
         {
           text: 'Finance Management',
           icon: <AccountBalance />,
@@ -781,6 +785,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
                 { text: 'Bank Reconciliations', path: '/finance/budgets/reconciliations' },
                 { text: 'Income & Expenditure Trends', path: '/finance/budgets/trends' },
                 { text: 'Accounts Payable & Disbursements', path: '/finance/budgets/payables' },
+                { text: 'HMO Capitation & FFS Settlements', path: '/finance/budgets/hmo-settlements' },
               ],
             },
             {
@@ -795,7 +800,6 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
             },
           ],
         },
-        */
         /*
         {
           text: 'Assets & Biomedical',
@@ -1263,7 +1267,11 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
         item.text === 'Enterprise Analytics' ||
         item.path === '/messages' ||
         item.path?.startsWith('/messages') ||
-        item.text === 'Messages'
+        item.text === 'Messages' ||
+        item.path === '/record-migration' ||
+        item.path?.startsWith('/record-migration') ||
+        item.path === '/settings?section=migration' ||
+        item.text === 'Data & Record Migration'
       ) {
         return true;
       }
@@ -1299,6 +1307,41 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       item.path?.startsWith('/hr') ||
       item.text === 'Staff Management'
     )) {
+      return false;
+    }
+
+    // Strict restriction for pure Record Officer / Front Desk / Receptionist / HIM roles:
+    // Only show Records & Front Desk modules (never Clinical OPD / Specialty Clinics / Doctor / Lab / Pharmacy / Finance)
+    const isPureRecordsOrFrontDesk =
+      !isSuperAdmin &&
+      !isHospitalAdmin &&
+      isFrontDeskOrRecordsRole &&
+      !['DOCTOR', 'NURSE'].includes((userRole || '').toUpperCase());
+
+    if (isPureRecordsOrFrontDesk) {
+      if (
+        item.path === '/' ||
+        item.path === '/patients' ||
+        item.path?.startsWith('/patients') ||
+        item.path === '/record-migration' ||
+        item.path?.startsWith('/record-migration') ||
+        item.path === '/visits' ||
+        item.path?.startsWith('/visits') ||
+        item.path === '/emr-workspace' ||
+        item.path?.startsWith('/emr-workspace') ||
+        item.path === '/appointments' ||
+        item.path?.startsWith('/appointments') ||
+        item.path === '/queues' ||
+        item.path?.startsWith('/queues') ||
+        item.path === '/timesheets' ||
+        item.path?.startsWith('/timesheets') ||
+        item.path === '/messages' ||
+        item.path?.startsWith('/messages') ||
+        item.path === '/manual' ||
+        item.path?.startsWith('/manual')
+      ) {
+        return true;
+      }
       return false;
     }
 
@@ -1380,14 +1423,22 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       return true;
     }
 
-    // Accounts with cashier roles can always access Billing & Cashier Desk module pages
+    // Accounts with cashier roles can always access Billing & Internal Banking module pages
     if (isCashier && (item.path === '/billing' || item.path?.startsWith('/billing'))) {
       return true;
     }
 
-    // AI Hospital Paper Folder & Record Migration Station is accessible to Super Admin and Admin
+    // AI Hospital Paper Folder & Record Migration Station (Retrospective Entries) is accessible to Super Admin, Admin, Records/HIM, Insurance, Doctors & Nurses
     if (item.path === '/record-migration' || item.path?.startsWith('/record-migration')) {
-      return isSuperAdmin || isHospitalAdmin;
+      return (
+        isSuperAdmin ||
+        isHospitalAdmin ||
+        isFrontDeskOrRecordsRole ||
+        isInsuranceStaff ||
+        ['DOCTOR', 'NURSE'].includes((userRole || '').toUpperCase()) ||
+        (userDesignation || '').toLowerCase().includes('doctor') ||
+        (userDesignation || '').toLowerCase().includes('nurse')
+      );
     }
 
     // ── Internal Auditor: MUST be checked FIRST before generic finance/staff rules ─────────────────
@@ -1445,12 +1496,14 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       return false;
     }
 
-    // Strict restriction for Insurance / HMO roles: only Dashboard, Insurance HMO, Messages allowed
+    // Strict restriction for Insurance / HMO roles: only Dashboard, Insurance HMO, AI Paper Folder Scan, Messages allowed
     if (isPureInsuranceStaff) {
       if (
         item.path === '/' ||
         item.path === '/insurance-portal' ||
         item.path?.startsWith('/insurance-portal') ||
+        item.path === '/record-migration' ||
+        item.path?.startsWith('/record-migration') ||
         item.path === '/messages' ||
         item.path?.startsWith('/messages')
       ) {

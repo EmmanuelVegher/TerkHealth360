@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Snackbar } from '@mui/material';
 import { isElectron } from '../services/api';
 
@@ -6,9 +6,9 @@ const KNOWN_SERVERS_KEY = 'hmis_known_servers';
 const FAILOVER_BANNER_KEY = 'hmis_failover_switched_from';
 export const FAILOVER_STANDBY_FLAG_KEY = 'hmis_active_failover_standby';
 const HANDOFF_HASH_PREFIX = '#__hmis_failover=';
-const CHECK_INTERVAL_MS = 8000;
-const PROBE_TIMEOUT_MS = 3000;
-const FAILURE_THRESHOLD = 2;
+const CHECK_INTERVAL_MS = 10000;
+const PROBE_TIMEOUT_MS = 5000;
+const FAILURE_THRESHOLD = 3;
 
 function normalizeOrigin(url?: string | null): string | null {
   if (!url || typeof url !== 'string') return null;
@@ -140,6 +140,8 @@ function buildFailoverRedirectUrl(targetOrigin: string): string {
 export const ServerFailoverMonitor: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [severity, setSeverity] = useState<'info' | 'warning' | 'success'>('info');
+  const [dismissed, setDismissed] = useState(false);
+  const showingWarningRef = useRef(false);
   const [switchedFrom, setSwitchedFrom] = useState<string | null>(() => {
     try {
       return sessionStorage.getItem(FAILOVER_BANNER_KEY);
@@ -151,8 +153,10 @@ export const ServerFailoverMonitor: React.FC = () => {
   useEffect(() => {
     if (typeof window === 'undefined' || isElectron) return;
     if (!window.location.protocol.startsWith('http')) return;
-    // Skip local dev Vite server
+    // Skip local dev Vite server and Firebase Cloud Hosting (Render handles its own uptime)
     if (window.location.port === '5173') return;
+    const host = window.location.hostname.toLowerCase();
+    if (host.endsWith('.web.app') || host.endsWith('.firebaseapp.com')) return;
 
     const currentOrigin = window.location.origin;
     rememberServers([currentOrigin]);
@@ -164,25 +168,32 @@ export const ServerFailoverMonitor: React.FC = () => {
     const runCheck = async () => {
       if (stopped || isRedirecting) return;
 
-      const statusRes = await probeUrl(`${currentOrigin}/api/system/status`, PROBE_TIMEOUT_MS);
-      if (statusRes) {
+      // Probe lightweight /health first (always instant & unauthenticated), fallback to /api/system/status
+      const healthRes =
+        (await probeUrl(`${currentOrigin}/health`, PROBE_TIMEOUT_MS)) ||
+        (await probeUrl(`${currentOrigin}/api/system/status`, PROBE_TIMEOUT_MS));
+
+      if (healthRes) {
         consecutiveFailures = 0;
-        if (statusMessage && severity === 'warning') {
+        if (showingWarningRef.current) {
+          showingWarningRef.current = false;
           setStatusMessage(null);
+          setDismissed(false);
         }
-        try {
-          const data = await statusRes.json();
-          const failover = data?.failover;
-          if (failover) {
-            rememberServers([
-              failover.standbyServerUrl,
-              failover.primaryServerUrl,
-              currentOrigin,
-            ]);
-          }
-        } catch {
-          // ignore JSON parse issues
-        }
+        // Best-effort standby server discovery (non-blocking)
+        probeUrl(`${currentOrigin}/api/system/status`, PROBE_TIMEOUT_MS)
+          .then((statusRes) => statusRes?.json())
+          .then((data) => {
+            const failover = data?.failover;
+            if (failover) {
+              rememberServers([
+                failover.standbyServerUrl,
+                failover.primaryServerUrl,
+                currentOrigin,
+              ]);
+            }
+          })
+          .catch(() => {});
         return;
       }
 
@@ -191,11 +202,13 @@ export const ServerFailoverMonitor: React.FC = () => {
 
       const peerServers = getKnownServers().filter((origin) => origin !== currentOrigin);
       if (peerServers.length === 0) {
+        showingWarningRef.current = true;
         setSeverity('warning');
         setStatusMessage('Server connection lost — waiting for hospital server to reconnect...');
         return;
       }
 
+      showingWarningRef.current = true;
       setSeverity('warning');
       setStatusMessage('Primary server unreachable — checking standby hospital server...');
 
@@ -203,6 +216,8 @@ export const ServerFailoverMonitor: React.FC = () => {
         const peerOk = await probeUrl(`${peer}/health`, PROBE_TIMEOUT_MS);
         if (peerOk && !stopped) {
           isRedirecting = true;
+          showingWarningRef.current = false;
+          setDismissed(false);
           setSeverity('info');
           setStatusMessage(`Switching automatically to standby server (${peer})...`);
           const targetUrl = buildFailoverRedirectUrl(peer);
@@ -213,16 +228,18 @@ export const ServerFailoverMonitor: React.FC = () => {
         }
       }
 
+      showingWarningRef.current = true;
       setSeverity('warning');
       setStatusMessage('Primary & standby servers unreachable — retrying automatically...');
     };
 
-    // Initial discovery immediately, then poll every CHECK_INTERVAL_MS
-    runCheck();
+    // Delay first check slightly so initial page bundle finishes loading cleanly
+    const bootTimer = window.setTimeout(runCheck, 3000);
     const intervalId = window.setInterval(runCheck, CHECK_INTERVAL_MS);
 
     return () => {
       stopped = true;
+      window.clearTimeout(bootTimer);
       window.clearInterval(intervalId);
     };
   }, []);
@@ -239,10 +256,15 @@ export const ServerFailoverMonitor: React.FC = () => {
   return (
     <>
       <Snackbar
-        open={Boolean(statusMessage)}
-        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+        open={Boolean(statusMessage) && !dismissed}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       >
-        <Alert severity={severity} variant="filled" sx={{ width: '100%', fontWeight: 600 }}>
+        <Alert
+          severity={severity}
+          variant="filled"
+          onClose={() => setDismissed(true)}
+          sx={{ width: '100%', fontWeight: 600 }}
+        >
           {statusMessage}
         </Alert>
       </Snackbar>

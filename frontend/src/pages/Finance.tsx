@@ -483,6 +483,97 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
   const [printJournalModal, setPrintJournalModal] = useState<{ open: boolean; data: any }>({ open: false, data: null });
   const [journalDialogOpen, setJournalDialogOpen] = useState(false);
   const [budgetDialogOpen, setBudgetDialogOpen] = useState(false);
+  // HMO Capitation Remittances (Finance-owned bank remittance recording + auto-GL posting)
+  const [hmoCapitationLedger, setHmoCapitationLedger] = useState<any[]>([]);
+  const [hmoCapitationSummary, setHmoCapitationSummary] = useState<{ totalExpected: number; totalReceived: number; totalVariance: number }>({ totalExpected: 0, totalReceived: 0, totalVariance: 0 });
+  const [hmoFfsClaims, setHmoFfsClaims] = useState<any[]>([]);
+  const [hmoSchemesList, setHmoSchemesList] = useState<any[]>([]);
+  const [capitationModalOpen, setCapitationModalOpen] = useState(false);
+  const [capitationSaving, setCapitationSaving] = useState(false);
+  const [settlingFfsClaim, setSettlingFfsClaim] = useState<any | null>(null);
+  const [ffsSettleSaving, setFfsSettleSaving] = useState(false);
+  const [ffsSettleForm, setFfsSettleForm] = useState({
+    settledAmount: '',
+    bankReference: '',
+    shortfallTreatment: 'WRITE_OFF' as 'WRITE_OFF' | 'CONTEST_WITH_HMO',
+    notes: '',
+  });
+  const [capitationForm, setCapitationForm] = useState({
+    schemeCode: 'NHIA',
+    month: new Date().toISOString().slice(0, 7),
+    enrolleeCount: '',
+    receivedAmount: '',
+    bankReference: '',
+    notes: '',
+  });
+
+  const loadCapitationData = useCallback(async () => {
+    try {
+      const [capRes, schRes, ffsRes] = await Promise.all([
+        api.get('/insurance/capitation'),
+        api.get('/insurance/schemes'),
+        api.get('/insurance/fee-for-service').catch(() => ({ data: { data: [] } })),
+      ]);
+      setHmoCapitationLedger(capRes.data?.data || []);
+      if (capRes.data?.summary) setHmoCapitationSummary(capRes.data.summary);
+      setHmoSchemesList(schRes.data?.data || []);
+      setHmoFfsClaims(ffsRes.data?.data || []);
+    } catch (_) {}
+  }, []);
+
+  const handleSettleFfsClaim = async () => {
+    if (!settlingFfsClaim) return;
+    if (!ffsSettleForm.settledAmount || Number(ffsSettleForm.settledAmount) < 0) {
+      enqueueSnackbar('Enter the remitted/paid amount from the HMO bank transfer.', { variant: 'warning' });
+      return;
+    }
+    setFfsSettleSaving(true);
+    try {
+      const res = await api.post(`/insurance/fee-for-service/${settlingFfsClaim.id}/settle`, {
+        settledAmount: Number(ffsSettleForm.settledAmount),
+        bankReference: ffsSettleForm.bankReference.trim() || undefined,
+        shortfallTreatment: ffsSettleForm.shortfallTreatment,
+        notes: ffsSettleForm.notes.trim() || undefined,
+      });
+      enqueueSnackbar(res.data?.message || 'FFS Claim settled & posted to General Ledger!', { variant: 'success' });
+      setSettlingFfsClaim(null);
+      loadCapitationData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to settle FFS claim', { variant: 'error' });
+    } finally {
+      setFfsSettleSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCapitationData();
+  }, [loadCapitationData]);
+
+  const handleSaveFinanceCapitation = async () => {
+    if (!capitationForm.enrolleeCount || !capitationForm.receivedAmount) {
+      enqueueSnackbar('Enter Enrollee Count and Remitted Amount from the bank alert.', { variant: 'warning' });
+      return;
+    }
+    setCapitationSaving(true);
+    try {
+      const res = await api.post('/insurance/capitation', {
+        schemeCode: capitationForm.schemeCode,
+        month: capitationForm.month,
+        enrolleeCount: Number(capitationForm.enrolleeCount),
+        receivedAmount: Number(capitationForm.receivedAmount),
+        bankReference: capitationForm.bankReference.trim() || undefined,
+        notes: capitationForm.notes.trim() || undefined,
+      });
+      enqueueSnackbar(res.data?.message || 'Capitation recorded & posted to General Ledger!', { variant: 'success' });
+      setCapitationModalOpen(false);
+      setCapitationForm({ schemeCode: 'NHIA', month: new Date().toISOString().slice(0, 7), enrolleeCount: '', receivedAmount: '', bankReference: '', notes: '' });
+      loadCapitationData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to record capitation remittance', { variant: 'error' });
+    } finally {
+      setCapitationSaving(false);
+    }
+  };
   const [recDialogOpen, setRecDialogOpen] = useState(false);
   const [assetDialogOpen, setAssetDialogOpen] = useState(false);
   const [assetFormData, setAssetFormData] = useState({
@@ -3675,8 +3766,9 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
         else if (v === 1) navigate('/finance/budgets/reconciliations');
         else if (v === 2) navigate('/finance/budgets/trends');
         else if (v === 3) navigate('/finance/payable');
+        else if (v === 4) { navigate('/finance/budgets/hmo-settlements'); loadCapitationData(); }
       }} sx={{ mb: 3, borderBottom: '2px solid #e2e8f0' }}>
-        {['Budget Control & Variances', 'Bank Reconciliations', 'Income & Expenditure', 'Accounts Payable & Disbursements'].map((t, i) => (
+        {['Budget Control & Variances', 'Bank Reconciliations', 'Income & Expenditure', 'Accounts Payable & Disbursements', 'HMO Capitation & FFS Settlements'].map((t, i) => (
           <Tab key={t} label={t} sx={{ fontWeight: subTab1 === i ? 800 : 500, textTransform: 'none' }} />
         ))}
       </Tabs>
@@ -4862,6 +4954,375 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
           </Table>
         </TableContainer>
       </TabPanel>
+
+      {/* ── 18.2.5 HMO Capitation Bank Remittances (Finance-Owned + Auto-GL Posting) ── */}
+      <TabPanel value={subTab1} index={4}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+          <Box>
+            <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>
+              HMO & NHIA Monthly Capitation Bank Remittances
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Finance Office records incoming bank/Remita capitation alerts here; entries automatically post to the General Ledger (DR Bank / CR 4030 Capitation Revenue) and appear read-only in the Insurance Desk for variance follow-up.
+            </Typography>
+          </Box>
+          <Button
+            variant="contained"
+            startIcon={<Add />}
+            onClick={() => setCapitationModalOpen(true)}
+            sx={{ bgcolor: PRIMARY, textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+          >
+            Record Monthly Capitation
+          </Button>
+        </Box>
+
+        <Grid container spacing={2} sx={{ mb: 2.5 }}>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f8fafc' }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>Total Expected Capitation</Typography>
+              <Typography variant="h5" fontWeight={800} color={PRIMARY}>{formatNGN(hmoCapitationSummary.totalExpected)}</Typography>
+            </Card>
+          </Grid>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f0fdf4', borderColor: '#bbf7d0' }}>
+              <Typography variant="caption" color="#15803d" fontWeight={700}>Total Remitted / Received</Typography>
+              <Typography variant="h5" fontWeight={800} color="#166534">{formatNGN(hmoCapitationSummary.totalReceived)}</Typography>
+            </Card>
+          </Grid>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: hmoCapitationSummary.totalVariance < 0 ? '#fef2f2' : '#eff6ff' }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>Reconciliation Variance</Typography>
+              <Typography variant="h5" fontWeight={800} color={hmoCapitationSummary.totalVariance < 0 ? DANGER : SUCCESS}>
+                {formatNGN(hmoCapitationSummary.totalVariance)}
+              </Typography>
+            </Card>
+          </Grid>
+        </Grid>
+
+        <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+          <Table size="small">
+            <TableHead sx={{ bgcolor: '#f8fafc' }}>
+              <TableRow>
+                <TableCell sx={{ fontWeight: 800 }}>Month</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Scheme</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Headcount</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Rate / Head</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Expected (₦)</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Received (₦)</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Variance</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Bank Ref & GL JV</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Status</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {hmoCapitationLedger.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={9} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                    No monthly capitation bank remittances recorded yet. Click "Record Monthly Capitation" when a bank alert arrives.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                hmoCapitationLedger.map((c: any) => (
+                  <TableRow key={c.id} hover>
+                    <TableCell sx={{ fontWeight: 700 }}>{c.month}</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>{c.schemeCode}</TableCell>
+                    <TableCell>{Number(c.enrolleeCount || 0).toLocaleString()}</TableCell>
+                    <TableCell>{formatNGN(c.ratePerHead || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>{formatNGN(c.expectedAmount || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>{formatNGN(c.receivedAmount || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: (c.variance || 0) < 0 ? DANGER : SUCCESS }}>{formatNGN(c.variance || 0)}</TableCell>
+                    <TableCell>
+                      <Typography variant="caption" sx={{ fontFamily: 'monospace', display: 'block', fontWeight: 600 }}>{c.bankReference}</Typography>
+                      {c.glJournalId && (
+                        <Chip label={`GL: ${c.glJournalId}`} size="small" sx={{ height: 17, fontSize: '0.62rem', fontWeight: 700, bgcolor: '#eff6ff', color: PRIMARY }} />
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        label={c.status}
+                        size="small"
+                        color={c.status === 'RECONCILED' ? 'success' : c.status === 'UNDER_REMITTED' ? 'warning' : 'info'}
+                        sx={{ fontWeight: 700, fontSize: '0.68rem' }}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
+
+        <Dialog open={capitationModalOpen} onClose={() => setCapitationModalOpen(false)} maxWidth="xs" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>Record Monthly Scheme Capitation Remittance</DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <TextField
+                select
+                size="small"
+                fullWidth
+                label="Health Insurance Scheme"
+                value={capitationForm.schemeCode}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, schemeCode: e.target.value }))}
+              >
+                {(hmoSchemesList.length > 0 ? hmoSchemesList : [
+                  { code: 'NHIA', name: 'NHIA (National)' },
+                  { code: 'NHIS', name: 'NHIS' },
+                  { code: 'ESAUHC', name: 'ESAUHC (Enugu State)' },
+                  { code: 'CHIKADIBIA', name: 'Chikadibia Mutual' },
+                  { code: 'NDMHS', name: 'Nsukka Diocesan Mutual' },
+                  { code: 'AXA', name: 'AXA Mansard Health' },
+                  { code: 'HYGEIA', name: 'Hygeia HMO' },
+                ]).map((s: any) => (
+                  <MenuItem key={s.code} value={s.code}>{s.shortName || s.name}</MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                size="small"
+                fullWidth
+                label="Reporting Month (YYYY-MM)"
+                value={capitationForm.month}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, month: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                type="number"
+                label="Enrollee Count (Headcount)"
+                value={capitationForm.enrolleeCount}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, enrolleeCount: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                type="number"
+                label="Remitted / Received Amount (₦)"
+                value={capitationForm.receivedAmount}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, receivedAmount: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                label="Bank Remittance Reference No."
+                placeholder="e.g. CBN/E-TRZ/20261205-NHIA-0992"
+                value={capitationForm.bankReference}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, bankReference: e.target.value }))}
+              />
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setCapitationModalOpen(false)} sx={{ textTransform: 'none' }}>Cancel</Button>
+            <Button
+              variant="contained"
+              disabled={capitationSaving}
+              onClick={handleSaveFinanceCapitation}
+              sx={{ bgcolor: PRIMARY, textTransform: 'none', fontWeight: 700 }}
+            >
+              {capitationSaving ? 'Recording & Posting GL…' : 'Save & Post to GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+
+        {/* ── Fee-For-Service (FFS) Secondary Care Claims Settlement & Vetted Shortfall ("Haircut") Desk ── */}
+        <Box sx={{ mt: 4 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
+            <Box>
+              <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>
+                Fee-For-Service (FFS) Claims Settlement &amp; Vetted Shortfall Reconciliation
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Match lump-sum HMO bank payouts to individual secondary-care claims submitted by Insurance, capture any HMO vetting deductions (&quot;haircuts&quot;), and auto-post balanced GL entries.
+              </Typography>
+            </Box>
+            <Chip
+              label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
+              size="small"
+              color="warning"
+              sx={{ fontWeight: 800 }}
+            />
+          </Box>
+
+          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+            <Table size="small">
+              <TableHead sx={{ bgcolor: '#f8fafc' }}>
+                <TableRow>
+                  <TableCell sx={{ fontWeight: 800 }}>Claim &amp; PA Code</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Client &amp; Scheme</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Ageing</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Claimed (₦)</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Settled (₦)</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Vetted Shortfall</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Status &amp; GL</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }} align="right">Action</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {hmoFfsClaims.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={8} align="center" sx={{ py: 3.5, color: 'text.secondary' }}>
+                      No Fee-For-Service (FFS) claims submitted by the Insurance Desk yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  hmoFfsClaims.map((clm: any) => {
+                    const isSettled = clm.status === 'PAID';
+                    const ageDays = Number(clm.ageingDays || 0);
+                    return (
+                      <TableRow key={clm.id} hover>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontFamily: 'monospace', fontWeight: 800, display: 'block', color: PRIMARY }}>{clm.claimNumber}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>PA: {clm.paCode}</Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontWeight: 700, display: 'block' }}>{clm.clientName} (#{clm.folderNumber})</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>{clm.schemeCode} · {clm.serviceDescription}</Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            label={`${ageDays}d`}
+                            size="small"
+                            color={isSettled ? 'default' : ageDays >= 60 ? 'error' : ageDays >= 30 ? 'warning' : 'info'}
+                            sx={{ height: 20, fontSize: '0.66rem', fontWeight: 800 }}
+                          />
+                        </TableCell>
+                        <TableCell sx={{ fontWeight: 700 }}>{formatNGN(clm.claimedAmount || 0)}</TableCell>
+                        <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>{formatNGN(clm.settledAmount || 0)}</TableCell>
+                        <TableCell>
+                          {Number(clm.vettedShortfall || 0) > 0 ? (
+                            <Box>
+                              <Typography variant="caption" sx={{ fontWeight: 800, color: DANGER, display: 'block' }}>
+                                -{formatNGN(clm.vettedShortfall)}
+                              </Typography>
+                              <Chip
+                                label={clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? 'Contest w/ HMO' : 'Write-Off GL'}
+                                size="small"
+                                sx={{ height: 17, fontSize: '0.6rem', fontWeight: 700, bgcolor: clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? '#fef3c7' : '#fee2e2', color: clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? '#92400e' : '#991b1b' }}
+                              />
+                            </Box>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">₦0</Typography>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            label={clm.status}
+                            size="small"
+                            color={clm.status === 'PAID' ? 'success' : clm.status === 'PARTIALLY_PAID' ? 'warning' : 'primary'}
+                            sx={{ fontWeight: 700, fontSize: '0.66rem', mb: 0.3 }}
+                          />
+                          {clm.glJournalId && (
+                            <Typography variant="caption" sx={{ display: 'block', fontFamily: 'monospace', fontSize: '0.64rem', color: PRIMARY }}>
+                              {clm.glJournalId}
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell align="right">
+                          {!isSettled ? (
+                            <Button
+                              size="small"
+                              variant="contained"
+                              color="success"
+                              onClick={() => {
+                                setSettlingFfsClaim(clm);
+                                setFfsSettleForm({
+                                  settledAmount: String(clm.claimedAmount || 0),
+                                  bankReference: '',
+                                  shortfallTreatment: 'WRITE_OFF',
+                                  notes: '',
+                                });
+                              }}
+                              sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', borderRadius: 1.5 }}
+                            >
+                              Settle Payout
+                            </Button>
+                          ) : (
+                            <Typography variant="caption" color="success.main" fontWeight={700}>✓ Settled</Typography>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </Box>
+
+        {/* Finance FFS Bank Settlement & Shortfall Modal */}
+        <Dialog open={Boolean(settlingFfsClaim)} onClose={() => setSettlingFfsClaim(null)} maxWidth="xs" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>Settle HMO Fee-For-Service Payout</DialogTitle>
+          <DialogContent dividers>
+            {settlingFfsClaim && (() => {
+              const claimed = Number(settlingFfsClaim.claimedAmount || 0);
+              const paid = Number(ffsSettleForm.settledAmount || 0);
+              const shortfall = Math.max(0, claimed - paid);
+              return (
+                <Stack spacing={2} sx={{ pt: 0.5 }}>
+                  <Alert severity="info" sx={{ borderRadius: 1.5 }}>
+                    <strong>{settlingFfsClaim.claimNumber}</strong> · {settlingFfsClaim.clientName} ({settlingFfsClaim.schemeCode})
+                    <br />
+                    Claimed from HMO: <strong>{formatNGN(claimed)}</strong>
+                  </Alert>
+                  <TextField
+                    size="small"
+                    fullWidth
+                    type="number"
+                    label="Actual Bank Remitted / Paid Amount (₦)"
+                    value={ffsSettleForm.settledAmount}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, settledAmount: e.target.value }))}
+                  />
+                  <TextField
+                    size="small"
+                    fullWidth
+                    label="Bulk Bank / Remita Reference No."
+                    placeholder="e.g. NIBSS/HMO/20261228-4412"
+                    value={ffsSettleForm.bankReference}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, bankReference: e.target.value }))}
+                  />
+                  {shortfall > 0 && (
+                    <>
+                      <Alert severity="warning" sx={{ borderRadius: 1.5 }}>
+                        <strong>Vetted Shortfall (&quot;Haircut&quot;): {formatNGN(shortfall)}</strong>
+                      </Alert>
+                      <TextField
+                        select
+                        size="small"
+                        fullWidth
+                        label="Shortfall Treatment"
+                        value={ffsSettleForm.shortfallTreatment}
+                        onChange={(e) => setFfsSettleForm((p) => ({ ...p, shortfallTreatment: e.target.value as any }))}
+                      >
+                        <MenuItem value="WRITE_OFF">Contractual Write-Off (Post Allowance 5190 to GL &amp; Close)</MenuItem>
+                        <MenuItem value="CONTEST_WITH_HMO">Contest Haircut with HMO (Flag for Insurance Desk Follow-Up)</MenuItem>
+                      </TextField>
+                    </>
+                  )}
+                  <TextField
+                    size="small"
+                    fullWidth
+                    multiline
+                    rows={2}
+                    label="Remittance Advice / Audit Notes"
+                    value={ffsSettleForm.notes}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, notes: e.target.value }))}
+                  />
+                </Stack>
+              );
+            })()}
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setSettlingFfsClaim(null)} sx={{ textTransform: 'none' }}>Cancel</Button>
+            <Button
+              variant="contained"
+              color="success"
+              disabled={ffsSettleSaving}
+              onClick={handleSettleFfsClaim}
+              sx={{ textTransform: 'none', fontWeight: 700 }}
+            >
+              {ffsSettleSaving ? 'Settling & Posting GL…' : 'Confirm Settlement & Post GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      </TabPanel>
     </Box>
   );
 
@@ -5750,6 +6211,377 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
           </Table>
         </TableContainer>
       </TabPanel>
+
+
+      {/* ── 18.2.5 HMO Capitation Bank Remittances (Finance-Owned + Auto-GL Posting) ── */}
+      <TabPanel value={subTab1} index={4}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+          <Box>
+            <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>
+              HMO & NHIA Monthly Capitation Bank Remittances
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Finance Office records incoming bank/Remita capitation alerts here; entries automatically post to the General Ledger (DR Bank / CR 4030 Capitation Revenue) and appear read-only in the Insurance Desk for variance follow-up.
+            </Typography>
+          </Box>
+          <Button
+            variant="contained"
+            startIcon={<Add />}
+            onClick={() => setCapitationModalOpen(true)}
+            sx={{ bgcolor: PRIMARY, textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+          >
+            Record Monthly Capitation
+          </Button>
+        </Box>
+
+        <Grid container spacing={2} sx={{ mb: 2.5 }}>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f8fafc' }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>Total Expected Capitation</Typography>
+              <Typography variant="h5" fontWeight={800} color={PRIMARY}>{formatNGN(hmoCapitationSummary.totalExpected)}</Typography>
+            </Card>
+          </Grid>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f0fdf4', borderColor: '#bbf7d0' }}>
+              <Typography variant="caption" color="#15803d" fontWeight={700}>Total Remitted / Received</Typography>
+              <Typography variant="h5" fontWeight={800} color="#166534">{formatNGN(hmoCapitationSummary.totalReceived)}</Typography>
+            </Card>
+          </Grid>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: hmoCapitationSummary.totalVariance < 0 ? '#fef2f2' : '#eff6ff' }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>Reconciliation Variance</Typography>
+              <Typography variant="h5" fontWeight={800} color={hmoCapitationSummary.totalVariance < 0 ? DANGER : SUCCESS}>
+                {formatNGN(hmoCapitationSummary.totalVariance)}
+              </Typography>
+            </Card>
+          </Grid>
+        </Grid>
+
+        <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+          <Table size="small">
+            <TableHead sx={{ bgcolor: '#f8fafc' }}>
+              <TableRow>
+                <TableCell sx={{ fontWeight: 800 }}>Month</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Scheme</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Headcount</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Rate / Head</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Expected (₦)</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Received (₦)</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Variance</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Bank Ref & GL JV</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Status</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {hmoCapitationLedger.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={9} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                    No monthly capitation bank remittances recorded yet. Click "Record Monthly Capitation" when a bank alert arrives.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                hmoCapitationLedger.map((c: any) => (
+                  <TableRow key={c.id} hover>
+                    <TableCell sx={{ fontWeight: 700 }}>{c.month}</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>{c.schemeCode}</TableCell>
+                    <TableCell>{Number(c.enrolleeCount || 0).toLocaleString()}</TableCell>
+                    <TableCell>{formatNGN(c.ratePerHead || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>{formatNGN(c.expectedAmount || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>{formatNGN(c.receivedAmount || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: (c.variance || 0) < 0 ? DANGER : SUCCESS }}>{formatNGN(c.variance || 0)}</TableCell>
+                    <TableCell>
+                      <Typography variant="caption" sx={{ fontFamily: 'monospace', display: 'block', fontWeight: 600 }}>{c.bankReference}</Typography>
+                      {c.glJournalId && (
+                        <Chip label={`GL: ${c.glJournalId}`} size="small" sx={{ height: 17, fontSize: '0.62rem', fontWeight: 700, bgcolor: '#eff6ff', color: PRIMARY }} />
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        label={c.status}
+                        size="small"
+                        color={c.status === 'RECONCILED' ? 'success' : c.status === 'UNDER_REMITTED' ? 'warning' : 'info'}
+                        sx={{ fontWeight: 700, fontSize: '0.68rem' }}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
+
+        <Dialog open={capitationModalOpen} onClose={() => setCapitationModalOpen(false)} maxWidth="xs" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>Record Monthly Scheme Capitation Remittance</DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <TextField
+                select
+                size="small"
+                fullWidth
+                label="Health Insurance Scheme"
+                value={capitationForm.schemeCode}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, schemeCode: e.target.value }))}
+              >
+                {(hmoSchemesList.length > 0 ? hmoSchemesList : [
+                  { code: 'NHIA', name: 'NHIA (National)' },
+                  { code: 'NHIS', name: 'NHIS' },
+                  { code: 'ESAUHC', name: 'ESAUHC (Enugu State)' },
+                  { code: 'CHIKADIBIA', name: 'Chikadibia Mutual' },
+                  { code: 'NDMHS', name: 'Nsukka Diocesan Mutual' },
+                  { code: 'AXA', name: 'AXA Mansard Health' },
+                  { code: 'HYGEIA', name: 'Hygeia HMO' },
+                ]).map((s: any) => (
+                  <MenuItem key={s.code} value={s.code}>{s.shortName || s.name}</MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                size="small"
+                fullWidth
+                label="Reporting Month (YYYY-MM)"
+                value={capitationForm.month}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, month: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                type="number"
+                label="Enrollee Count (Headcount)"
+                value={capitationForm.enrolleeCount}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, enrolleeCount: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                type="number"
+                label="Remitted / Received Amount (₦)"
+                value={capitationForm.receivedAmount}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, receivedAmount: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                label="Bank Remittance Reference No."
+                placeholder="e.g. CBN/E-TRZ/20261205-NHIA-0992"
+                value={capitationForm.bankReference}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, bankReference: e.target.value }))}
+              />
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setCapitationModalOpen(false)} sx={{ textTransform: 'none' }}>Cancel</Button>
+            <Button
+              variant="contained"
+              disabled={capitationSaving}
+              onClick={handleSaveFinanceCapitation}
+              sx={{ bgcolor: PRIMARY, textTransform: 'none', fontWeight: 700 }}
+            >
+              {capitationSaving ? 'Recording & Posting GL…' : 'Save & Post to GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+
+
+        {/* ── Fee-For-Service (FFS) Secondary Care Claims Settlement & Vetted Shortfall ("Haircut") Desk ── */}
+        <Box sx={{ mt: 4 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
+            <Box>
+              <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>
+                Fee-For-Service (FFS) Claims Settlement &amp; Vetted Shortfall Reconciliation
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Match lump-sum HMO bank payouts to individual secondary-care claims submitted by Insurance, capture any HMO vetting deductions (&quot;haircuts&quot;), and auto-post balanced GL entries.
+              </Typography>
+            </Box>
+            <Chip
+              label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
+              size="small"
+              color="warning"
+              sx={{ fontWeight: 800 }}
+            />
+          </Box>
+
+          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+            <Table size="small">
+              <TableHead sx={{ bgcolor: '#f8fafc' }}>
+                <TableRow>
+                  <TableCell sx={{ fontWeight: 800 }}>Claim &amp; PA Code</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Client &amp; Scheme</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Ageing</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Claimed (₦)</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Settled (₦)</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Vetted Shortfall</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Status &amp; GL</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }} align="right">Action</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {hmoFfsClaims.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={8} align="center" sx={{ py: 3.5, color: 'text.secondary' }}>
+                      No Fee-For-Service (FFS) claims submitted by the Insurance Desk yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  hmoFfsClaims.map((clm: any) => {
+                    const isSettled = clm.status === 'PAID';
+                    const ageDays = Number(clm.ageingDays || 0);
+                    return (
+                      <TableRow key={clm.id} hover>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontFamily: 'monospace', fontWeight: 800, display: 'block', color: PRIMARY }}>{clm.claimNumber}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>PA: {clm.paCode}</Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontWeight: 700, display: 'block' }}>{clm.clientName} (#{clm.folderNumber})</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>{clm.schemeCode} · {clm.serviceDescription}</Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            label={`${ageDays}d`}
+                            size="small"
+                            color={isSettled ? 'default' : ageDays >= 60 ? 'error' : ageDays >= 30 ? 'warning' : 'info'}
+                            sx={{ height: 20, fontSize: '0.66rem', fontWeight: 800 }}
+                          />
+                        </TableCell>
+                        <TableCell sx={{ fontWeight: 700 }}>{formatNGN(clm.claimedAmount || 0)}</TableCell>
+                        <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>{formatNGN(clm.settledAmount || 0)}</TableCell>
+                        <TableCell>
+                          {Number(clm.vettedShortfall || 0) > 0 ? (
+                            <Box>
+                              <Typography variant="caption" sx={{ fontWeight: 800, color: DANGER, display: 'block' }}>
+                                -{formatNGN(clm.vettedShortfall)}
+                              </Typography>
+                              <Chip
+                                label={clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? 'Contest w/ HMO' : 'Write-Off GL'}
+                                size="small"
+                                sx={{ height: 17, fontSize: '0.6rem', fontWeight: 700, bgcolor: clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? '#fef3c7' : '#fee2e2', color: clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? '#92400e' : '#991b1b' }}
+                              />
+                            </Box>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">₦0</Typography>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            label={clm.status}
+                            size="small"
+                            color={clm.status === 'PAID' ? 'success' : clm.status === 'PARTIALLY_PAID' ? 'warning' : 'primary'}
+                            sx={{ fontWeight: 700, fontSize: '0.66rem', mb: 0.3 }}
+                          />
+                          {clm.glJournalId && (
+                            <Typography variant="caption" sx={{ display: 'block', fontFamily: 'monospace', fontSize: '0.64rem', color: PRIMARY }}>
+                              {clm.glJournalId}
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell align="right">
+                          {!isSettled ? (
+                            <Button
+                              size="small"
+                              variant="contained"
+                              color="success"
+                              onClick={() => {
+                                setSettlingFfsClaim(clm);
+                                setFfsSettleForm({
+                                  settledAmount: String(clm.claimedAmount || 0),
+                                  bankReference: '',
+                                  shortfallTreatment: 'WRITE_OFF',
+                                  notes: '',
+                                });
+                              }}
+                              sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', borderRadius: 1.5 }}
+                            >
+                              Settle Payout
+                            </Button>
+                          ) : (
+                            <Typography variant="caption" color="success.main" fontWeight={700}>✓ Settled</Typography>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </Box>
+
+        {/* Finance FFS Bank Settlement & Shortfall Modal */}
+        <Dialog open={Boolean(settlingFfsClaim)} onClose={() => setSettlingFfsClaim(null)} maxWidth="xs" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>Settle HMO Fee-For-Service Payout</DialogTitle>
+          <DialogContent dividers>
+            {settlingFfsClaim && (() => {
+              const claimed = Number(settlingFfsClaim.claimedAmount || 0);
+              const paid = Number(ffsSettleForm.settledAmount || 0);
+              const shortfall = Math.max(0, claimed - paid);
+              return (
+                <Stack spacing={2} sx={{ pt: 0.5 }}>
+                  <Alert severity="info" sx={{ borderRadius: 1.5 }}>
+                    <strong>{settlingFfsClaim.claimNumber}</strong> · {settlingFfsClaim.clientName} ({settlingFfsClaim.schemeCode})
+                    <br />
+                    Claimed from HMO: <strong>{formatNGN(claimed)}</strong>
+                  </Alert>
+                  <TextField
+                    size="small"
+                    fullWidth
+                    type="number"
+                    label="Actual Bank Remitted / Paid Amount (₦)"
+                    value={ffsSettleForm.settledAmount}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, settledAmount: e.target.value }))}
+                  />
+                  <TextField
+                    size="small"
+                    fullWidth
+                    label="Bulk Bank / Remita Reference No."
+                    placeholder="e.g. NIBSS/HMO/20261228-4412"
+                    value={ffsSettleForm.bankReference}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, bankReference: e.target.value }))}
+                  />
+                  {shortfall > 0 && (
+                    <>
+                      <Alert severity="warning" sx={{ borderRadius: 1.5 }}>
+                        <strong>Vetted Shortfall (&quot;Haircut&quot;): {formatNGN(shortfall)}</strong>
+                      </Alert>
+                      <TextField
+                        select
+                        size="small"
+                        fullWidth
+                        label="Shortfall Treatment"
+                        value={ffsSettleForm.shortfallTreatment}
+                        onChange={(e) => setFfsSettleForm((p) => ({ ...p, shortfallTreatment: e.target.value as any }))}
+                      >
+                        <MenuItem value="WRITE_OFF">Contractual Write-Off (Post Allowance 5190 to GL &amp; Close)</MenuItem>
+                        <MenuItem value="CONTEST_WITH_HMO">Contest Haircut with HMO (Flag for Insurance Desk Follow-Up)</MenuItem>
+                      </TextField>
+                    </>
+                  )}
+                  <TextField
+                    size="small"
+                    fullWidth
+                    multiline
+                    rows={2}
+                    label="Remittance Advice / Audit Notes"
+                    value={ffsSettleForm.notes}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, notes: e.target.value }))}
+                  />
+                </Stack>
+              );
+            })()}
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setSettlingFfsClaim(null)} sx={{ textTransform: 'none' }}>Cancel</Button>
+            <Button
+              variant="contained"
+              color="success"
+              disabled={ffsSettleSaving}
+              onClick={handleSettleFfsClaim}
+              sx={{ textTransform: 'none', fontWeight: 700 }}
+            >
+              {ffsSettleSaving ? 'Settling & Posting GL…' : 'Confirm Settlement & Post GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      </TabPanel>
     </Box>
   );
 
@@ -5897,6 +6729,377 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
           </Table>
         </TableContainer>
       </TabPanel>
+
+
+      {/* ── 18.2.5 HMO Capitation Bank Remittances (Finance-Owned + Auto-GL Posting) ── */}
+      <TabPanel value={subTab1} index={4}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2, flexWrap: 'wrap', gap: 1 }}>
+          <Box>
+            <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>
+              HMO & NHIA Monthly Capitation Bank Remittances
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              Finance Office records incoming bank/Remita capitation alerts here; entries automatically post to the General Ledger (DR Bank / CR 4030 Capitation Revenue) and appear read-only in the Insurance Desk for variance follow-up.
+            </Typography>
+          </Box>
+          <Button
+            variant="contained"
+            startIcon={<Add />}
+            onClick={() => setCapitationModalOpen(true)}
+            sx={{ bgcolor: PRIMARY, textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+          >
+            Record Monthly Capitation
+          </Button>
+        </Box>
+
+        <Grid container spacing={2} sx={{ mb: 2.5 }}>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f8fafc' }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>Total Expected Capitation</Typography>
+              <Typography variant="h5" fontWeight={800} color={PRIMARY}>{formatNGN(hmoCapitationSummary.totalExpected)}</Typography>
+            </Card>
+          </Grid>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f0fdf4', borderColor: '#bbf7d0' }}>
+              <Typography variant="caption" color="#15803d" fontWeight={700}>Total Remitted / Received</Typography>
+              <Typography variant="h5" fontWeight={800} color="#166534">{formatNGN(hmoCapitationSummary.totalReceived)}</Typography>
+            </Card>
+          </Grid>
+          <Grid item xs={12} sm={4}>
+            <Card variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: hmoCapitationSummary.totalVariance < 0 ? '#fef2f2' : '#eff6ff' }}>
+              <Typography variant="caption" color="text.secondary" fontWeight={700}>Reconciliation Variance</Typography>
+              <Typography variant="h5" fontWeight={800} color={hmoCapitationSummary.totalVariance < 0 ? DANGER : SUCCESS}>
+                {formatNGN(hmoCapitationSummary.totalVariance)}
+              </Typography>
+            </Card>
+          </Grid>
+        </Grid>
+
+        <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+          <Table size="small">
+            <TableHead sx={{ bgcolor: '#f8fafc' }}>
+              <TableRow>
+                <TableCell sx={{ fontWeight: 800 }}>Month</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Scheme</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Headcount</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Rate / Head</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Expected (₦)</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Received (₦)</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Variance</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Bank Ref & GL JV</TableCell>
+                <TableCell sx={{ fontWeight: 800 }}>Status</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {hmoCapitationLedger.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={9} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                    No monthly capitation bank remittances recorded yet. Click "Record Monthly Capitation" when a bank alert arrives.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                hmoCapitationLedger.map((c: any) => (
+                  <TableRow key={c.id} hover>
+                    <TableCell sx={{ fontWeight: 700 }}>{c.month}</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>{c.schemeCode}</TableCell>
+                    <TableCell>{Number(c.enrolleeCount || 0).toLocaleString()}</TableCell>
+                    <TableCell>{formatNGN(c.ratePerHead || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>{formatNGN(c.expectedAmount || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>{formatNGN(c.receivedAmount || 0)}</TableCell>
+                    <TableCell sx={{ fontWeight: 700, color: (c.variance || 0) < 0 ? DANGER : SUCCESS }}>{formatNGN(c.variance || 0)}</TableCell>
+                    <TableCell>
+                      <Typography variant="caption" sx={{ fontFamily: 'monospace', display: 'block', fontWeight: 600 }}>{c.bankReference}</Typography>
+                      {c.glJournalId && (
+                        <Chip label={`GL: ${c.glJournalId}`} size="small" sx={{ height: 17, fontSize: '0.62rem', fontWeight: 700, bgcolor: '#eff6ff', color: PRIMARY }} />
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Chip
+                        label={c.status}
+                        size="small"
+                        color={c.status === 'RECONCILED' ? 'success' : c.status === 'UNDER_REMITTED' ? 'warning' : 'info'}
+                        sx={{ fontWeight: 700, fontSize: '0.68rem' }}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
+
+        <Dialog open={capitationModalOpen} onClose={() => setCapitationModalOpen(false)} maxWidth="xs" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>Record Monthly Scheme Capitation Remittance</DialogTitle>
+          <DialogContent dividers>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <TextField
+                select
+                size="small"
+                fullWidth
+                label="Health Insurance Scheme"
+                value={capitationForm.schemeCode}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, schemeCode: e.target.value }))}
+              >
+                {(hmoSchemesList.length > 0 ? hmoSchemesList : [
+                  { code: 'NHIA', name: 'NHIA (National)' },
+                  { code: 'NHIS', name: 'NHIS' },
+                  { code: 'ESAUHC', name: 'ESAUHC (Enugu State)' },
+                  { code: 'CHIKADIBIA', name: 'Chikadibia Mutual' },
+                  { code: 'NDMHS', name: 'Nsukka Diocesan Mutual' },
+                  { code: 'AXA', name: 'AXA Mansard Health' },
+                  { code: 'HYGEIA', name: 'Hygeia HMO' },
+                ]).map((s: any) => (
+                  <MenuItem key={s.code} value={s.code}>{s.shortName || s.name}</MenuItem>
+                ))}
+              </TextField>
+              <TextField
+                size="small"
+                fullWidth
+                label="Reporting Month (YYYY-MM)"
+                value={capitationForm.month}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, month: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                type="number"
+                label="Enrollee Count (Headcount)"
+                value={capitationForm.enrolleeCount}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, enrolleeCount: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                type="number"
+                label="Remitted / Received Amount (₦)"
+                value={capitationForm.receivedAmount}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, receivedAmount: e.target.value }))}
+              />
+              <TextField
+                size="small"
+                fullWidth
+                label="Bank Remittance Reference No."
+                placeholder="e.g. CBN/E-TRZ/20261205-NHIA-0992"
+                value={capitationForm.bankReference}
+                onChange={(e) => setCapitationForm((p) => ({ ...p, bankReference: e.target.value }))}
+              />
+            </Stack>
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setCapitationModalOpen(false)} sx={{ textTransform: 'none' }}>Cancel</Button>
+            <Button
+              variant="contained"
+              disabled={capitationSaving}
+              onClick={handleSaveFinanceCapitation}
+              sx={{ bgcolor: PRIMARY, textTransform: 'none', fontWeight: 700 }}
+            >
+              {capitationSaving ? 'Recording & Posting GL…' : 'Save & Post to GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+
+
+        {/* ── Fee-For-Service (FFS) Secondary Care Claims Settlement & Vetted Shortfall ("Haircut") Desk ── */}
+        <Box sx={{ mt: 4 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5, flexWrap: 'wrap', gap: 1 }}>
+            <Box>
+              <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>
+                Fee-For-Service (FFS) Claims Settlement &amp; Vetted Shortfall Reconciliation
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Match lump-sum HMO bank payouts to individual secondary-care claims submitted by Insurance, capture any HMO vetting deductions (&quot;haircuts&quot;), and auto-post balanced GL entries.
+              </Typography>
+            </Box>
+            <Chip
+              label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
+              size="small"
+              color="warning"
+              sx={{ fontWeight: 800 }}
+            />
+          </Box>
+
+          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+            <Table size="small">
+              <TableHead sx={{ bgcolor: '#f8fafc' }}>
+                <TableRow>
+                  <TableCell sx={{ fontWeight: 800 }}>Claim &amp; PA Code</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Client &amp; Scheme</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Ageing</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Claimed (₦)</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Settled (₦)</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Vetted Shortfall</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }}>Status &amp; GL</TableCell>
+                  <TableCell sx={{ fontWeight: 800 }} align="right">Action</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {hmoFfsClaims.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={8} align="center" sx={{ py: 3.5, color: 'text.secondary' }}>
+                      No Fee-For-Service (FFS) claims submitted by the Insurance Desk yet.
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  hmoFfsClaims.map((clm: any) => {
+                    const isSettled = clm.status === 'PAID';
+                    const ageDays = Number(clm.ageingDays || 0);
+                    return (
+                      <TableRow key={clm.id} hover>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontFamily: 'monospace', fontWeight: 800, display: 'block', color: PRIMARY }}>{clm.claimNumber}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>PA: {clm.paCode}</Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontWeight: 700, display: 'block' }}>{clm.clientName} (#{clm.folderNumber})</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>{clm.schemeCode} · {clm.serviceDescription}</Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            label={`${ageDays}d`}
+                            size="small"
+                            color={isSettled ? 'default' : ageDays >= 60 ? 'error' : ageDays >= 30 ? 'warning' : 'info'}
+                            sx={{ height: 20, fontSize: '0.66rem', fontWeight: 800 }}
+                          />
+                        </TableCell>
+                        <TableCell sx={{ fontWeight: 700 }}>{formatNGN(clm.claimedAmount || 0)}</TableCell>
+                        <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>{formatNGN(clm.settledAmount || 0)}</TableCell>
+                        <TableCell>
+                          {Number(clm.vettedShortfall || 0) > 0 ? (
+                            <Box>
+                              <Typography variant="caption" sx={{ fontWeight: 800, color: DANGER, display: 'block' }}>
+                                -{formatNGN(clm.vettedShortfall)}
+                              </Typography>
+                              <Chip
+                                label={clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? 'Contest w/ HMO' : 'Write-Off GL'}
+                                size="small"
+                                sx={{ height: 17, fontSize: '0.6rem', fontWeight: 700, bgcolor: clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? '#fef3c7' : '#fee2e2', color: clm.shortfallTreatment === 'CONTEST_WITH_HMO' ? '#92400e' : '#991b1b' }}
+                              />
+                            </Box>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">₦0</Typography>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            label={clm.status}
+                            size="small"
+                            color={clm.status === 'PAID' ? 'success' : clm.status === 'PARTIALLY_PAID' ? 'warning' : 'primary'}
+                            sx={{ fontWeight: 700, fontSize: '0.66rem', mb: 0.3 }}
+                          />
+                          {clm.glJournalId && (
+                            <Typography variant="caption" sx={{ display: 'block', fontFamily: 'monospace', fontSize: '0.64rem', color: PRIMARY }}>
+                              {clm.glJournalId}
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell align="right">
+                          {!isSettled ? (
+                            <Button
+                              size="small"
+                              variant="contained"
+                              color="success"
+                              onClick={() => {
+                                setSettlingFfsClaim(clm);
+                                setFfsSettleForm({
+                                  settledAmount: String(clm.claimedAmount || 0),
+                                  bankReference: '',
+                                  shortfallTreatment: 'WRITE_OFF',
+                                  notes: '',
+                                });
+                              }}
+                              sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', borderRadius: 1.5 }}
+                            >
+                              Settle Payout
+                            </Button>
+                          ) : (
+                            <Typography variant="caption" color="success.main" fontWeight={700}>✓ Settled</Typography>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </Box>
+
+        {/* Finance FFS Bank Settlement & Shortfall Modal */}
+        <Dialog open={Boolean(settlingFfsClaim)} onClose={() => setSettlingFfsClaim(null)} maxWidth="xs" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>Settle HMO Fee-For-Service Payout</DialogTitle>
+          <DialogContent dividers>
+            {settlingFfsClaim && (() => {
+              const claimed = Number(settlingFfsClaim.claimedAmount || 0);
+              const paid = Number(ffsSettleForm.settledAmount || 0);
+              const shortfall = Math.max(0, claimed - paid);
+              return (
+                <Stack spacing={2} sx={{ pt: 0.5 }}>
+                  <Alert severity="info" sx={{ borderRadius: 1.5 }}>
+                    <strong>{settlingFfsClaim.claimNumber}</strong> · {settlingFfsClaim.clientName} ({settlingFfsClaim.schemeCode})
+                    <br />
+                    Claimed from HMO: <strong>{formatNGN(claimed)}</strong>
+                  </Alert>
+                  <TextField
+                    size="small"
+                    fullWidth
+                    type="number"
+                    label="Actual Bank Remitted / Paid Amount (₦)"
+                    value={ffsSettleForm.settledAmount}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, settledAmount: e.target.value }))}
+                  />
+                  <TextField
+                    size="small"
+                    fullWidth
+                    label="Bulk Bank / Remita Reference No."
+                    placeholder="e.g. NIBSS/HMO/20261228-4412"
+                    value={ffsSettleForm.bankReference}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, bankReference: e.target.value }))}
+                  />
+                  {shortfall > 0 && (
+                    <>
+                      <Alert severity="warning" sx={{ borderRadius: 1.5 }}>
+                        <strong>Vetted Shortfall (&quot;Haircut&quot;): {formatNGN(shortfall)}</strong>
+                      </Alert>
+                      <TextField
+                        select
+                        size="small"
+                        fullWidth
+                        label="Shortfall Treatment"
+                        value={ffsSettleForm.shortfallTreatment}
+                        onChange={(e) => setFfsSettleForm((p) => ({ ...p, shortfallTreatment: e.target.value as any }))}
+                      >
+                        <MenuItem value="WRITE_OFF">Contractual Write-Off (Post Allowance 5190 to GL &amp; Close)</MenuItem>
+                        <MenuItem value="CONTEST_WITH_HMO">Contest Haircut with HMO (Flag for Insurance Desk Follow-Up)</MenuItem>
+                      </TextField>
+                    </>
+                  )}
+                  <TextField
+                    size="small"
+                    fullWidth
+                    multiline
+                    rows={2}
+                    label="Remittance Advice / Audit Notes"
+                    value={ffsSettleForm.notes}
+                    onChange={(e) => setFfsSettleForm((p) => ({ ...p, notes: e.target.value }))}
+                  />
+                </Stack>
+              );
+            })()}
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setSettlingFfsClaim(null)} sx={{ textTransform: 'none' }}>Cancel</Button>
+            <Button
+              variant="contained"
+              color="success"
+              disabled={ffsSettleSaving}
+              onClick={handleSettleFfsClaim}
+              sx={{ textTransform: 'none', fontWeight: 700 }}
+            >
+              {ffsSettleSaving ? 'Settling & Posting GL…' : 'Confirm Settlement & Post GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
+      </TabPanel>
     </Box>
   );
 
@@ -5936,6 +7139,10 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
     } else if (path === '/finance/budgets/payables' || path === '/finance/payable' || path === '/finance/payables') {
       setActiveTab(1);
       setSubTab1(3);
+    } else if (path === '/finance/budgets/hmo-settlements' || path === '/finance/hmo-settlements') {
+      setActiveTab(1);
+      setSubTab1(4);
+      loadCapitationData();
     } 
     // 3. Fixed Assets, Donor Grants & Taxes (Tab 2)
     else if (path === '/finance/assets' || path === '/finance/assets/register') {

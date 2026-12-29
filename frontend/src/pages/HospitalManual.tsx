@@ -192,8 +192,8 @@ export const HospitalManual: React.FC<{ publicView?: boolean }> = ({ publicView 
   const pendingAnchorRef = useRef<string | null>(null);
   const navigate = useNavigate();
 
-  const pdfUrl = assetUrl('/docs/Hospital_Master_Operational_Manual.pdf?v=20261227');
-  const htmlUrl = assetUrl('/docs/manual.html?v=20261227');
+  const pdfUrl = assetUrl('/docs/Hospital_Master_Operational_Manual.pdf?v=20261228');
+  const htmlUrl = assetUrl('/docs/manual.html?v=20261228');
 
   const scrollIframeToAnchor = (anchor: string) => {
     try {

@@ -205,9 +205,13 @@ router.get('/live', async (req: Request, res: Response) => {
       }).catch(() => []);
 
       recentPatients.forEach(p => {
+        const pName = `${p.firstName || ''} ${p.lastName || ''}`.trim() || 'Patient';
+        const mrn = (p as any).patientNumber || (p as any).mrn || '';
         notifications.push({
           id: `patient-${p.id}`,
-          text: `New patient registered: ${p.firstName} ${p.lastName}`,
+          text: `New patient registered: ${pName}${mrn ? ` (${mrn})` : ''}`,
+          patientName: pName,
+          hospitalNumber: mrn || undefined,
           createdAt: p.createdAt,
           type: 'patient',
           color: '#3b5bdb',
@@ -220,14 +224,20 @@ router.get('/live', async (req: Request, res: Response) => {
   if (isExecutive || isFrontDeskOrRecords || isClinician) {
     try {
       const recentAppointments = await prisma.appointment.findMany({
+        include: { patient: { select: { firstName: true, lastName: true, patientNumber: true } } },
         orderBy: { createdAt: 'desc' },
         take: 5,
       }).catch(() => []);
 
-      recentAppointments.forEach(a => {
+      recentAppointments.forEach((a: any) => {
+        const pName = a.patient ? `${a.patient.firstName || ''} ${a.patient.lastName || ''}`.trim() : '';
+        const mrn = a.patient?.patientNumber || '';
+        const patientTag = pName ? ` — ${pName}${mrn ? ` (${mrn})` : ''}` : '';
         notifications.push({
           id: `appointment-${a.id}`,
-          text: `OPD appointment #${(a as any).appointmentNumber || a.id.slice(0, 6).toUpperCase()} ${String(a.status || '').toLowerCase()}`,
+          text: `OPD appointment #${a.appointmentNumber || a.id.slice(0, 6).toUpperCase()} ${String(a.status || '').toLowerCase()}${patientTag}`,
+          patientName: pName || undefined,
+          hospitalNumber: mrn || undefined,
           createdAt: a.createdAt,
           type: 'appointment',
           color: (a.status as string) === 'CONFIRMED' || (a.status as string) === 'CHECKED_IN' || a.status === 'BOOKED' ? '#0ca678' : '#f59f00',
@@ -240,16 +250,19 @@ router.get('/live', async (req: Request, res: Response) => {
   if (isExecutive || isCashierOrFinance) {
     try {
       const recentInvoices = await prisma.invoice.findMany({
-        include: { patient: true },
+        include: { patient: { select: { firstName: true, lastName: true, patientNumber: true } } },
         orderBy: { createdAt: 'desc' },
         take: 6,
       }).catch(() => []);
 
-      recentInvoices.forEach(inv => {
+      recentInvoices.forEach((inv: any) => {
         const patientName = inv.patient ? `${inv.patient.firstName || ''} ${inv.patient.lastName || ''}`.trim() : 'Walk-in Patient';
+        const mrn = inv.patient?.patientNumber || '';
         notifications.push({
           id: `invoice-${inv.id}`,
-          text: `Invoice #${inv.id.slice(0, 6).toUpperCase()} (${inv.status}) for ${patientName} (₦${Number(inv.total || 0).toLocaleString()})`,
+          text: `Invoice #${inv.id.slice(0, 6).toUpperCase()} (${inv.status}) for ${patientName}${mrn ? ` (${mrn})` : ''} (₦${Number(inv.total || 0).toLocaleString()})`,
+          patientName,
+          hospitalNumber: mrn || undefined,
           createdAt: inv.createdAt,
           type: 'invoice',
           color: inv.status === 'PAID' ? '#0ca678' : '#e03131',
@@ -264,7 +277,7 @@ router.get('/live', async (req: Request, res: Response) => {
       const [recentRx, lowStock] = await Promise.all([
         prisma.pharmacyPrescription.findMany({
           where: { status: { notIn: ['EXTERNAL_PURCHASE', 'CANCELLED'] } },
-          include: { patient: { select: { firstName: true, lastName: true } } },
+          include: { patient: { select: { firstName: true, lastName: true, patientNumber: true } } },
           orderBy: { orderedAt: 'desc' },
           take: 5,
         }).catch(() => []),
@@ -279,9 +292,12 @@ router.get('/live', async (req: Request, res: Response) => {
 
       recentRx.forEach((rx: any) => {
         const pName = rx.patient ? `${rx.patient.firstName || ''} ${rx.patient.lastName || ''}`.trim() : 'Patient';
+        const mrn = rx.patient?.patientNumber || '';
         notifications.push({
           id: `rx-${rx.id}`,
-          text: `Prescription ${rx.prescriptionNumber} for ${pName} (${rx.status})`,
+          text: `Prescription ${rx.prescriptionNumber} for ${pName}${mrn ? ` (${mrn})` : ''} (${rx.status})`,
+          patientName: pName,
+          hospitalNumber: mrn || undefined,
           createdAt: rx.orderedAt || rx.createdAt,
           type: 'pharmacy',
           color: rx.status === 'DISPENSED' ? '#0ca678' : '#2563eb',
@@ -305,16 +321,19 @@ router.get('/live', async (req: Request, res: Response) => {
     try {
       const labOrders = await prisma.labOrder.findMany({
         where: isClinician ? { status: { in: ['COMPLETED', 'VERIFIED'] } } : undefined,
-        include: { patient: { select: { firstName: true, lastName: true } } },
+        include: { patient: { select: { firstName: true, lastName: true, patientNumber: true } } },
         orderBy: { orderedAt: 'desc' },
         take: 5,
       }).catch(() => []);
 
       labOrders.forEach((lo: any) => {
         const pName = lo.patient ? `${lo.patient.firstName || ''} ${lo.patient.lastName || ''}`.trim() : 'Patient';
+        const mrn = lo.patient?.patientNumber || '';
         notifications.push({
           id: `lab-${lo.id}`,
-          text: `Lab Order ${lo.orderNumber} for ${pName} (${lo.status})`,
+          text: `Lab Order ${lo.orderNumber} for ${pName}${mrn ? ` (${mrn})` : ''} (${lo.status})`,
+          patientName: pName,
+          hospitalNumber: mrn || undefined,
           createdAt: lo.orderedAt || lo.createdAt,
           type: 'lab',
           color: lo.status === 'COMPLETED' || lo.status === 'VERIFIED' ? '#0ca678' : '#0284c7',
@@ -329,7 +348,7 @@ router.get('/live', async (req: Request, res: Response) => {
       const radOrders = await prisma.radiologyOrder.findMany({
         where: isClinician ? { status: { in: ['COMPLETED', 'REPORTED'] } } : undefined,
         include: {
-          patient: { select: { firstName: true, lastName: true } },
+          patient: { select: { firstName: true, lastName: true, patientNumber: true } },
           catalogItem: { select: { name: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -338,9 +357,12 @@ router.get('/live', async (req: Request, res: Response) => {
 
       radOrders.forEach((ro: any) => {
         const pName = ro.patient ? `${ro.patient.firstName || ''} ${ro.patient.lastName || ''}`.trim() : 'Patient';
+        const mrn = ro.patient?.patientNumber || '';
         notifications.push({
           id: `rad-${ro.id}`,
-          text: `Radiology ${ro.catalogItem?.name || ro.orderNumber} for ${pName} (${ro.status})`,
+          text: `Radiology ${ro.catalogItem?.name || ro.orderNumber} for ${pName}${mrn ? ` (${mrn})` : ''} (${ro.status})`,
+          patientName: pName,
+          hospitalNumber: mrn || undefined,
           createdAt: ro.createdAt,
           type: 'radiology',
           color: ro.status === 'COMPLETED' || ro.status === 'REPORTED' ? '#0ca678' : '#7c3aed',

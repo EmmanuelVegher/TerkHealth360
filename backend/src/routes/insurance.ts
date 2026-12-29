@@ -394,89 +394,35 @@ export let monthlyEnrolleeRegister: any[] = [
   },
 ];
 
-// 3. Monthly Capitation Reconciliation Store
-export let monthlyCapitationLedger: any[] = [
-  {
-    id: 'CAP-2026-09-NHIA',
-    schemeCode: 'NHIA',
-    schemeName: 'National Health Insurance Authority (NHIA / NHIS)',
-    month: '2026-09',
-    enrolleeCount: 1420,
-    ratePerHead: 750,
-    expectedAmount: 1065000,
-    receivedAmount: 1065000,
-    variance: 0,
-    bankReference: 'CBN/E-TRZ/20260904-NHIA-0992',
-    remittanceDate: '2026-09-04',
-    status: 'RECONCILED',
-    verifiedBy: 'Emmanuel Vegher (Audit Head)',
-    notes: 'Full capitation received directly through Remita TSA account. 100% reconciliation match.',
-  },
-  {
-    id: 'CAP-2026-09-ESAUHC',
-    schemeCode: 'ESAUHC',
-    schemeName: 'Enugu State Agency for Universal Health Coverage',
-    month: '2026-09',
-    enrolleeCount: 980,
-    ratePerHead: 850,
-    expectedAmount: 833000,
-    receivedAmount: 833000,
-    variance: 0,
-    bankReference: 'FBN/E-PAY/20260908-ESAUHC-8812',
-    remittanceDate: '2026-09-08',
-    status: 'RECONCILED',
-    verifiedBy: 'Emmanuel Vegher (Audit Head)',
-    notes: 'State formal sector civil service capitation remitted and verified against primary register.',
-  },
-  {
-    id: 'CAP-2026-09-CHIKADIBIA',
-    schemeCode: 'CHIKADIBIA',
-    schemeName: 'Chikadibia Mutual Health Agency',
-    month: '2026-09',
-    enrolleeCount: 650,
-    ratePerHead: 600,
-    expectedAmount: 390000,
-    receivedAmount: 375000,
-    variance: -15000,
-    bankReference: 'ZEN/TRF/20260912-CHK-MUT-4421',
-    remittanceDate: '2026-09-12',
-    status: 'UNDER_REMITTED',
-    verifiedBy: 'Emmanuel Vegher (Audit Head)',
-    notes: 'Under-remitted by ₦15,000 (25 enrollees pending mutual community council clearance).',
-  },
-  {
-    id: 'CAP-2026-09-NDMHS',
-    schemeCode: 'NDMHS',
-    schemeName: 'Nsukka Diocesan Mutual Health Scheme',
-    month: '2026-09',
-    enrolleeCount: 520,
-    ratePerHead: 500,
-    expectedAmount: 260000,
-    receivedAmount: 260000,
-    variance: 0,
-    bankReference: 'UBA/NIP/20260905-NDM-SCH-1109',
-    remittanceDate: '2026-09-05',
-    status: 'RECONCILED',
-    verifiedBy: 'Emmanuel Vegher (Audit Head)',
-    notes: 'Diocesan Secretariat health commission remittance received in full.',
-  },
-  {
-    id: 'CAP-2026-08-NHIA',
-    schemeCode: 'NHIA',
-    schemeName: 'National Health Insurance Authority (NHIA / NHIS)',
-    month: '2026-08',
-    enrolleeCount: 1390,
-    ratePerHead: 750,
-    expectedAmount: 1042500,
-    receivedAmount: 1042500,
-    variance: 0,
-    bankReference: 'CBN/E-TRZ/20260805-NHIA-0771',
-    remittanceDate: '2026-08-05',
-    status: 'RECONCILED',
-    verifiedBy: 'Emmanuel Vegher (Audit Head)',
-    notes: 'August 2026 statutory capitation fully settled and credited.',
-  },
-];
+// 3. Monthly Capitation Reconciliation Store (Live PostgreSQL-persisted; zero hardcoded dummy rows)
+export let monthlyCapitationLedger: any[] = [];
+let capitationLedgerHydrated = false;
+
+async function hydrateCapitationLedgerFromDb(): Promise<void> {
+  if (capitationLedgerHydrated) return;
+  try {
+    const cfg = await prisma.systemConfig.findUnique({ where: { key: 'INSURANCE_CAPITATION_LEDGER' } });
+    if (cfg?.value) {
+      const parsed = JSON.parse(cfg.value);
+      if (Array.isArray(parsed)) {
+        monthlyCapitationLedger = parsed;
+      }
+    }
+    capitationLedgerHydrated = true;
+  } catch (_) {}
+}
+
+async function persistCapitationLedger(): Promise<void> {
+  try {
+    await prisma.systemConfig.upsert({
+      where: { key: 'INSURANCE_CAPITATION_LEDGER' },
+      update: { value: JSON.stringify(monthlyCapitationLedger) },
+      create: { key: 'INSURANCE_CAPITATION_LEDGER', value: JSON.stringify(monthlyCapitationLedger) },
+    });
+  } catch (err) {
+    console.warn('[Insurance] Failed to persist monthlyCapitationLedger:', err);
+  }
+}
 
 // 4. Monthly Fee-For-Service (FFS) Claims Store
 export let monthlyFfsClaims: any[] = [
@@ -993,6 +939,42 @@ export let insuranceDailyAudit: any = {
 // §16.1 – SCHEMES CRUD & CONFIGURATION API (Supports dynamic hospital schemes)
 // ─────────────────────────────────────────────────────────────────────────────
 
+function getPlanMaxDependents(plan?: { name?: string | null; coverageDetails?: any } | null, schemeCode?: string | null): number {
+  if (plan?.coverageDetails) {
+    try {
+      const parsed = typeof plan.coverageDetails === 'string' ? JSON.parse(plan.coverageDetails) : plan.coverageDetails;
+      if (parsed && typeof parsed.maxDependents === 'number' && !isNaN(parsed.maxDependents)) {
+        return Math.max(0, Math.floor(parsed.maxDependents));
+      }
+    } catch (_) {}
+  }
+  const nameLower = String(plan?.name || '').toLowerCase();
+  if (nameLower.includes('individual') || nameLower.includes('single')) return 0;
+  const codeUp = String(schemeCode || '').toUpperCase();
+  if (codeUp === 'NHIA' || codeUp === 'NHIS') return 5;
+  return 4;
+}
+
+function mergePlanCoverageDetails(existingRaw: any, maxDependents: number): string {
+  let base: Record<string, any> = {
+    consultation: 100,
+    laboratory: 90,
+    radiology: 85,
+    medications: 90,
+    surgery: 80,
+    maternity: 100,
+    admission: 80,
+  };
+  if (existingRaw) {
+    try {
+      const parsed = typeof existingRaw === 'string' ? JSON.parse(existingRaw) : existingRaw;
+      if (parsed && typeof parsed === 'object') base = { ...base, ...parsed };
+    } catch (_) {}
+  }
+  base.maxDependents = Math.max(0, Math.floor(Number(maxDependents) || 0));
+  return JSON.stringify(base);
+}
+
 // GET /insurance/schemes - Live list of all configured insurance schemes
 router.get('/schemes', authMiddleware, async (_req, res, next) => {
   try {
@@ -1042,6 +1024,7 @@ router.get('/schemes', authMiddleware, async (_req, res, next) => {
           maxAnnualLimit: Number(pl.maxAnnualLimit) || 1000000,
           copayPercentage: pl.copayPercentage || 10,
           deductibleAmount: Number(pl.deductibleAmount) || 0,
+          maxDependents: getPlanMaxDependents(pl, p.code),
         }))
       };
     });
@@ -1105,15 +1088,10 @@ router.post('/schemes', authMiddleware, async (req: any, res, next) => {
           maxAnnualLimit: (Number(pl.maxAnnualLimit) || 1000000) as any,
           copayPercentage: Number(pl.copayPercentage) || 10,
           deductibleAmount: (Number(pl.deductibleAmount) || 0) as any,
-          coverageDetails: JSON.stringify({
-            consultation: 100,
-            laboratory: 90,
-            radiology: 85,
-            medications: 90,
-            surgery: 80,
-            maternity: 100,
-            admission: 80,
-          }),
+          coverageDetails: mergePlanCoverageDetails(
+            null,
+            pl.maxDependents !== undefined ? Number(pl.maxDependents) : (cleanCode === 'NHIA' || cleanCode === 'NHIS' ? 5 : 4)
+          ),
         }
       });
       createdPlans.push(plan);
@@ -1231,6 +1209,10 @@ router.put('/schemes/:id', authMiddleware, async (req: any, res, next) => {
       for (const pl of plans) {
         if (!pl.name || !pl.name.trim()) continue;
         if (pl.id) {
+          const existingPlanRow = provider.plans.find((ep: any) => ep.id === pl.id);
+          const nextMaxDep = pl.maxDependents !== undefined
+            ? Math.max(0, Math.floor(Number(pl.maxDependents) || 0))
+            : getPlanMaxDependents(existingPlanRow, updatedProvider.code);
           const updated = await prisma.insuranceBenefitPlan.update({
             where: { id: pl.id },
             data: {
@@ -1238,10 +1220,14 @@ router.put('/schemes/:id', authMiddleware, async (req: any, res, next) => {
               maxAnnualLimit: (Number(pl.maxAnnualLimit) || 1000000) as any,
               copayPercentage: pl.copayPercentage !== undefined ? Number(pl.copayPercentage) : 10,
               deductibleAmount: (Number(pl.deductibleAmount) || 0) as any,
+              coverageDetails: mergePlanCoverageDetails(existingPlanRow?.coverageDetails, nextMaxDep),
             }
           }).catch(() => null);
           if (updated) finalPlansList.push(updated);
         } else {
+          const nextMaxDep = pl.maxDependents !== undefined
+            ? Math.max(0, Math.floor(Number(pl.maxDependents) || 0))
+            : (updatedProvider.code === 'NHIA' || updatedProvider.code === 'NHIS' ? 5 : 4);
           const created = await prisma.insuranceBenefitPlan.create({
             data: {
               name: pl.name.trim(),
@@ -1249,15 +1235,7 @@ router.put('/schemes/:id', authMiddleware, async (req: any, res, next) => {
               maxAnnualLimit: (Number(pl.maxAnnualLimit) || 1000000) as any,
               copayPercentage: pl.copayPercentage !== undefined ? Number(pl.copayPercentage) : 10,
               deductibleAmount: (Number(pl.deductibleAmount) || 0) as any,
-              coverageDetails: JSON.stringify({
-                consultation: 100,
-                laboratory: 90,
-                radiology: 85,
-                medications: 90,
-                surgery: 80,
-                maternity: 100,
-                admission: 80,
-              }),
+              coverageDetails: mergePlanCoverageDetails(null, nextMaxDep),
             }
           }).catch(() => null);
           if (created) finalPlansList.push(created);
@@ -1522,23 +1500,72 @@ router.get('/registered-patients', authMiddleware, async (req: any, res, next) =
 });
 
 // Extended metadata for client policies (coverage scope, dependents, provisional folder link)
+export interface CoveredDependentRecord {
+  id: string;
+  name: string;
+  enrolledName?: string;
+  relationship: 'SPOUSE' | 'CHILD' | 'PARENT' | 'WARD' | 'SIBLING' | 'OTHER' | 'DEPENDENT';
+  gender?: string;
+  age?: number;
+  dob?: string;
+  phone?: string;
+  nationalId?: string;
+  linkedPatientId?: string | null;
+  linkedMrn?: string | null;
+  linkedPolicyId?: string | null;
+  linkStatus?: 'LINKED_TO_MPI' | 'UNLINKED_BENEFICIARY';
+  reconciledAt?: string;
+  reconciledBy?: string;
+}
+
 export interface PolicyMetadata {
   coverageScope: 'INDIVIDUAL' | 'FAMILY' | 'CORPORATE_GROUP';
   maxDependents: number;
-  coveredDependents: Array<{
-    id: string;
-    name: string;
-    relationship: 'SPOUSE' | 'CHILD' | 'PARENT' | 'WARD' | 'DEPENDENT';
-    gender?: string;
-    age?: number;
-    dob?: string;
-    nationalId?: string;
-  }>;
+  coveredDependents: CoveredDependentRecord[];
   isProvisionalFolder: boolean;
+  isDependentPolicy?: boolean;
+  principalPolicyId?: string;
+  principalName?: string;
+  dependentRelationship?: string;
   notes?: string;
 }
 
+function isPolicyDependent(pol: { membershipNumber?: string | null }, meta?: PolicyMetadata): boolean {
+  if (meta?.isDependentPolicy) return true;
+  if (/-D\d+/i.test(String(pol?.membershipNumber || ''))) return true;
+  const notes = String(meta?.notes || '');
+  if (notes.startsWith('Linked Family Dependent') || notes.startsWith('Reconciled Family Dependent')) return true;
+  return false;
+}
+
 export let policyExtendedMetadata: Record<string, PolicyMetadata> = {};
+let policyMetadataHydrated = false;
+
+async function hydratePolicyMetadataFromDb(): Promise<void> {
+  if (policyMetadataHydrated) return;
+  try {
+    const cfg = await prisma.systemConfig.findUnique({ where: { key: 'INSURANCE_POLICY_METADATA' } });
+    if (cfg?.value) {
+      const parsed = JSON.parse(cfg.value);
+      if (parsed && typeof parsed === 'object') {
+        policyExtendedMetadata = { ...parsed, ...policyExtendedMetadata };
+      }
+    }
+    policyMetadataHydrated = true;
+  } catch (_) {}
+}
+
+async function persistPolicyMetadata(): Promise<void> {
+  try {
+    await prisma.systemConfig.upsert({
+      where: { key: 'INSURANCE_POLICY_METADATA' },
+      update: { value: JSON.stringify(policyExtendedMetadata) },
+      create: { key: 'INSURANCE_POLICY_METADATA', value: JSON.stringify(policyExtendedMetadata) },
+    });
+  } catch (err) {
+    console.warn('[Insurance] Failed to persist policyExtendedMetadata:', err);
+  }
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §16.3 – CLIENT REGISTRY & ENROLLEE ONBOARDING (Live Prisma Database Linked)
@@ -1548,6 +1575,7 @@ export let policyExtendedMetadata: Record<string, PolicyMetadata> = {};
 router.get('/clients', authMiddleware, async (req: any, res, next) => {
   try {
     await ensureDatabaseSeeded();
+    await hydratePolicyMetadataFromDb();
     const { schemeCode, search, limit = '100', page = '1' } = req.query;
 
     const p = parseInt(page as string) || 1;
@@ -1600,16 +1628,10 @@ router.get('/clients', authMiddleware, async (req: any, res, next) => {
         age = Math.floor(diff / (1000 * 60 * 60 * 24 * 365.25));
       }
 
-      const isFamily = meta?.coverageScope === 'FAMILY' || (!meta && idx % 2 === 0);
-      const scope = meta?.coverageScope || (isFamily ? 'FAMILY' : 'INDIVIDUAL');
-      const sampleDependents = isFamily ? [
-        { id: `DEP-${idx}-1`, name: `${pat.lastName} Blessing`, relationship: 'SPOUSE' as const, gender: 'Female', age: 32 },
-        { id: `DEP-${idx}-2`, name: `${pat.lastName} Junior`, relationship: 'CHILD' as const, gender: 'Male', age: 7 },
-        { id: `DEP-${idx}-3`, name: `${pat.lastName} Chidera`, relationship: 'CHILD' as const, gender: 'Female', age: 4 },
-      ] : [];
-
-      const coveredDependents = meta?.coveredDependents || sampleDependents;
-      const coversBeyondPrincipal = scope === 'FAMILY' || scope === 'CORPORATE_GROUP';
+      const depPolicyFlag = isPolicyDependent(pol, meta);
+      const scope = depPolicyFlag ? 'INDIVIDUAL' : (meta?.coverageScope || 'INDIVIDUAL');
+      const coveredDependents = depPolicyFlag ? [] : (Array.isArray(meta?.coveredDependents) ? meta.coveredDependents : []);
+      const coversBeyondPrincipal = !depPolicyFlag && (scope === 'FAMILY' || scope === 'CORPORATE_GROUP');
 
       return {
         id: pol.id,
@@ -1617,13 +1639,17 @@ router.get('/clients', authMiddleware, async (req: any, res, next) => {
         folderNumber: pat.patientNumber,
         isProvisionalFolder: meta?.isProvisionalFolder ?? (pat.patientNumber.startsWith('INS-')),
         isFolderLinked: meta ? !meta.isProvisionalFolder : (!pat.patientNumber.startsWith('INS-')),
+        isDependentPolicy: depPolicyFlag,
+        principalPolicyId: meta?.principalPolicyId || null,
+        principalName: meta?.principalName || null,
+        dependentRelationship: meta?.dependentRelationship || null,
         name: `${pat.firstName} ${pat.middleName ? pat.middleName + ' ' : ''}${pat.lastName}`.trim(),
         firstName: pat.firstName,
         lastName: pat.lastName,
         age,
         gender: pat.gender ? (pat.gender === 'MALE' ? 'Male' : 'Female') : 'Female',
-        phone: phoneObj?.value || '08034567891',
-        address: addrObj ? `${addrObj.line || ''} ${addrObj.city || ''}`.trim() : 'No. 14 University Road, Nsukka',
+        phone: phoneObj?.value || '—',
+        address: addrObj ? `${addrObj.line || ''} ${addrObj.city || ''}`.trim() : '—',
         membershipNumber: pol.membershipNumber,
         enrolleeNumber: pol.enrolleeNumber || `EN-${pol.provider.code}-${String(1000 + idx)}`,
         schemeCode: pol.provider.code,
@@ -1633,6 +1659,7 @@ router.get('/clients', authMiddleware, async (req: any, res, next) => {
         coversBeyondPrincipal,
         coveredDependents,
         dependentCount: coveredDependents.length,
+        maxDependents: depPolicyFlag ? 0 : getPlanMaxDependents(pol.plan, pol.provider?.code),
         registrationDate: pol.effectiveDate.toISOString().slice(0, 10),
         effectiveDate: pol.effectiveDate.toISOString().slice(0, 10),
         expiryDate: pol.expiryDate.toISOString().slice(0, 10),
@@ -1765,6 +1792,16 @@ router.post('/clients', authMiddleware, async (req: any, res, next) => {
     const memNo = membershipNumber || `${provider.code}/POL/${patient.patientNumber}`;
     const enrNo = enrolleeNumber || `EN-${provider.code}-${Math.floor(10000 + Math.random() * 90000)}`;
 
+    // Enforce Benefit Plan Tier's configured Max Dependents cap BEFORE creating policy
+    const targetPlanForCap = selectedPlanId ? provider.plans.find((pl: any) => pl.id === selectedPlanId) : provider.plans[0];
+    const planMaxDependents = getPlanMaxDependents(targetPlanForCap, provider.code);
+    if (Array.isArray(coveredDependents) && coveredDependents.length > planMaxDependents) {
+      return res.status(400).json({
+        success: false,
+        message: `Plan Limit Exceeded: "${targetPlanForCap?.name || 'Selected Plan'}" allows a maximum of ${planMaxDependents} dependent(s). You attempted to enroll ${coveredDependents.length}.`,
+      });
+    }
+
     // Create policy in DB
     const policy = await prisma.patientInsurancePolicy.create({
       data: {
@@ -1785,25 +1822,94 @@ router.post('/clients', authMiddleware, async (req: any, res, next) => {
       }
     });
 
-    // 5. Save multi-beneficiary coverage metadata & dependents
+    // 5. Save multi-beneficiary coverage metadata & auto-link existing MPI dependents
+    await hydratePolicyMetadataFromDb();
     const scope = coverageScope || (coveredDependents && coveredDependents.length > 0 ? 'FAMILY' : 'INDIVIDUAL');
-    const dependentsList = Array.isArray(coveredDependents) ? coveredDependents.map((d: any, idx: number) => ({
-      id: d.id || `DEP-${Date.now()}-${idx + 1}`,
-      name: d.name,
-      relationship: d.relationship || 'DEPENDENT',
-      gender: d.gender || 'Female',
-      age: d.age ? Number(d.age) : undefined,
-      dob: d.dob || undefined,
-      nationalId: d.nationalId || undefined,
-    })) : [];
+    const dependentsList: CoveredDependentRecord[] = [];
+
+    if (Array.isArray(coveredDependents)) {
+      for (let idx = 0; idx < coveredDependents.length; idx++) {
+        const d = coveredDependents[idx];
+        const depId = d.id || `DEP-${Date.now()}-${idx + 1}`;
+        let linkedPatientId: string | null = d.linkedPatientId || null;
+        let linkedMrn: string | null = d.linkedMrn || null;
+        let linkedPolicyId: string | null = null;
+        let linkStatus: 'LINKED_TO_MPI' | 'UNLINKED_BENEFICIARY' = 'UNLINKED_BENEFICIARY';
+
+        // Mode A: Dependent is an existing registered MPI patient — automatically activate a linked HMO policy on their folder
+        if (linkedPatientId && linkedPatientId !== patient.id) {
+          const depPatient = await prisma.patient.findUnique({ where: { id: linkedPatientId } }).catch(() => null);
+          if (depPatient) {
+            linkedMrn = depPatient.patientNumber;
+            const depMemNo = `${memNo}-D${idx + 1}`;
+            const depEnrNo = `${enrNo}-D${idx + 1}`;
+            const existingSchemePol = await prisma.patientInsurancePolicy.findFirst({
+              where: { patientId: depPatient.id, providerId: provider.id, isActive: true },
+            }).catch(() => null);
+
+            if (existingSchemePol) {
+              // NHIA/HMO Rule: Cannot double-link a patient already covered under this scheme
+              linkedPatientId = null;
+              linkedMrn = null;
+            } else {
+              const depPol = await prisma.patientInsurancePolicy.create({
+                data: {
+                  patientId: depPatient.id,
+                  providerId: provider.id,
+                  planId: selectedPlanId,
+                  membershipNumber: depMemNo,
+                  enrolleeNumber: depEnrNo,
+                  effectiveDate: effDate,
+                  expiryDate: expDate,
+                  isActive: true,
+                  isPrimary: true,
+                },
+              });
+              linkedPolicyId = depPol.id;
+              policyExtendedMetadata[depPol.id] = {
+                coverageScope: 'INDIVIDUAL',
+                maxDependents: 0,
+                coveredDependents: [],
+                isProvisionalFolder: false,
+                isDependentPolicy: true,
+                principalPolicyId: policy.id,
+                principalName: `${patient.firstName} ${patient.lastName}`.trim(),
+                dependentRelationship: d.relationship || 'DEPENDENT',
+                notes: `Linked Family Dependent (${d.relationship || 'DEPENDENT'}) under Principal ${patient.firstName} ${patient.lastName} (Policy ${memNo}).`,
+              };
+              linkStatus = 'LINKED_TO_MPI';
+            }
+          } else {
+            linkedPatientId = null;
+            linkedMrn = null;
+          }
+        }
+
+        dependentsList.push({
+          id: depId,
+          name: d.name,
+          relationship: d.relationship || 'DEPENDENT',
+          gender: d.gender || 'FEMALE',
+          age: d.age ? Number(d.age) : undefined,
+          dob: d.dob || undefined,
+          phone: d.phone || undefined,
+          nationalId: d.nationalId || undefined,
+          linkedPatientId,
+          linkedMrn,
+          linkedPolicyId,
+          linkStatus,
+        });
+      }
+    }
 
     policyExtendedMetadata[policy.id] = {
       coverageScope: scope,
-      maxDependents: scope === 'FAMILY' ? 4 : (scope === 'CORPORATE_GROUP' ? 6 : 0),
+      maxDependents: planMaxDependents,
       coveredDependents: dependentsList,
       isProvisionalFolder,
       notes: isProvisionalFolder ? 'Enrollee registered without initial hospital medical record. Can be linked anytime by Records.' : 'Linked to active hospital patient folder.',
     };
+    await persistPolicyMetadata();
 
     // Also add to monthly enrollee register
     monthlyEnrolleeRegister.unshift({
@@ -1845,6 +1951,377 @@ router.post('/clients', authMiddleware, async (req: any, res, next) => {
         coveredDependents: dependentsList,
         isProvisionalFolder,
       }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /insurance/dependents/match - Search unlinked family beneficiaries (for Registration / Emergency reconciliation)
+router.get('/dependents/match', authMiddleware, async (req: any, res, next) => {
+  try {
+    await hydratePolicyMetadataFromDb();
+    const qName = String(req.query.name || '').trim().toLowerCase();
+    const qPhone = String(req.query.phone || '').trim();
+    if (!qName && !qPhone) {
+      return res.json({ success: true, data: [] });
+    }
+
+    const matches: any[] = [];
+    for (const [policyId, meta] of Object.entries(policyExtendedMetadata)) {
+      const unlinked = (meta.coveredDependents || []).filter(
+        (d) => !d.linkedPatientId && d.linkStatus !== 'LINKED_TO_MPI'
+      );
+      for (const dep of unlinked) {
+        const depName = String(dep.name || '').toLowerCase();
+        const nameHit = qName.length >= 2 && (depName.includes(qName) || qName.includes(depName));
+        const phoneHit = qPhone.length >= 5 && dep.phone && dep.phone.includes(qPhone);
+        if (nameHit || phoneHit) {
+          const pol = await prisma.patientInsurancePolicy.findUnique({
+            where: { id: policyId },
+            include: { provider: true, plan: true, patient: { select: { firstName: true, lastName: true, patientNumber: true } } },
+          }).catch(() => null);
+          if (pol && pol.isActive) {
+            matches.push({
+              policyId,
+              dependentId: dep.id,
+              dependentName: dep.name,
+              relationship: dep.relationship,
+              gender: dep.gender,
+              age: dep.age,
+              phone: dep.phone,
+              principalName: `${pol.patient?.firstName || ''} ${pol.patient?.lastName || ''}`.trim(),
+              principalMrn: pol.patient?.patientNumber,
+              membershipNumber: pol.membershipNumber,
+              schemeCode: pol.provider?.code,
+              schemeName: pol.provider?.name,
+              planName: pol.plan?.name,
+            });
+          }
+        }
+      }
+    }
+    res.json({ success: true, data: matches });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /insurance/clients/:policyId/dependents - Add & optionally link a new Family Dependent to an existing Principal policy
+router.post('/clients/:policyId/dependents', authMiddleware, async (req: any, res, next) => {
+  try {
+    await hydratePolicyMetadataFromDb();
+    const { policyId } = req.params;
+    const { name, relationship = 'DEPENDENT', gender = 'FEMALE', age, phone, linkedPatientId } = req.body;
+
+    const principalPolicy = await prisma.patientInsurancePolicy.findUnique({
+      where: { id: policyId },
+      include: { provider: true, plan: true, patient: true },
+    });
+    if (!principalPolicy) {
+      return res.status(404).json({ success: false, message: 'Principal insurance policy not found' });
+    }
+
+    if (linkedPatientId && linkedPatientId === principalPolicy.patientId) {
+      return res.status(400).json({ success: false, message: 'Cannot add the Principal subscriber as their own dependent.' });
+    }
+
+    const existingMeta: PolicyMetadata = policyExtendedMetadata[policyId] || {
+      coverageScope: 'FAMILY',
+      maxDependents: 4,
+      coveredDependents: [],
+      isProvisionalFolder: principalPolicy.patient?.patientNumber?.startsWith('INS-') || false,
+    };
+
+    // NHIA / HMO Rule 1: Only a Principal Subscriber can hold dependents (no dependent-of-a-dependent)
+    if (isPolicyDependent(principalPolicy, existingMeta)) {
+      return res.status(400).json({
+        success: false,
+        message: 'NHIA/HMO Rule: Only a Principal Subscriber can add family dependents. A dependent policy cannot hold sub-dependents.',
+      });
+    }
+
+    // NHIA / HMO Rule 3: Enforce configured Benefit Plan Tier Max Dependents limit
+    const planMaxDependents = getPlanMaxDependents(principalPolicy.plan, principalPolicy.provider?.code);
+    if (existingMeta.coveredDependents.length >= planMaxDependents) {
+      return res.status(400).json({
+        success: false,
+        message: planMaxDependents === 0
+          ? `Plan Limit Reached: "${principalPolicy.plan?.name || 'This plan'}" is configured for Principal only (0 dependents allowed). Update Max Dependents in Schemes Configuration to allow family members.`
+          : `Plan Limit Reached: "${principalPolicy.plan?.name || 'This plan'}" allows a maximum of ${planMaxDependents} dependent(s) (${existingMeta.coveredDependents.length}/${planMaxDependents} used).`,
+      });
+    }
+    existingMeta.maxDependents = planMaxDependents;
+
+    const depIndex = existingMeta.coveredDependents.length + 1;
+    let resolvedName = String(name || '').trim();
+    let resolvedMrn: string | null = null;
+    let resolvedPatientId: string | null = null;
+    let resolvedPolicyId: string | null = null;
+    let linkStatus: 'LINKED_TO_MPI' | 'UNLINKED_BENEFICIARY' = 'UNLINKED_BENEFICIARY';
+    let resolvedGender = gender;
+    let resolvedAge = age ? Number(age) : undefined;
+
+    if (linkedPatientId) {
+      const depPatient = await prisma.patient.findUnique({ where: { id: linkedPatientId } });
+      if (!depPatient) {
+        return res.status(404).json({ success: false, message: 'Selected hospital patient folder not found' });
+      }
+      if (existingMeta.coveredDependents.some((d) => d.linkedPatientId === depPatient.id)) {
+        return res.status(400).json({ success: false, message: 'This patient is already listed as a dependent on this policy.' });
+      }
+      // NHIA / HMO Rule 2: Prevent linking a patient who already has an active policy (Principal or Dependent) in the same scheme
+      const existingSchemePolicy = await prisma.patientInsurancePolicy.findFirst({
+        where: {
+          patientId: depPatient.id,
+          providerId: principalPolicy.providerId,
+          isActive: true,
+        },
+      });
+      if (existingSchemePolicy) {
+        return res.status(409).json({
+          success: false,
+          message: `NHIA/HMO Rule: ${depPatient.firstName} ${depPatient.lastName} is already actively enrolled under ${principalPolicy.provider?.name || 'this scheme'} (Policy ${existingSchemePolicy.membershipNumber}). A beneficiary cannot be linked under multiple principals in the same scheme.`,
+        });
+      }
+      resolvedPatientId = depPatient.id;
+      resolvedMrn = depPatient.patientNumber;
+      if (!resolvedName) resolvedName = `${depPatient.firstName} ${depPatient.lastName}`.trim();
+      if (depPatient.gender) resolvedGender = depPatient.gender === 'MALE' ? 'MALE' : 'FEMALE';
+      if (!resolvedAge && depPatient.birthDate) {
+        resolvedAge = Math.max(0, Math.floor((Date.now() - new Date(depPatient.birthDate).getTime()) / (1000 * 60 * 60 * 24 * 365.25)));
+      }
+
+      const depMemNo = `${principalPolicy.membershipNumber}-D${depIndex}`;
+      const depEnrNo = `${principalPolicy.enrolleeNumber || principalPolicy.membershipNumber}-D${depIndex}`;
+      const depPol = await prisma.patientInsurancePolicy.create({
+        data: {
+          patientId: depPatient.id,
+          providerId: principalPolicy.providerId,
+          planId: principalPolicy.planId,
+          membershipNumber: depMemNo,
+          enrolleeNumber: depEnrNo,
+          effectiveDate: principalPolicy.effectiveDate,
+          expiryDate: principalPolicy.expiryDate,
+          isActive: true,
+          isPrimary: true,
+        },
+      });
+      policyExtendedMetadata[depPol.id] = {
+        coverageScope: 'INDIVIDUAL',
+        maxDependents: 0,
+        coveredDependents: [],
+        isProvisionalFolder: false,
+        isDependentPolicy: true,
+        principalPolicyId: policyId,
+        principalName: `${principalPolicy.patient?.firstName || ''} ${principalPolicy.patient?.lastName || ''}`.trim(),
+        dependentRelationship: relationship || 'DEPENDENT',
+        notes: `Linked Family Dependent (${relationship}) under Principal ${principalPolicy.patient?.firstName || ''} ${principalPolicy.patient?.lastName || ''} (Policy ${principalPolicy.membershipNumber}).`,
+      };
+      resolvedPolicyId = depPol.id;
+      linkStatus = 'LINKED_TO_MPI';
+    }
+
+    if (!resolvedName) {
+      return res.status(400).json({ success: false, message: 'Please enter a dependent name or select an existing hospital patient.' });
+    }
+
+    const newDep: CoveredDependentRecord = {
+      id: `DEP-${Date.now()}-${depIndex}`,
+      name: resolvedName,
+      relationship: (relationship || 'DEPENDENT') as any,
+      gender: resolvedGender,
+      age: resolvedAge,
+      phone: phone || undefined,
+      linkedPatientId: resolvedPatientId,
+      linkedMrn: resolvedMrn,
+      linkedPolicyId: resolvedPolicyId,
+      linkStatus,
+    };
+
+    existingMeta.coverageScope = existingMeta.coverageScope === 'CORPORATE_GROUP' ? 'CORPORATE_GROUP' : 'FAMILY';
+    existingMeta.coveredDependents = [...existingMeta.coveredDependents, newDep];
+    policyExtendedMetadata[policyId] = existingMeta;
+    await persistPolicyMetadata();
+
+    res.status(201).json({
+      success: true,
+      message: resolvedMrn
+        ? `${resolvedName} (Folder #${resolvedMrn}) added as Family Dependent and HMO policy activated.`
+        : `${resolvedName} added as Unlinked Family Beneficiary (ready to reconcile on first visit).`,
+      data: {
+        dependent: newDep,
+        coveredDependents: existingMeta.coveredDependents,
+        coverageScope: existingMeta.coverageScope,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /insurance/clients/:policyId/dependents/:dependentId/link - Reconcile unlinked beneficiary to an MPI patient folder
+router.post('/clients/:policyId/dependents/:dependentId/link', authMiddleware, async (req: any, res, next) => {
+  try {
+    await hydratePolicyMetadataFromDb();
+    const { policyId, dependentId } = req.params;
+    const { patientId, createNewPatient, phone, address } = req.body;
+
+    const principalPolicy = await prisma.patientInsurancePolicy.findUnique({
+      where: { id: policyId },
+      include: { provider: true, plan: true, patient: true },
+    });
+    if (!principalPolicy) {
+      return res.status(404).json({ success: false, message: 'Principal insurance policy not found' });
+    }
+
+    const meta = policyExtendedMetadata[policyId];
+    const depIdx = meta?.coveredDependents?.findIndex((d) => d.id === dependentId) ?? -1;
+    if (!meta || depIdx === -1) {
+      return res.status(404).json({ success: false, message: 'Family dependent record not found on this policy' });
+    }
+
+    const dep = meta.coveredDependents[depIdx];
+    let targetPatient: any = null;
+
+    if (patientId) {
+      targetPatient = await prisma.patient.findUnique({
+        where: { id: patientId },
+        include: { telecoms: true },
+      });
+      if (!targetPatient) {
+        return res.status(404).json({ success: false, message: 'Selected MPI patient folder not found' });
+      }
+    } else if (createNewPatient) {
+      const parts = String(dep.name || 'Family Dependent').trim().split(/\s+/);
+      const firstName = parts[0] || 'Dependent';
+      const lastName = parts.slice(1).join(' ') || principalPolicy.patient?.lastName || 'Beneficiary';
+      const estAge = Number(dep.age) || 25;
+      const birthYear = new Date().getFullYear() - estAge;
+      const dob = dep.dob ? new Date(dep.dob) : new Date(`${birthYear}-01-01`);
+      const normGender = String(dep.gender || '').toUpperCase() === 'MALE' ? 'MALE' : 'FEMALE';
+      const patNum = `FFH-DEP-${Date.now().toString().slice(-6)}`;
+
+      const depUser = await prisma.user.create({
+        data: {
+          email: `${patNum.toLowerCase()}@patients.ffmissionhospital.org`,
+          username: patNum.toLowerCase(),
+          passwordHash: '$2a$10$provisionalDependentUserHashPlaceholder',
+          role: 'PATIENT',
+          isActive: true,
+        },
+      });
+
+      targetPatient = await prisma.patient.create({
+        data: {
+          userId: depUser.id,
+          patientNumber: patNum,
+          firstName,
+          lastName,
+          birthDate: dob,
+          gender: normGender as any,
+          isActive: true,
+          ...(phone || dep.phone ? { telecoms: { create: [{ system: 'phone' as any, value: String(phone || dep.phone), use: 'mobile' as any }] } } : {}),
+          ...(address ? { addresses: { create: [{ line1: String(address), city: 'Nsukka', state: 'Enugu', country: 'Nigeria', use: 'home' as any }] } } : {}),
+        },
+      });
+    } else {
+      return res.status(400).json({ success: false, message: 'Provide either patientId (existing MPI folder) or createNewPatient: true' });
+    }
+
+    // NHIA / HMO Rule 2: Prevent reconciling to a patient already actively covered under the same scheme
+    const existingActiveInScheme = await prisma.patientInsurancePolicy.findFirst({
+      where: { patientId: targetPatient.id, providerId: principalPolicy.providerId, isActive: true },
+    });
+    if (existingActiveInScheme) {
+      return res.status(409).json({
+        success: false,
+        message: `NHIA/HMO Rule: ${targetPatient.firstName} ${targetPatient.lastName} is already actively enrolled under ${principalPolicy.provider?.name || 'this scheme'} (Policy ${existingActiveInScheme.membershipNumber}).`,
+      });
+    }
+
+    // Create dependent's own active PatientInsurancePolicy under Principal's scheme & plan
+    const depMemNo = `${principalPolicy.membershipNumber}-D${depIdx + 1}`;
+    const depEnrNo = `${principalPolicy.enrolleeNumber || principalPolicy.membershipNumber}-D${depIdx + 1}`;
+    const depPol = await prisma.patientInsurancePolicy.create({
+      data: {
+        patientId: targetPatient.id,
+        providerId: principalPolicy.providerId,
+        planId: principalPolicy.planId,
+        membershipNumber: depMemNo,
+        enrolleeNumber: depEnrNo,
+        effectiveDate: principalPolicy.effectiveDate,
+        expiryDate: principalPolicy.expiryDate,
+        isActive: true,
+        isPrimary: true,
+      },
+    });
+    policyExtendedMetadata[depPol.id] = {
+      coverageScope: 'INDIVIDUAL',
+      maxDependents: 0,
+      coveredDependents: [],
+      isProvisionalFolder: false,
+      isDependentPolicy: true,
+      principalPolicyId: policyId,
+      principalName: `${principalPolicy.patient?.firstName || ''} ${principalPolicy.patient?.lastName || ''}`.trim(),
+      dependentRelationship: dep.relationship || 'DEPENDENT',
+      notes: `Reconciled Family Dependent (${dep.relationship}) under Principal ${principalPolicy.patient?.firstName || ''} ${principalPolicy.patient?.lastName || ''} (Policy ${principalPolicy.membershipNumber}).`,
+    };
+
+    // Adopt verified MPI patient identity as primary display while preserving original enrolledName for HMO audit
+    const verifiedMpiName = `${targetPatient.firstName || ''} ${targetPatient.middleName ? targetPatient.middleName + ' ' : ''}${targetPatient.lastName || ''}`.trim() || dep.name;
+    const verifiedGender = targetPatient.gender ? (String(targetPatient.gender).toUpperCase() === 'MALE' ? 'MALE' : 'FEMALE') : dep.gender;
+    const verifiedDob = targetPatient.birthDate ? new Date(targetPatient.birthDate).toISOString().slice(0, 10) : dep.dob;
+    const verifiedAge = targetPatient.birthDate
+      ? Math.max(0, Math.floor((Date.now() - new Date(targetPatient.birthDate).getTime()) / (1000 * 60 * 60 * 24 * 365.25)))
+      : dep.age;
+    const verifiedPhone = targetPatient.telecoms?.find((t: any) => t.system === 'phone')?.value || dep.phone;
+    const previousPlaceholderName = dep.enrolledName || (dep.name && dep.name.trim().toLowerCase() !== verifiedMpiName.toLowerCase() ? dep.name : undefined);
+
+    // Update dependent record in principal policy metadata (same slot — no duplicate slot created)
+    meta.coveredDependents[depIdx] = {
+      ...dep,
+      name: verifiedMpiName,
+      enrolledName: previousPlaceholderName,
+      gender: verifiedGender,
+      age: verifiedAge,
+      dob: verifiedDob,
+      phone: verifiedPhone,
+      linkedPatientId: targetPatient.id,
+      linkedMrn: targetPatient.patientNumber,
+      linkedPolicyId: depPol.id,
+      linkStatus: 'LINKED_TO_MPI',
+      reconciledAt: new Date().toISOString(),
+      reconciledBy: req.user?.username || req.user?.email || 'Insurance Officer',
+    };
+    await persistPolicyMetadata();
+
+    await logAudit({
+      userId: req.user?.userId || 'system',
+      action: 'insurance.dependent_reconciled',
+      resourceType: 'PatientInsurancePolicy',
+      resourceId: depPol.id,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      changes: {
+        principalPolicyId: policyId,
+        dependentId,
+        previousPlaceholderName: dep.name,
+        verifiedMpiName,
+        linkedPatientId: targetPatient.id,
+        linkedMrn: targetPatient.patientNumber,
+        createdNewFolder: Boolean(createNewPatient),
+      },
+    });
+
+    res.json({
+      success: true,
+      message: `${verifiedMpiName} (Folder #${targetPatient.patientNumber}) reconciled${previousPlaceholderName ? ` from "${previousPlaceholderName}"` : ''} and HMO policy ${depMemNo} activated.`,
+      data: {
+        dependent: meta.coveredDependents[depIdx],
+        patient: { id: targetPatient.id, patientNumber: targetPatient.patientNumber, firstName: targetPatient.firstName, lastName: targetPatient.lastName },
+        policyId: depPol.id,
+      },
     });
   } catch (err) {
     next(err);
@@ -1956,14 +2433,11 @@ router.get('/coverage-check/:patientId', authMiddleware, async (req: any, res, n
     const copayPct = activePolicy.plan?.copayPercentage !== undefined ? activePolicy.plan.copayPercentage : (schemeMatch?.defaultCopayPercentage || 10);
     const coveragePct = 100 - copayPct;
 
+    await hydratePolicyMetadataFromDb();
     const meta = policyExtendedMetadata[activePolicy.id];
-    const isFamily = meta?.coverageScope === 'FAMILY' || (!meta && activePolicy.membershipNumber.includes('FAM'));
-    const scope = meta?.coverageScope || (isFamily ? 'FAMILY' : 'INDIVIDUAL');
+    const scope = meta?.coverageScope || 'INDIVIDUAL';
     const coversBeyond = scope === 'FAMILY' || scope === 'CORPORATE_GROUP';
-    const dependents = meta?.coveredDependents || (isFamily ? [
-      { id: 'DEP-1', name: `${patient.lastName} Blessing`, relationship: 'SPOUSE', gender: 'Female', age: 32 },
-      { id: 'DEP-2', name: `${patient.lastName} Junior`, relationship: 'CHILD', gender: 'Male', age: 7 },
-    ] : []);
+    const dependents = Array.isArray(meta?.coveredDependents) ? meta.coveredDependents : [];
 
     // Look up active authorizations for this patient's folder number
     const patientAuths = clinicalAuthorizations.filter(a => a.folderNumber === patient.patientNumber && a.status === 'APPROVED');
@@ -2063,14 +2537,11 @@ router.get('/coverage-check-by-folder/:folderNumber', authMiddleware, async (req
     const schemeMatch = DEFAULT_SCHEMES.find(d => d.code === schemeCode);
     const copayPct = activePolicy.plan?.copayPercentage !== undefined ? activePolicy.plan.copayPercentage : (schemeMatch?.defaultCopayPercentage || 10);
 
+    await hydratePolicyMetadataFromDb();
     const meta = policyExtendedMetadata[activePolicy.id];
-    const isFamily = meta?.coverageScope === 'FAMILY' || (!meta && activePolicy.membershipNumber.includes('FAM'));
-    const scope = meta?.coverageScope || (isFamily ? 'FAMILY' : 'INDIVIDUAL');
+    const scope = meta?.coverageScope || 'INDIVIDUAL';
     const coversBeyond = scope === 'FAMILY' || scope === 'CORPORATE_GROUP';
-    const dependents = meta?.coveredDependents || (isFamily ? [
-      { id: 'DEP-1', name: `${patient.lastName} Blessing`, relationship: 'SPOUSE', gender: 'Female', age: 32 },
-      { id: 'DEP-2', name: `${patient.lastName} Junior`, relationship: 'CHILD', gender: 'Male', age: 7 },
-    ] : []);
+    const dependents = Array.isArray(meta?.coveredDependents) ? meta.coveredDependents : [];
 
     const patientAuths = clinicalAuthorizations.filter(a => a.folderNumber === folderNumber && a.status === 'APPROVED');
     const latestVerification = externalVerificationLogs.find(v => v.folderNumber === folderNumber);
@@ -2223,6 +2694,7 @@ router.post('/monthly-register', authMiddleware, async (req: any, res) => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 router.get('/capitation', authMiddleware, async (req: any, res) => {
+  await hydrateCapitationLedgerFromDb();
   const { month, schemeCode } = req.query;
   let data = [...monthlyCapitationLedger];
   if (month) data = data.filter(c => c.month === month);
@@ -2241,42 +2713,119 @@ router.get('/capitation', authMiddleware, async (req: any, res) => {
 });
 
 router.post('/capitation', authMiddleware, async (req: any, res) => {
+  // Segregation of Duties: Only Finance / Accounts / Admin / Super Admin / Bishop can record bank capitation remittances
+  const userRole = String(req.user?.role || '').toUpperCase();
+  const userRolesArr: string[] = Array.isArray(req.user?.roles) ? req.user.roles.map((r: any) => String(r).toUpperCase()) : [];
+  const userDesig = String(req.user?.designation || '').toLowerCase();
+  const allowedFinanceRoles = ['ACCOUNTANT', 'FINANCE', 'CFO', 'BURSAR', 'ADMIN', 'SUPER_ADMIN', 'BISHOP'];
+  const isFinanceOrExec =
+    allowedFinanceRoles.includes(userRole) ||
+    userRolesArr.some((r) => allowedFinanceRoles.includes(r)) ||
+    /(accountant|finance|cfo|bursar|admin|bishop)/.test(userDesig);
+
+  if (!isFinanceOrExec) {
+    return res.status(403).json({
+      success: false,
+      message: 'Segregation of Duties: Only the Finance / Accounts Office or Hospital Administrator can record bank capitation remittances. Insurance Officers have read-only access to monitor variances.',
+    });
+  }
+
+  await hydrateCapitationLedgerFromDb();
   const schemeCode = req.body.schemeCode || 'NHIA';
   const schemeObj = DEFAULT_SCHEMES.find(s => s.code === schemeCode) || DEFAULT_SCHEMES[0];
-  const enrolleeCount = Number(req.body.enrolleeCount) || 100;
+  const enrolleeCount = Number(req.body.enrolleeCount) || 0;
   const ratePerHead = Number(req.body.ratePerHead) || schemeObj.defaultCapitationRate || 750;
   const expectedAmount = enrolleeCount * ratePerHead;
-  const receivedAmount = Number(req.body.receivedAmount) || expectedAmount;
+  const receivedAmount = Number(req.body.receivedAmount) || 0;
   const variance = receivedAmount - expectedAmount;
+  const bankRef = req.body.bankReference || `CBN/TRZ/${Math.floor(1000000 + Math.random() * 9000000)}`;
+  const monthStr = req.body.month || new Date().toISOString().slice(0, 7);
+  const postedBy = req.user?.username || req.user?.email || req.body.verifiedBy || 'Finance Officer';
+
+  // Auto-post balanced double-entry General Ledger (GL) Journal entry into Finance module
+  let glJournalId: string | null = null;
+  if (receivedAmount > 0) {
+    try {
+      const { postCapitationGlJournal } = await import('./finance.js');
+      glJournalId = postCapitationGlJournal({
+        schemeCode,
+        schemeName: schemeObj.name,
+        month: monthStr,
+        enrolleeCount,
+        receivedAmount,
+        bankReference: bankRef,
+        postedBy,
+      });
+    } catch (e) {
+      console.warn('[Insurance] Auto-GL posting for capitation skipped:', e);
+    }
+  }
 
   const item = {
-    id: `CAP-${req.body.month || new Date().toISOString().slice(0, 7)}-${schemeCode}`,
+    id: `CAP-${monthStr}-${schemeCode}-${Date.now().toString().slice(-4)}`,
     schemeCode,
     schemeName: schemeObj.name,
-    month: req.body.month || new Date().toISOString().slice(0, 7),
+    month: monthStr,
     enrolleeCount,
     ratePerHead,
     expectedAmount,
     receivedAmount,
     variance,
-    bankReference: req.body.bankReference || `CBN/TRZ/${Math.floor(1000000 + Math.random() * 9000000)}`,
+    bankReference: bankRef,
     remittanceDate: req.body.remittanceDate || new Date().toISOString().slice(0, 10),
     status: variance === 0 ? 'RECONCILED' : (variance < 0 ? 'UNDER_REMITTED' : 'OVER_REMITTED'),
-    verifiedBy: req.body.verifiedBy || 'Emmanuel Vegher (Audit Head)',
-    notes: req.body.notes || 'Capitation remittance processed and reconciled against enrollee register.',
+    verifiedBy: postedBy,
+    glJournalId,
+    notes: req.body.notes || `Recorded by Finance Office & auto-posted to GL${glJournalId ? ` (${glJournalId})` : ''}.`,
   };
 
   monthlyCapitationLedger.unshift(item);
-  res.status(201).json({ success: true, data: item });
+  await persistCapitationLedger();
+  res.status(201).json({
+    success: true,
+    message: `Capitation remittance recorded (₦${receivedAmount.toLocaleString()})${glJournalId ? ` & posted to General Ledger (${glJournalId})` : ''}.`,
+    data: item,
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §16.8 – MONTHLY FEE-FOR-SERVICE (FFS) CLAIMS API (PostgreSQL Prisma Powered)
 // ─────────────────────────────────────────────────────────────────────────────
 
+// FFS Claim extended metadata (PA code, service description, Finance settlement, vetted shortfall, GL JV)
+let ffsClaimMetadata: Record<string, any> = {};
+let ffsMetadataHydrated = false;
+
+async function hydrateFfsMetadataFromDb(): Promise<void> {
+  if (ffsMetadataHydrated) return;
+  try {
+    const cfg = await prisma.systemConfig.findUnique({ where: { key: 'INSURANCE_FFS_METADATA' } });
+    if (cfg?.value) {
+      const parsed = JSON.parse(cfg.value);
+      if (parsed && typeof parsed === 'object') {
+        ffsClaimMetadata = { ...parsed, ...ffsClaimMetadata };
+      }
+    }
+    ffsMetadataHydrated = true;
+  } catch (_) {}
+}
+
+async function persistFfsMetadata(): Promise<void> {
+  try {
+    await prisma.systemConfig.upsert({
+      where: { key: 'INSURANCE_FFS_METADATA' },
+      update: { value: JSON.stringify(ffsClaimMetadata) },
+      create: { key: 'INSURANCE_FFS_METADATA', value: JSON.stringify(ffsClaimMetadata) },
+    });
+  } catch (err) {
+    console.warn('[Insurance] Failed to persist ffsClaimMetadata:', err);
+  }
+}
+
 router.get('/fee-for-service', authMiddleware, async (req: any, res, next) => {
   try {
     await ensureDatabaseSeeded();
+    await hydrateFfsMetadataFromDb();
     const { schemeCode, status } = req.query;
 
     const where: any = {};
@@ -2308,27 +2857,40 @@ router.get('/fee-for-service', authMiddleware, async (req: any, res, next) => {
       const copayAmount = Math.round((tariffAmount * copayPct) / 100);
       const claimedAmount = tariffAmount - copayAmount;
 
+      const meta = ffsClaimMetadata[c.id] || {};
+      const settledAmount = meta.settledAmount !== undefined ? Number(meta.settledAmount) : (c.status === 'PAID' ? Number(c.approvedAmount || claimedAmount) : 0);
+      const vettedShortfall = meta.vettedShortfall !== undefined ? Number(meta.vettedShortfall) : 0;
+      const ageingDays = Math.max(0, Math.floor((Date.now() - c.createdAt.getTime()) / (1000 * 60 * 60 * 24)));
+
       return {
         id: c.id,
         claimNumber: `CLM/${provider?.code || 'HMO'}/${c.createdAt.toISOString().slice(0, 7).replace('-', '/')}/${c.id.slice(0, 4).toUpperCase()}`,
-        folderNumber: patient?.patientNumber || 'FF-0000',
-        clientName: patient ? `${patient.firstName} ${patient.lastName}`.trim() : 'Insured Client',
+        folderNumber: meta.folderNumber || patient?.patientNumber || 'FF-0000',
+        clientName: meta.clientName || (patient ? `${patient.firstName} ${patient.lastName}`.trim() : 'Insured Client'),
         schemeCode: provider?.code || 'NHIA',
         schemeName: provider?.name || 'National Health Insurance Authority',
         serviceDate: c.createdAt.toISOString().slice(0, 10),
         careLevel: 'SECONDARY_CARE',
         category: 'CLINICAL_CARE',
-        serviceDescription: 'Specialist Consultation, Diagnostics & Clinical Care',
+        serviceDescription: meta.serviceDescription || 'Specialist Consultation, Diagnostics & Clinical Care',
         tariffAmount,
         copayAmount,
         claimedAmount,
         approvedAmount: c.approvedAmount || (c.status === 'APPROVED' || c.status === 'PAID' ? claimedAmount : 0),
-        paCode: `${provider?.code || 'NHIA'}-PA-${c.id.slice(0, 5).toUpperCase()}`,
+        settledAmount,
+        vettedShortfall,
+        shortfallTreatment: meta.shortfallTreatment || null,
+        bankReference: meta.bankReference || null,
+        glJournalId: meta.glJournalId || null,
+        settledAt: meta.settledAt || null,
+        settledBy: meta.settledBy || null,
+        ageingDays,
+        paCode: meta.paCode || `${provider?.code || 'NHIA'}-PA-${c.id.slice(0, 5).toUpperCase()}`,
         status: c.status,
         hmoBatchNo: `BATCH-${provider?.code || 'HMO'}-${c.createdAt.toISOString().slice(0, 7)}-01`,
         submissionDate: c.createdAt.toISOString().slice(0, 10),
         doctorInCharge: 'Attending Hospital Physician',
-        notes: 'Clinical claim verified and processed via PostgreSQL.',
+        notes: meta.notes || 'Clinical claim verified and processed via PostgreSQL.',
       };
     });
 
@@ -2336,12 +2898,14 @@ router.get('/fee-for-service', authMiddleware, async (req: any, res, next) => {
     const totalClaimed = data.reduce((s, f) => s + (f.claimedAmount || 0), 0);
     const totalApproved = data.reduce((s, f) => s + (f.approvedAmount || 0), 0);
     const totalCopay = data.reduce((s, f) => s + (f.copayAmount || 0), 0);
+    const totalSettled = data.reduce((s, f) => s + (f.settledAmount || 0), 0);
+    const totalShortfall = data.reduce((s, f) => s + (f.vettedShortfall || 0), 0);
 
     res.json({
       success: true,
       data,
       total: data.length,
-      summary: { totalTariff, totalClaimed, totalApproved, totalCopay }
+      summary: { totalTariff, totalClaimed, totalApproved, totalCopay, totalSettled, totalShortfall }
     });
   } catch (e) {
     next(e);
@@ -2382,6 +2946,15 @@ router.post('/fee-for-service', authMiddleware, async (req: any, res, next) => {
         }
       }
     });
+
+    await hydrateFfsMetadataFromDb();
+    ffsClaimMetadata[created.id] = {
+      clientName: clientName || `${pol?.patient?.firstName || ''} ${pol?.patient?.lastName || ''}`.trim(),
+      folderNumber: folderNumber || pol?.patient?.patientNumber,
+      serviceDescription: req.body.serviceDescription || 'Specialist Consultation, Diagnostics & Clinical Care',
+      paCode: req.body.paCode || `${pol?.provider?.code || schemeCode || 'NHIA'}-PA-${created.id.slice(0, 5).toUpperCase()}`,
+    };
+    await persistFfsMetadata();
 
     res.status(201).json({
       success: true,
@@ -2424,6 +2997,116 @@ router.patch('/fee-for-service/:id/status', authMiddleware, async (req: any, res
   }
 });
 
+// POST /insurance/fee-for-service/:id/settle — Finance-only FFS Bulk Bank Settlement & Vetted Shortfall ("Haircut") Reconciliation + Auto-GL Posting
+router.post('/fee-for-service/:id/settle', authMiddleware, async (req: any, res, next) => {
+  try {
+    const userRole = String(req.user?.role || '').toUpperCase();
+    const userRolesArr: string[] = Array.isArray(req.user?.roles) ? req.user.roles.map((r: any) => String(r).toUpperCase()) : [];
+    const userDesig = String(req.user?.designation || '').toLowerCase();
+    const allowedFinanceRoles = ['ACCOUNTANT', 'FINANCE', 'CFO', 'BURSAR', 'ADMIN', 'SUPER_ADMIN', 'BISHOP'];
+    const isFinanceOrExec =
+      allowedFinanceRoles.includes(userRole) ||
+      userRolesArr.some((r) => allowedFinanceRoles.includes(r)) ||
+      /(accountant|finance|cfo|bursar|admin|bishop)/.test(userDesig);
+
+    if (!isFinanceOrExec) {
+      return res.status(403).json({
+        success: false,
+        message: 'Segregation of Duties: Only the Finance / Accounts Office or Hospital Administrator can settle FFS bank payouts and post General Ledger entries.',
+      });
+    }
+
+    await hydrateFfsMetadataFromDb();
+    const { id } = req.params;
+    const { settledAmount, bankReference, shortfallTreatment = 'WRITE_OFF', notes } = req.body;
+
+    const claim = await prisma.claim.findUnique({
+      where: { id },
+      include: { policy: { include: { provider: true, plan: true, patient: true } } },
+    });
+    if (!claim) {
+      return res.status(404).json({ success: false, message: 'FFS Claim not found' });
+    }
+
+    const copayPct = claim.policy?.plan?.copayPercentage || 10;
+    const tariffAmount = Number(claim.totalAmount || 0);
+    const claimedAmount = tariffAmount - Math.round((tariffAmount * copayPct) / 100);
+    const paidAmt = Math.max(0, Number(settledAmount || 0));
+    const vettedShortfall = Math.max(0, claimedAmount - paidAmt);
+    const treatment: 'WRITE_OFF' | 'CONTEST_WITH_HMO' = shortfallTreatment === 'CONTEST_WITH_HMO' ? 'CONTEST_WITH_HMO' : 'WRITE_OFF';
+    const bankRef = String(bankReference || `HMO-FFS-${Date.now().toString().slice(-6)}`).trim();
+    const postedBy = req.user?.username || req.user?.email || 'Finance Officer';
+    const schemeCode = claim.policy?.provider?.code || 'HMO';
+    const schemeName = claim.policy?.provider?.name || 'Health Scheme';
+    const claimNumber = `CLM/${schemeCode}/${claim.createdAt.toISOString().slice(0, 7).replace('-', '/')}/${claim.id.slice(0, 4).toUpperCase()}`;
+    const existingMeta = ffsClaimMetadata[claim.id] || {};
+    const clientName = existingMeta.clientName || `${claim.policy?.patient?.firstName || ''} ${claim.policy?.patient?.lastName || ''}`.trim() || 'Insured Client';
+
+    // Update Claim status & approved/paid amount in PostgreSQL
+    const nextStatus = vettedShortfall > 0 && treatment === 'CONTEST_WITH_HMO' ? 'PARTIALLY_PAID' : 'PAID';
+    await prisma.claim.update({
+      where: { id: claim.id },
+      data: {
+        status: nextStatus,
+        approvedAmount: paidAmt,
+      },
+    });
+
+    // Auto-post balanced double-entry GL Journal into Finance
+    let glJournalId: string | null = null;
+    if (paidAmt > 0) {
+      try {
+        const { postFfsSettlementGlJournal } = await import('./finance.js');
+        glJournalId = postFfsSettlementGlJournal({
+          claimNumber,
+          schemeCode,
+          schemeName,
+          clientName,
+          claimedAmount,
+          settledAmount: paidAmt,
+          vettedShortfall,
+          shortfallTreatment: treatment,
+          bankReference: bankRef,
+          postedBy,
+        });
+      } catch (e) {
+        console.warn('[Insurance] Auto-GL posting for FFS settlement skipped:', e);
+      }
+    }
+
+    ffsClaimMetadata[claim.id] = {
+      ...existingMeta,
+      settledAmount: paidAmt,
+      vettedShortfall,
+      shortfallTreatment: vettedShortfall > 0 ? treatment : null,
+      bankReference: bankRef,
+      glJournalId,
+      settledAt: new Date().toISOString().slice(0, 10),
+      settledBy: postedBy,
+      notes: notes || (vettedShortfall > 0
+        ? `Settled ₦${paidAmt.toLocaleString()} (Shortfall ₦${vettedShortfall.toLocaleString()} — ${treatment === 'CONTEST_WITH_HMO' ? 'Flagged for Insurance HMO Contest' : 'Contractual Write-Off Posted to GL'}).`
+        : `Settled in full (₦${paidAmt.toLocaleString()}) · GL ${glJournalId || 'Posted'}.`),
+    };
+    await persistFfsMetadata();
+
+    res.json({
+      success: true,
+      message: `FFS Claim ${claimNumber} settled (₦${paidAmt.toLocaleString()})${vettedShortfall > 0 ? ` · Shortfall ₦${vettedShortfall.toLocaleString()} (${treatment})` : ''}${glJournalId ? ` · GL ${glJournalId}` : ''}.`,
+      data: {
+        id: claim.id,
+        status: nextStatus,
+        settledAmount: paidAmt,
+        vettedShortfall,
+        shortfallTreatment: vettedShortfall > 0 ? treatment : null,
+        bankReference: bankRef,
+        glJournalId,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // §16.9 – POSTGRESQL AUTHORIZATIONS (PA CODES) & LIVE BILL CHART API
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2454,7 +3137,7 @@ async function ensureAuthorizationsTable() {
     `);
 
     const countRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_authorizations`);
-    if (Number(countRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
+    if (false && Number(countRes?.[0]?.count || 0) === 0 && !isHardResetActive()) { // Disabled dummy PA auto-seeding
       const seedAuths = [
         {
           id: 'AUTH-001',
@@ -2618,6 +3301,278 @@ async function ensureAuthorizationsTable() {
   }
 }
 
+// ── Live PA Approval → Cashier Billing & Visit Journey Bridge ─────────────────
+async function syncApprovedPaToCashierAndVisit(params: {
+  paCode: string;
+  schemeCode: string;
+  folderNumber: string;
+  serviceName: string;
+  tariffAmount: number;
+  patientCopay: number;
+  coverageAmount: number;
+  notes?: string;
+  status?: string;
+}): Promise<{ invoiceId?: string; visitAdvanced?: boolean; copayRemaining?: number }> {
+  try {
+    const cleanMrn = String(params.folderNumber || '').replace(/^#/, '').trim();
+    const invMatch = String(params.notes || '').match(/\[INVOICE_ID:([^\]]+)\]/);
+    const linkedInvoiceId = invMatch ? invMatch[1].trim() : null;
+
+    let openInvoice: any = null;
+    if (linkedInvoiceId) {
+      openInvoice = await prisma.invoice.findUnique({ where: { id: linkedInvoiceId } }).catch(() => null);
+    }
+
+    let patient: any = null;
+    if (openInvoice?.patientId) {
+      patient = await prisma.patient.findUnique({ where: { id: openInvoice.patientId } }).catch(() => null);
+    } else if (cleanMrn) {
+      patient = await prisma.patient.findFirst({
+        where: { patientNumber: { equals: cleanMrn, mode: 'insensitive' } },
+      });
+    }
+    if (!patient) return {};
+
+    if (!openInvoice) {
+      openInvoice = await prisma.invoice.findFirst({
+        where: {
+          patientId: patient.id,
+          status: { in: ['UNPAID', 'PENDING', 'PARTIAL', 'OPEN'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+
+    // Handle REJECTED / DECLINED by Insurance Desk → return to Cashier as 100% Self-Pay
+    if (String(params.status || 'APPROVED').toUpperCase() === 'REJECTED') {
+      if (openInvoice) {
+        const cleanedReason = String(openInvoice.reasonText || params.serviceName || 'Clinical Service')
+          .replace(/\s*\[AWAITING HMO VERIFICATION[^\]]*\]/g, '')
+          .replace(/\s*\[HMO PA APPROVED:[^\]]*\]/g, '')
+          .replace(/\s*\[HMO DECLINED[^\]]*\]/g, '')
+          .trim();
+        await prisma.invoice.update({
+          where: { id: openInvoice.id },
+          data: { reasonText: `${cleanedReason} [HMO DECLINED — SELF-PAY 100%]` },
+        });
+        return { invoiceId: openInvoice.id, visitAdvanced: false, copayRemaining: openInvoice.total };
+      }
+      return {};
+    }
+
+    const paTag = `[HMO PA APPROVED: ${params.paCode} · ${params.schemeCode} Covers ₦${Math.round(params.coverageAmount).toLocaleString()} · Co-Pay: ₦${Math.round(params.patientCopay).toLocaleString()}]`;
+    const isFullyCovered = params.patientCopay <= 0;
+
+    let invoiceId: string | undefined;
+    if (openInvoice) {
+      const effectiveTotal = Math.max(openInvoice.total || 0, params.tariffAmount || 0);
+      const hmoApplied = isFullyCovered ? effectiveTotal : Math.max(0, effectiveTotal - params.patientCopay);
+      const nextStatus = isFullyCovered ? 'PAID' : (hmoApplied > 0 ? 'PARTIAL' : openInvoice.status);
+      const baseReason = String(openInvoice.reasonText || params.serviceName || 'Clinical Service')
+        .replace(/\s*\[AWAITING HMO VERIFICATION[^\]]*\]/g, '')
+        .replace(/\s*\[HMO PA APPROVED:[^\]]*\]/g, '')
+        .replace(/\s*\[HMO DECLINED[^\]]*\]/g, '')
+        .trim();
+
+      const updatedInv = await prisma.invoice.update({
+        where: { id: openInvoice.id },
+        data: {
+          total: effectiveTotal,
+          amountPaid: Math.max(openInvoice.amountPaid || 0, hmoApplied),
+          status: nextStatus,
+          reasonText: `${baseReason} ${paTag}`,
+        },
+      });
+      invoiceId = updatedInv.id;
+    } else if (params.tariffAmount > 0) {
+      const createdInv = await prisma.invoice.create({
+        data: {
+          patientId: patient.id,
+          total: params.tariffAmount,
+          amountPaid: isFullyCovered ? params.tariffAmount : Math.max(0, params.coverageAmount),
+          status: isFullyCovered ? 'PAID' : 'PARTIAL',
+          reasonText: `${params.serviceName} ${paTag}`,
+        },
+      });
+      invoiceId = createdInv.id;
+    }
+
+    // If 100% HMO Covered (₦0 Co-Pay), automatically advance Visit Journey past AWAITING_PAYMENT
+    let visitAdvanced = false;
+    if (isFullyCovered) {
+      const activeVisit = await prisma.visit.findFirst({
+        where: {
+          patientId: patient.id,
+          status: { notIn: ['CLOSED', 'DISCHARGED', 'CANCELLED', 'COMPLETED'] },
+        },
+        include: { workflowState: true },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (activeVisit?.workflowState?.currentStatus === 'AWAITING_PAYMENT') {
+        const nextStep = await prisma.workflowStep.findFirst({
+          where: {
+            templateId: activeVisit.workflowState.templateId,
+            stepOrder: { gt: activeVisit.workflowState.currentStepOrder },
+          },
+          orderBy: { stepOrder: 'asc' },
+        });
+        if (nextStep) {
+          await prisma.visitWorkflowState.update({
+            where: { id: activeVisit.workflowState.id },
+            data: {
+              currentStatus: nextStep.statusCode,
+              currentStepOrder: nextStep.stepOrder,
+            },
+          });
+          await prisma.visit.update({
+            where: { id: activeVisit.id },
+            data: { status: nextStep.statusCode as any },
+          }).catch(() => {});
+          visitAdvanced = true;
+        }
+      }
+    }
+
+    return { invoiceId, visitAdvanced, copayRemaining: Math.max(0, params.patientCopay) };
+  } catch (err) {
+    console.warn('[Insurance] PA-to-Cashier sync warning:', err);
+    return {};
+  }
+}
+
+// POST /insurance/authorizations/request-from-cashier — Cashier forwards an insured patient's pending bill to Insurance Desk for HMO verification & coverage split
+router.post('/authorizations/request-from-cashier', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureAuthorizationsTable();
+    const { invoiceId, patientId, patientName, folderNumber, serviceName, grossAmount, schemeCode: reqSchemeCode } = req.body;
+
+    let patient: any = null;
+    if (patientId) {
+      patient = await prisma.patient.findUnique({
+        where: { id: patientId },
+        include: {
+          insurancePolicies: {
+            where: { isActive: true },
+            include: { provider: true, plan: true },
+            orderBy: { isPrimary: 'desc' },
+          },
+        },
+      }).catch(() => null);
+    }
+
+    const activePolicy = patient?.insurancePolicies?.[0];
+    const schemeCode = activePolicy?.provider?.code || reqSchemeCode || 'NHIA';
+    const schemeName = activePolicy?.provider?.name || DEFAULT_SCHEMES.find(s => s.code === schemeCode)?.name || schemeCode;
+    let effectiveCopayPct = activePolicy?.plan?.copayPercentage !== undefined ? Number(activePolicy.plan.copayPercentage) : 10;
+
+    let tariff = Number(grossAmount || 0);
+    let estCopay = Math.round((tariff * effectiveCopayPct) / 100);
+    let estCover = Math.max(0, tariff - estCopay);
+    let tariffMatchTag = '';
+
+    // Live lookup against Insurance Tariffs & Code Master (synced with Cashier Charge Master)
+    try {
+      await ensureTariffTable();
+      const svcClean = String(serviceName || '').replace(/\[[^\]]*\]/g, '').trim();
+      if (svcClean) {
+        const matchedRows: any[] = await prisma.$queryRawUnsafe(
+          `SELECT * FROM insurance_tariffs
+           WHERE is_active = true
+             AND (LOWER(service_name) = LOWER($1) OR LOWER(service_code) = LOWER($1) OR $1 ILIKE '%' || service_name || '%' OR service_name ILIKE '%' || $1 || '%')
+           ORDER BY CASE WHEN LOWER(service_name) = LOWER($1) OR LOWER(service_code) = LOWER($1) THEN 0 ELSE 1 END
+           LIMIT 1`,
+          svcClean
+        );
+        const matched = matchedRows?.[0];
+        if (matched) {
+          let schemeList: any[] = [];
+          try {
+            schemeList = typeof matched.scheme_tariffs === 'string' ? JSON.parse(matched.scheme_tariffs) : (matched.scheme_tariffs || []);
+          } catch { schemeList = []; }
+          const schemeEntry = Array.isArray(schemeList)
+            ? schemeList.find((s: any) => String(s.schemeCode || '').toUpperCase() === String(schemeCode).toUpperCase())
+            : null;
+          if (matched.copay_percentage !== undefined && matched.copay_percentage !== null) {
+            effectiveCopayPct = Number(matched.copay_percentage);
+          }
+          if (schemeEntry?.isCapitated) {
+            estCopay = 0;
+            estCover = tariff;
+            tariffMatchTag = ` · Tariff ${matched.service_code}: Capitated (${schemeCode}, ₦0 Co-Pay)`;
+          } else {
+            const negotiatedTariff = Number(
+              schemeEntry?.tariffAmount ??
+              (schemeCode === 'NHIA' ? matched.nhia_tariff : schemeCode === 'ESAUHC' ? matched.esauhc_tariff : matched.hmo_tariff) ??
+              tariff
+            );
+            if (negotiatedTariff > 0) {
+              tariff = negotiatedTariff;
+              estCopay = Math.round((tariff * effectiveCopayPct) / 100);
+              estCover = Math.max(0, tariff - estCopay);
+              tariffMatchTag = ` · Negotiated ${schemeCode} Tariff (${matched.service_code}): ₦${negotiatedTariff.toLocaleString()} (${effectiveCopayPct}% Co-Pay)`;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Non-fatal fallback to standard gross amount & plan copay %
+    }
+
+    const resolvedName = patient
+      ? `${patient.firstName || ''} ${patient.lastName || ''}`.trim()
+      : (patientName || 'Insured Patient');
+    const resolvedMrn = patient?.patientNumber || String(folderNumber || 'WALK-IN');
+    const reqCode = `REQ-${schemeCode}-${Math.floor(10000 + Math.random() * 90000)}`;
+    const id = `AUTH-CSH-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+    const today = new Date().toISOString().slice(0, 10);
+    const expD = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+
+    const svcLower = String(serviceName || '').toLowerCase();
+    const category = svcLower.includes('lab') || svcLower.includes('blood') || svcLower.includes('test')
+      ? 'LABORATORY'
+      : svcLower.includes('x-ray') || svcLower.includes('scan') || svcLower.includes('ultrasound') || svcLower.includes('ct') || svcLower.includes('mri')
+      ? 'RADIOLOGY'
+      : svcLower.includes('drug') || svcLower.includes('pharm') || svcLower.includes('tab') || svcLower.includes('inj')
+      ? 'MEDICATION'
+      : svcLower.includes('surg') || svcLower.includes('theatre') || svcLower.includes('delivery')
+      ? 'SURGERY'
+      : 'CONSULTATION';
+
+    const noteText = `Sent from Cashier Desk for HMO coverage confirmation (${activePolicy ? `Policy: ${activePolicy.membershipNumber} · Plan: ${activePolicy.plan?.name || 'Standard'}` : 'Verify active policy with HMO'})${tariffMatchTag}.${invoiceId ? ` [INVOICE_ID:${invoiceId}]` : ''}`;
+
+    await prisma.$executeRawUnsafe(`
+      INSERT INTO insurance_authorizations (
+        id, pa_code, scheme_code, scheme_name, client_name, folder_number,
+        category, service_name, requesting_doctor, tariff_amount, patient_copay,
+        coverage_amount, request_date, expiry_date, status, notes
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+    `, id, reqCode, schemeCode, schemeName, resolvedName, resolvedMrn, category, serviceName || 'Hospital Service Bill', 'Cashier Desk Referral', tariff, estCopay, estCover, today, expD, 'PENDING', noteText);
+
+    // Stamp the Cashier invoice as awaiting HMO verification
+    if (invoiceId) {
+      const inv = await prisma.invoice.findUnique({ where: { id: invoiceId } }).catch(() => null);
+      if (inv) {
+        const baseReason = String(inv.reasonText || serviceName || 'Hospital Service')
+          .replace(/\s*\[AWAITING HMO VERIFICATION[^\]]*\]/g, '')
+          .trim();
+        await prisma.invoice.update({
+          where: { id: invoiceId },
+          data: { reasonText: `${baseReason} [AWAITING HMO VERIFICATION · ${reqCode}]` },
+        }).catch(() => {});
+      }
+    }
+
+    res.status(201).json({
+      success: true,
+      message: `Bill forwarded to Insurance Desk (${schemeName} · Ref ${reqCode}) for HMO coverage verification.`,
+      data: { id, paCode: reqCode, schemeCode, schemeName, status: 'PENDING', tariffAmount: tariff, patientCopay: estCopay, coverageAmount: estCover },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/authorizations', authMiddleware, async (req: any, res, next) => {
   try {
     await ensureAuthorizationsTable();
@@ -2723,9 +3678,28 @@ router.post('/authorizations', authMiddleware, async (req: any, res, next) => {
       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
     `, id, generatedCode, schemeCode, schemeObj?.name || schemeCode, clientName, folderNumber, category, serviceName, requestingDoctor, numTariff, calcCopay, calcCoverage, reqD, expD, status, noteText);
 
+    // Bridge to Cashier Billing & Visit Journey when PA is APPROVED
+    let cashierSync: any = {};
+    if (String(status || 'APPROVED').toUpperCase() === 'APPROVED') {
+      cashierSync = await syncApprovedPaToCashierAndVisit({
+        paCode: generatedCode,
+        schemeCode,
+        folderNumber,
+        serviceName,
+        tariffAmount: numTariff,
+        patientCopay: calcCopay,
+        coverageAmount: calcCoverage,
+      });
+    }
+
     res.status(201).json({
       success: true,
-      message: 'Prior-Authorization code issued and saved to PostgreSQL',
+      message: cashierSync.visitAdvanced
+        ? `PA Code ${generatedCode} approved (100% HMO Covered) — Cashier bill cleared & Visit Journey advanced automatically.`
+        : cashierSync.invoiceId
+        ? `PA Code ${generatedCode} approved — Cashier invoice updated to collect ₦${calcCopay.toLocaleString()} co-pay only.`
+        : 'Prior-Authorization code issued and saved to PostgreSQL',
+      cashierSync,
       data: {
         id,
         paCode: generatedCode,
@@ -2798,9 +3772,33 @@ router.put('/authorizations/:id', authMiddleware, async (req: any, res, next) =>
       WHERE id = $15
     `, paCode, schemeCode, schemeObj?.name || schemeCode, clientName, folderNumber, category, serviceName, requestingDoctor, numTariff, numCopay, numCoverage, expiryDate, status || 'APPROVED', notes, id);
 
+    // Bridge to Cashier Billing & Visit Journey when PA is APPROVED or REJECTED
+    let cashierSync: any = {};
+    const upperSt = String(status || 'APPROVED').toUpperCase();
+    if (upperSt === 'APPROVED' || upperSt === 'REJECTED') {
+      cashierSync = await syncApprovedPaToCashierAndVisit({
+        paCode,
+        schemeCode,
+        folderNumber,
+        serviceName,
+        tariffAmount: numTariff,
+        patientCopay: numCopay,
+        coverageAmount: numCoverage,
+        notes,
+        status: upperSt,
+      });
+    }
+
     res.json({
       success: true,
-      message: 'Authorization updated successfully in PostgreSQL',
+      message: upperSt === 'REJECTED'
+        ? `Authorization declined — returned to Cashier Desk as 100% Self-Pay.`
+        : cashierSync.visitAdvanced
+        ? `PA ${paCode} approved (100% HMO Covered) — Cashier bill settled & Visit Journey advanced!`
+        : cashierSync.invoiceId
+        ? `PA ${paCode} approved — ₦${numCoverage.toLocaleString()} deducted from Cashier bill (Patient Co-Pay: ₦${numCopay.toLocaleString()}).`
+        : 'Prior-Authorization updated in PostgreSQL',
+      cashierSync,
       data: { id, paCode, schemeCode, clientName, folderNumber, category, serviceName, requestingDoctor, tariffAmount: numTariff, patientCopay: numCopay, coverageAmount: numCoverage, expiryDate, status, notes }
     });
   } catch (e) {
@@ -3212,7 +4210,7 @@ async function ensureAuditTables() {
 
     // Seed Receipts if empty
     const recCountRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_daily_receipts`);
-    if (Number(recCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
+    if (false && Number(recCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) { // Disabled dummy receipt seeding
       const seedReceipts = [
         { id: 'REC-001', receiptNumber: 'INS-REC-2026-0924-8801', patientName: 'Mrs. Chioma Ezechukwu', folderNumber: '107T6', schemeCode: 'NHIA', schemeName: 'National Health Insurance Authority (NHIA / NHIS)', serviceRendered: '10% Co-Payment for FBC, LFT & Lipid Panel', amountPaid: 1450, paymentMethod: 'POS / Debit Card', cashierName: 'Mary Okon (Cash Desk #01)', status: 'VALID' },
         { id: 'REC-002', receiptNumber: 'INS-REC-2026-0924-8802', patientName: 'Mazi Chukwuma Eze', folderNumber: '107G6', schemeCode: 'ESAUHC', schemeName: 'Enugu State Agency for Universal Health Coverage', serviceRendered: '10% Co-Payment for Pelvic Ultrasound Scan', amountPaid: 2800, paymentMethod: 'Cash', cashierName: 'Mary Okon (Cash Desk #01)', status: 'VALID' },
@@ -3229,9 +4227,9 @@ async function ensureAuditTables() {
       }
     }
 
-    // Seed Canceled Receipts if empty
+    // Seed Canceled Receipts if empty — disabled so Hard Reset / fresh hospitals have zero dummy audit rows
     const cancelCountRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_canceled_receipts`);
-    if (Number(cancelCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
+    if (false && Number(cancelCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
       const seedCanceled = [
         { id: 'CAN-001', receiptNumber: 'INS-REC-2026-0924-8799', patientName: 'Elizabeth Nwachukwu', folderNumber: '109L4', schemeCode: 'NHIA', amount: 4500, reason: 'Billed 100% private tariff in error before insurance policy confirmation was verified. Corrected to 10% co-pay.', authorizedBy: 'Emmanuel Vegher (Audit Supervisor)', cashierName: 'Mary Okon' },
         { id: 'CAN-002', receiptNumber: 'INS-REC-2026-0924-8785', patientName: 'Jude Unamka', folderNumber: '105XY', schemeCode: 'ESAUHC', amount: 15000, reason: 'Duplicate payment entry made on POS terminal. Customer account credited and duplicate canceled.', authorizedBy: 'Emmanuel Vegher (Audit Supervisor)', cashierName: 'Peter Obi' },
@@ -3246,7 +4244,7 @@ async function ensureAuditTables() {
 
     // Seed Daily Visits if empty
     const visitsCountRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_daily_visits`);
-    if (Number(visitsCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) {
+    if (false && Number(visitsCountRes?.[0]?.count || 0) === 0 && !isHardResetActive()) { // Disabled dummy visit seeding
       const seedVisits = [
         { id: 'VIS-001', folderNumber: '107T6', patientName: 'Mrs. Chioma Ezechukwu', schemeCode: 'NHIA', clinicUnit: 'GOPD Clinic', visitTime: '08:05', status: 'COMPLETED' },
         { id: 'VIS-002', folderNumber: '107G6', patientName: 'Mazi Chukwuma Eze', schemeCode: 'ESAUHC', clinicUnit: 'Radiology / Ultrasound', visitTime: '09:12', status: 'COMPLETED' },
@@ -3290,19 +4288,69 @@ async function ensureAuditTables() {
   }
 }
 
-// GET /insurance/audit-summary - Live PostgreSQL queries for all audit tables
+// GET /insurance/audit-summary - Live PostgreSQL queries linked to Cashier Invoices, Visits & Insurance Policies
 router.get('/audit-summary', authMiddleware, async (_req, res, next) => {
   try {
     await ensureAuditTables();
 
-    const [receiptRows, cancelRows, visitRows, specRows]: [any, any, any, any] = await Promise.all([
+    const [receiptRows, cancelRows, visitRows, specRows, activePolicies, authRows]: [any, any, any, any, any, any] = await Promise.all([
       prisma.$queryRawUnsafe(`SELECT * FROM insurance_daily_receipts ORDER BY created_at DESC LIMIT 50`),
       prisma.$queryRawUnsafe(`SELECT * FROM insurance_canceled_receipts ORDER BY created_at DESC LIMIT 50`),
       prisma.$queryRawUnsafe(`SELECT * FROM insurance_daily_visits ORDER BY created_at DESC LIMIT 50`),
       prisma.$queryRawUnsafe(`SELECT * FROM insurance_specialist_fees ORDER BY specialty ASC`),
+      prisma.patientInsurancePolicy.findMany({
+        include: {
+          plan: { include: { provider: true } },
+          patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true } },
+        },
+      }),
+      prisma.$queryRawUnsafe(`SELECT notes FROM insurance_authorizations`).catch(() => []),
     ]);
 
-    const dailyReceipts = receiptRows.map((r: any) => ({
+    // Collect every Cashier invoiceId explicitly routed through HMO Prior-Authorization
+    const hmoLinkedInvoiceIds = new Set<string>();
+    for (const a of (authRows || [])) {
+      const m = String(a?.notes || '').match(/\[INVOICE_ID:([^\]]+)\]/);
+      if (m && m[1]) hmoLinkedInvoiceIds.add(m[1].trim());
+    }
+
+    const policyByPatientId = new Map<string, { schemeCode: string; schemeName: string; patientName: string; folderNumber: string; enrolledAt: Date }>();
+    const insuredPatientIds: string[] = [];
+    for (const pol of activePolicies) {
+      if (!pol.patientId) continue;
+      insuredPatientIds.push(pol.patientId);
+      const schemeCode = pol.plan?.provider?.code || pol.plan?.provider?.name || 'HMO';
+      const schemeName = pol.plan?.provider?.name || schemeCode;
+      const patientName = pol.patient ? `${pol.patient.firstName} ${pol.patient.lastName}`.trim() : 'Insured Patient';
+      const folderNumber = pol.patient?.patientNumber || pol.policyNumber || '—';
+      const enrolledAt = pol.createdAt ? new Date(pol.createdAt) : new Date(0);
+      if (!policyByPatientId.has(pol.patientId)) {
+        policyByPatientId.set(pol.patientId, { schemeCode, schemeName, patientName, folderNumber, enrolledAt });
+      }
+    }
+
+    // Pull live Cashier Desk invoices (valid paid/partial receipts + voided/cancelled invoices) and live Visits for insured patients
+    const [liveInvoices, liveVisits] = insuredPatientIds.length > 0
+      ? await Promise.all([
+          prisma.invoice.findMany({
+            where: { patientId: { in: insuredPatientIds } },
+            orderBy: { updatedAt: 'desc' },
+            take: 60,
+            include: { patient: { select: { firstName: true, lastName: true, patientNumber: true } } },
+          }),
+          prisma.visit.findMany({
+            where: { patientId: { in: insuredPatientIds } },
+            orderBy: { createdAt: 'desc' },
+            take: 60,
+            include: {
+              patient: { select: { firstName: true, lastName: true, patientNumber: true } },
+              consultationService: { select: { name: true } },
+            },
+          }),
+        ])
+      : [[], []];
+
+    const manualReceipts = receiptRows.map((r: any) => ({
       id: r.id,
       receiptNumber: r.receipt_number,
       patientName: r.patient_name,
@@ -3317,7 +4365,50 @@ router.get('/audit-summary', authMiddleware, async (_req, res, next) => {
       timestamp: r.created_at,
     }));
 
-    const canceledReceipts = cancelRows.map((c: any) => ({
+    const isInsuranceBilledInvoice = (inv: any): boolean => {
+      if (hmoLinkedInvoiceIds.has(String(inv.id))) return true;
+      const reason = String(inv.reasonText || '').toUpperCase();
+      return (
+        reason.includes('[HMO') ||
+        reason.includes('AWAITING HMO') ||
+        reason.includes('CO-PAY') ||
+        reason.includes('COPAY') ||
+        reason.includes('NHIA') ||
+        reason.includes('NHIS') ||
+        reason.includes('INSURANCE') ||
+        reason.includes('ESAUHC') ||
+        reason.includes('HYGEIA') ||
+        reason.includes('CHIKADIBIA') ||
+        reason.includes('NDMHS')
+      );
+    };
+
+    const existingReceiptNos = new Set(manualReceipts.map((r: any) => r.receiptNumber));
+    const cashierReceipts = liveInvoices
+      .filter((inv: any) => isInsuranceBilledInvoice(inv) && !['CANCELLED', 'VOIDED', 'REFUNDED'].includes(String(inv.status || '').toUpperCase()) && Number(inv.amountPaid || 0) > 0)
+      .map((inv: any) => {
+        const pol = policyByPatientId.get(inv.patientId);
+        const receiptNumber = `CSH-${String(inv.id).slice(0, 8).toUpperCase()}`;
+        return {
+          id: `INV-${inv.id}`,
+          receiptNumber,
+          patientName: inv.patient ? `${inv.patient.firstName} ${inv.patient.lastName}`.trim() : (pol?.patientName || 'Patient'),
+          folderNumber: inv.patient?.patientNumber || pol?.folderNumber || '—',
+          schemeCode: pol?.schemeCode || 'HMO',
+          schemeName: pol?.schemeName || 'Health Insurance',
+          serviceRendered: inv.reasonText || 'Cashier Co-Pay / HMO Settlement',
+          amountPaid: Number(inv.amountPaid || 0),
+          paymentMethod: 'Cashier Desk / HMO',
+          cashierName: 'Hospital Cashier Desk',
+          status: String(inv.status || 'PAID').toUpperCase(),
+          timestamp: inv.updatedAt,
+        };
+      })
+      .filter((r: any) => !existingReceiptNos.has(r.receiptNumber));
+
+    const dailyReceipts = [...cashierReceipts, ...manualReceipts].slice(0, 50);
+
+    const manualCanceled = cancelRows.map((c: any) => ({
       id: c.id,
       receiptNumber: c.receipt_number,
       patientName: c.patient_name,
@@ -3331,7 +4422,31 @@ router.get('/audit-summary', authMiddleware, async (_req, res, next) => {
       cancellationTimestamp: c.cancellation_timestamp || c.created_at,
     }));
 
-    const dailyFolderVisits = visitRows.map((v: any) => ({
+    const existingCancelNos = new Set(manualCanceled.map((c: any) => c.receiptNumber));
+    const cashierCanceled = liveInvoices
+      .filter((inv: any) => isInsuranceBilledInvoice(inv) && ['CANCELLED', 'VOIDED', 'REFUNDED'].includes(String(inv.status || '').toUpperCase()))
+      .map((inv: any) => {
+        const pol = policyByPatientId.get(inv.patientId);
+        const receiptNumber = `CSH-${String(inv.id).slice(0, 8).toUpperCase()}`;
+        return {
+          id: `CAN-INV-${inv.id}`,
+          receiptNumber,
+          patientName: inv.patient ? `${inv.patient.firstName} ${inv.patient.lastName}`.trim() : (pol?.patientName || 'Patient'),
+          folderNumber: inv.patient?.patientNumber || pol?.folderNumber || '—',
+          schemeCode: pol?.schemeCode || 'HMO',
+          amount: Number(inv.total || inv.amountPaid || 0),
+          reason: inv.reasonText || `Invoice ${inv.status} at Cashier Desk`,
+          authorizedBy: 'Cashier / Finance Audit',
+          cashierName: 'Hospital Cashier Desk',
+          originalTimestamp: inv.createdAt,
+          cancellationTimestamp: inv.updatedAt,
+        };
+      })
+      .filter((c: any) => !existingCancelNos.has(c.receiptNumber));
+
+    const canceledReceipts = [...cashierCanceled, ...manualCanceled].slice(0, 50);
+
+    const manualVisits = visitRows.map((v: any) => ({
       id: v.id,
       folderNumber: v.folder_number,
       patientName: v.patient_name,
@@ -3340,6 +4455,30 @@ router.get('/audit-summary', authMiddleware, async (_req, res, next) => {
       visitTime: v.visit_time,
       status: v.status,
     }));
+
+    const liveInsuredVisits = liveVisits
+      .filter((v: any) => {
+        const pol = policyByPatientId.get(v.patientId);
+        if (!pol) return false;
+        // Exclude historical cash/private visits recorded before the patient enrolled in insurance
+        return new Date(v.createdAt).getTime() >= pol.enrolledAt.getTime();
+      })
+      .map((v: any) => {
+      const pol = policyByPatientId.get(v.patientId);
+      const dt = new Date(v.createdAt);
+      const visitTime = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      return {
+        id: v.id,
+        folderNumber: v.patient?.patientNumber || pol?.folderNumber || v.visitNumber || '—',
+        patientName: v.patient ? `${v.patient.firstName} ${v.patient.lastName}`.trim() : (pol?.patientName || 'Patient'),
+        schemeCode: pol?.schemeCode || 'HMO',
+        clinicUnit: v.consultationService?.name || v.visitType || 'OPD Clinic',
+        visitTime,
+        status: String(v.status || 'REGISTERED').toUpperCase(),
+      };
+    });
+
+    const dailyFolderVisits = [...liveInsuredVisits, ...manualVisits].slice(0, 50);
 
     const specialistConsultationFees = specRows.map((s: any) => ({
       id: s.id,
@@ -4101,6 +5240,169 @@ router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
   }
 });
 
+// ─── Two-Way Sync Helper: Cashier Charge Master → Insurance Tariffs & Code Master ───
+function mapChargeCategoryToTariffCategory(cat: string): string {
+  const c = String(cat || '').toLowerCase();
+  if (c.includes('lab')) return 'Laboratory';
+  if (c.includes('rad') || c.includes('imag') || c.includes('scan') || c.includes('x-ray')) return 'Radiology';
+  if (c.includes('pharm') || c.includes('drug') || c.includes('med')) return 'Pharmacy';
+  if (c.includes('surg') || c.includes('theat')) return 'Surgery';
+  if (c.includes('mat') || c.includes('anc') || c.includes('obs')) return 'Maternity';
+  if (c.includes('dent')) return 'Dental';
+  if (c.includes('eye') || c.includes('oph')) return 'Ophthalmology';
+  if (c.includes('ward') || c.includes('ipd') || c.includes('bed') || c.includes('admis')) return 'Inpatient';
+  if (c.includes('consult') || c.includes('opd') || c.includes('reg')) return 'Consultation';
+  return cat ? cat.charAt(0).toUpperCase() + cat.slice(1) : 'General';
+}
+
+export async function upsertInsuranceTariffFromChargeMaster(item: {
+  code: string;
+  name: string;
+  category: string;
+  basePrice: number;
+  nhiaPrice?: number;
+  hmoPrice?: number;
+  isActive?: boolean;
+}): Promise<'created' | 'updated'> {
+  await ensureTariffTable();
+  const serviceCode = String(item.code || '').trim().toUpperCase();
+  const serviceName = String(item.name || '').trim();
+  if (!serviceCode || !serviceName) return 'updated';
+
+  const category = mapChargeCategoryToTariffCategory(item.category);
+  const privateFee = Math.max(0, Number(item.basePrice || 0));
+  const nhiaTariff = item.nhiaPrice !== undefined ? Math.max(0, Number(item.nhiaPrice)) : Math.round(privateFee * 0.7);
+  const hmoTariff = item.hmoPrice !== undefined ? Math.max(0, Number(item.hmoPrice)) : Math.round(privateFee * 0.85);
+  const mutualTariff = Math.round(privateFee * 0.65);
+
+  const existing: any[] = await prisma.$queryRawUnsafe(
+    `SELECT * FROM insurance_tariffs WHERE UPPER(service_code) = $1 LIMIT 1`,
+    serviceCode
+  );
+
+  if (existing.length > 0) {
+    const row = existing[0];
+    await prisma.$executeRawUnsafe(
+      `UPDATE insurance_tariffs
+       SET service_name = $1, category = $2, private_fee = $3, is_active = $4, updated_at = NOW()
+       WHERE id = $5`,
+      serviceName,
+      category,
+      privateFee,
+      item.isActive !== undefined ? Boolean(item.isActive) : true,
+      row.id
+    );
+    return 'updated';
+  }
+
+  // Build scheme tariffs for all active providers in DB (fallback to DEFAULT_SCHEMES)
+  const dbProviders = await prisma.insuranceProvider.findMany({ where: { isActive: true } }).catch(() => []);
+  const schemeTariffs = (dbProviders.length > 0 ? dbProviders : DEFAULT_SCHEMES).map((p: any) => {
+    const sc = String(p.code || '').toUpperCase();
+    const isPrimaryConsult = category === 'Consultation' && (sc === 'NHIA' || sc === 'ESAUHC' || sc === 'CHIKADIBIA' || sc === 'NDMHS');
+    const rate = isPrimaryConsult
+      ? 0
+      : sc === 'NHIA' || sc === 'ESAUHC'
+      ? nhiaTariff
+      : sc === 'CHIKADIBIA' || sc === 'NDMHS'
+      ? mutualTariff
+      : hmoTariff;
+    return {
+      schemeCode: sc,
+      schemeName: p.name || p.shortName || sc,
+      tariffAmount: rate,
+      isCapitated: isPrimaryConsult,
+    };
+  });
+
+  const id = `TAR-CM-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
+  const preAuthRule = category === 'Surgery' || category === 'Inpatient' || privateFee >= 25000
+    ? 'Prior Authorization Required'
+    : category === 'Consultation'
+    ? 'Covered under Capitation'
+    : 'Covered under Primary Plan';
+
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO insurance_tariffs (
+      id, category, service_code, service_name, private_fee,
+      nhia_tariff, esauhc_tariff, mutual_tariff, hmo_tariff,
+      scheme_tariffs, pre_auth_rule, copay_percentage, is_active
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13)
+    ON CONFLICT (service_code) DO UPDATE SET
+      service_name = EXCLUDED.service_name,
+      category = EXCLUDED.category,
+      private_fee = EXCLUDED.private_fee,
+      is_active = EXCLUDED.is_active,
+      updated_at = NOW()`,
+    id, category, serviceCode, serviceName, privateFee,
+    nhiaTariff, nhiaTariff, mutualTariff, hmoTariff,
+    JSON.stringify(schemeTariffs), preAuthRule, 10, item.isActive !== undefined ? Boolean(item.isActive) : true
+  );
+  return 'created';
+}
+
+// POST /insurance/tariffs/sync-charge-master - Bulk-sync ALL Cashier Charge Master items (Lab, Radiology, Pharmacy, Custom) into Insurance Tariffs
+router.post('/tariffs/sync-charge-master', authMiddleware, async (_req: any, res, next) => {
+  try {
+    await ensureTariffTable();
+    const { getCustomChargeMasterItems } = await import('./billing.js');
+
+    const [dbRadItems, dbLabItems, dbPharmItems] = await Promise.all([
+      prisma.radiologyImagingCatalogItem.findMany({ orderBy: { name: 'asc' } }).catch(() => []),
+      prisma.labTestCatalog.findMany({ orderBy: { testName: 'asc' } }).catch(() => []),
+      prisma.pharmacyInventoryItem.findMany({
+        where: {
+          itemCode: { not: 'EXT-PURCHASE-MED' },
+          classification: { not: 'EXTERNAL' },
+        },
+        orderBy: { genericName: 'asc' },
+      }).catch(() => []),
+    ]);
+
+    const allItems: Array<{ code: string; name: string; category: string; basePrice: number; nhiaPrice?: number; hmoPrice?: number; isActive?: boolean }> = [];
+
+    for (const r of dbRadItems as any[]) {
+      const price = Number(r.price || 0);
+      allItems.push({ code: r.code || `RAD-${r.id.slice(0, 6)}`, name: r.name, category: 'Radiology', basePrice: price, isActive: r.isActive !== false });
+    }
+    for (const l of dbLabItems as any[]) {
+      const price = Number(l.price || 0);
+      allItems.push({ code: l.testCode || `LAB-${l.id.slice(0, 6)}`, name: l.testName, category: 'Laboratory', basePrice: price, isActive: l.isActive !== false });
+    }
+    for (const p of dbPharmItems as any[]) {
+      const price = Number(p.price || 0);
+      allItems.push({ code: p.itemCode || `PHM-${p.id.slice(0, 6)}`, name: p.genericName, category: 'Pharmacy', basePrice: price, isActive: p.isActive !== false });
+    }
+    for (const c of getCustomChargeMasterItems()) {
+      allItems.push({
+        code: c.code,
+        name: c.name,
+        category: c.category,
+        basePrice: Number(c.basePrice || 0),
+        nhiaPrice: c.nhiaPrice !== undefined ? Number(c.nhiaPrice) : undefined,
+        hmoPrice: c.hmoPrice !== undefined ? Number(c.hmoPrice) : undefined,
+        isActive: c.isActive !== false,
+      });
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    for (const item of allItems) {
+      const outcome = await upsertInsuranceTariffFromChargeMaster(item);
+      if (outcome === 'created') createdCount++;
+      else updatedCount++;
+    }
+
+    res.json({
+      success: true,
+      message: `Synced ${allItems.length} Charge Master items into Insurance Tariffs (${createdCount} new, ${updatedCount} updated).`,
+      data: { syncedCount: allItems.length, createdCount, updatedCount },
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
 // POST /insurance/tariffs - Create a new tariff
 router.post('/tariffs', authMiddleware, async (req: any, res, next) => {
   try {
@@ -4124,6 +5426,20 @@ router.post('/tariffs', authMiddleware, async (req: any, res, next) => {
       INSERT INTO insurance_tariffs (id, category, service_code, service_name, private_fee, nhia_tariff, esauhc_tariff, mutual_tariff, hmo_tariff, scheme_tariffs, pre_auth_rule, copay_percentage, is_active)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, true)
     `, id, category, code, serviceName, Number(privateFee || 0), Number(derivedNhia), Number(derivedEsauhc), Number(derivedMutual), Number(derivedHmo), JSON.stringify(cleanSchemeTariffs), preAuthRule || 'Covered under Primary Plan', Number(copayPercentage !== undefined ? copayPercentage : 10));
+
+    // Two-way reverse sync: propagate privateFee & HMO tariffs to Cashier Charge Master
+    import('./billing.js')
+      .then(({ syncChargeMasterFromInsuranceTariff }) =>
+        syncChargeMasterFromInsuranceTariff({
+          code,
+          name: serviceName,
+          category,
+          basePrice: Number(privateFee || 0),
+          nhiaPrice: Number(derivedNhia),
+          hmoPrice: Number(derivedHmo),
+        })
+      )
+      .catch(() => {});
 
     res.status(201).json({
       success: true,
@@ -4167,6 +5483,20 @@ router.put('/tariffs/:id', authMiddleware, async (req: any, res, next) => {
       WHERE id = $12
     `, category, serviceCode, serviceName, Number(privateFee || 0), Number(derivedNhia), Number(derivedEsauhc), Number(derivedMutual), Number(derivedHmo), JSON.stringify(cleanSchemeTariffs), preAuthRule, Number(copayPercentage !== undefined ? copayPercentage : 10), id);
 
+    // Two-way reverse sync: update matching Cashier Charge Master item
+    import('./billing.js')
+      .then(({ syncChargeMasterFromInsuranceTariff }) =>
+        syncChargeMasterFromInsuranceTariff({
+          code: serviceCode,
+          name: serviceName,
+          category,
+          basePrice: Number(privateFee || 0),
+          nhiaPrice: Number(derivedNhia),
+          hmoPrice: Number(derivedHmo),
+        })
+      )
+      .catch(() => {});
+
     res.json({
       success: true,
       message: 'Tariff updated successfully in PostgreSQL',
@@ -4196,9 +5526,21 @@ export function resetInsuranceMemoryState() {
   externalVerificationLogs.length = 0;
   monthlyEnrolleeRegister.length = 0;
   monthlyCapitationLedger.length = 0;
+  capitationLedgerHydrated = true;
   monthlyFfsClaims.length = 0;
   clinicalAuthorizations.length = 0;
   accreditedUnits.length = 0;
+  policyExtendedMetadata = {};
+  policyMetadataHydrated = true;
+  ffsClaimMetadata = {};
+  ffsMetadataHydrated = true;
+  void prisma.systemConfig.deleteMany({
+    where: { key: { in: ['INSURANCE_CAPITATION_LEDGER', 'INSURANCE_POLICY_METADATA', 'INSURANCE_FFS_METADATA'] } },
+  }).catch(() => {});
+  void prisma.$executeRawUnsafe(`DELETE FROM insurance_authorizations`).catch(() => {});
+  void prisma.$executeRawUnsafe(`DELETE FROM insurance_daily_receipts`).catch(() => {});
+  void prisma.$executeRawUnsafe(`DELETE FROM insurance_canceled_receipts`).catch(() => {});
+  void prisma.$executeRawUnsafe(`DELETE FROM insurance_daily_visits`).catch(() => {});
 }
 
 if (isHardResetActive()) {
