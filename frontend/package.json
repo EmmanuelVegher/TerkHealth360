@@ -17,6 +17,7 @@
     "electron-dev": "concurrently \"npm run dev\" \"wait-on http://localhost:5173 && electron ../electron-main.cjs\"",
     "dist": "npm run build-all && electron-builder",
     "dist:win": "npm run build-all && electron-builder --win --x64",
+    "dist:win:portable": "npm run build-all && electron-builder --win portable --x64",
     "dist:mac": "npm run build-all && electron-builder --mac",
     "dist:linux": "npm run build-all && electron-builder --linux"
   },
@@ -56,7 +57,25 @@
         "from": "../backend/node_modules",
         "to": "backend/node_modules",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/*.map",
+          "!**/*.md",
+          "!**/*.d.ts",
+          "!**/*.ts",
+          "!**/test/**",
+          "!**/tests/**",
+          "!**/__tests__/**",
+          "!**/docs/**",
+          "!**/examples/**",
+          "!**/typescript/**",
+          "!**/@types/**",
+          "!**/ts-node/**",
+          "!**/nodemon/**",
+          "!**/eslint/**",
+          "!**/prettier/**",
+          "!**/vitest/**",
+          "!**/jest/**",
+          "!**/.cache/**"
         ]
       },
       {
@@ -65,6 +84,10 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "../backend/shift_definitions_config.json",
+        "to": "backend/shift_definitions_config.json"
       },
       {
         "from": "../backend/.env",
@@ -105,11 +128,10 @@
         }
       ],
       "target": [
-        "nsis",
-        "portable"
+        "nsis"
       ]
     },
-    "compression": "normal",
+    "compression": "store",
     "mac": {
       "icon": "public/app-icon.png",
       "category": "public.app-category.medical",
