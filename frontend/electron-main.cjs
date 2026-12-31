@@ -572,6 +572,13 @@ if (!gotSingleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
+  // Always clear stale Chromium HTTP/code cache on packaged app startup so updated builds load fresh UI bundles immediately
+  if (app.isPackaged) {
+    try {
+      await session.defaultSession.clearCache();
+    } catch (_) {}
+  }
+
   // Enable full Camera & Microphone access inside the compiled Electron app (Windows, macOS, Linux)
   // for Patient Photo Capture, AI Paper Folder Camera Scanning, Biometric Voice Handover, and Voice Dictation.
   try {

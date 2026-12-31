@@ -3369,10 +3369,10 @@ const IPD = () => {
       {currentWardSlug !== 'all' && (
         <Paper sx={{ mb: 3, borderRadius: 3, p: 0.5, bgcolor: alpha('#3b5bdb', 0.04), border: '1px solid rgba(59,91,219,0.1)' }}>
           <Tabs
-            value={wardSubTab}
+            value={wardSubTab > (currentWardSlug === 'maternity' ? 1 : 0) ? 0 : wardSubTab}
             onChange={(_, v) => {
               setWardSubTab(v);
-              const paths = currentWardSlug === 'maternity' ? ['', '/pnc-gynae', '/notes'] : ['', '/notes'];
+              const paths = currentWardSlug === 'maternity' ? ['', '/pnc-gynae'] : [''];
               navigate(`/ipd/${currentWardSlug}${paths[v] || ''}`);
             }}
             variant="scrollable"
@@ -3394,7 +3394,6 @@ const IPD = () => {
             {currentWardSlug === 'maternity' && (
               <Tab icon={<Healing sx={{ fontSize: 18 }} />} iconPosition="start" label="PNC & Gynaecology Services" />
             )}
-            <Tab icon={<Description sx={{ fontSize: 18 }} />} iconPosition="start" label="Ward Rounds & Clinical Handovers" />
           </Tabs>
         </Paper>
       )}
@@ -3676,8 +3675,8 @@ const IPD = () => {
         </Card>
       )}
 
-      {/* ── Ward Rounds & Clinical Handovers ────────────────────────── */}
-      {((currentWardSlug === 'maternity' && wardSubTab === 2) || (currentWardSlug !== 'maternity' && wardSubTab === 1)) && (
+      {/* ── Ward Rounds & Clinical Handovers (Disabled: superseded by Central Shift Handover) ── */}
+      {false && ((currentWardSlug === 'maternity' && wardSubTab === 2) || (currentWardSlug !== 'maternity' && wardSubTab === 1)) && (
         <Card sx={{ borderRadius: 3, p: 3, boxShadow: '0 4px 24px rgba(0,0,0,0.06)' }}>
           <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3, flexWrap: 'wrap', gap: 1 }}>
             <Box>
