@@ -289,18 +289,27 @@ router.get('/items', async (req: Request, res: Response) => {
     // Map to SCM expected fields with live stock calculation from batches
     const mapped = items.map(i => {
       const liveStock = (i.batches || []).reduce((sum, b) => sum + (b.currentQuantity || 0), 0);
+      const packQty = Math.max(1, Number((i as any).unitsPerPack || 1));
+      const canSplit = Boolean((i as any).allowSplitDispensing) && packQty > 1;
+      const packPrice = Number(i.price || 0);
+      const perUnitPrice = canSplit ? Math.round((packPrice / packQty) * 100) / 100 : packPrice;
       return {
         ...i,
         id: i.id,
         code: i.itemCode,
         name: i.brandName,
+        brandName: i.brandName,
         genericName: i.genericName,
         category: i.classification,
         uom: i.unitOfMeasure,
+        unitsPerPack: packQty,
+        allowSplitDispensing: canSplit,
+        baseDispensingUnit: (i as any).baseDispensingUnit || (canSplit ? 'Tablet' : (i.unitOfMeasure || 'Unit')),
+        perUnitPrice,
         stockLevel: liveStock > 0 ? liveStock : i.stockLeft,
         minStock: (i as any).minStockLevel || (i as any).minStock || 100,
         maxStock: (i as any).reorderPoint ? (i as any).reorderPoint * 2 : 1000,
-        valuationPrice: i.price,
+        valuationPrice: packPrice,
         status: i.isActive ? 'ACTIVE' : 'INACTIVE',
         donorFunded: false,
         coldChain: !!i.storageRequirements,
@@ -336,6 +345,18 @@ router.post('/items', authMiddleware, async (req: any, res: Response) => {
         storageRequirements: coldChain ? tempRange : null,
       }
     });
+    // Live two-way sync to Insurance Tariffs & Code Master (Charge Master reads pharmacy_inventory_items live)
+    import('./insurance.js')
+      .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+        upsertInsuranceTariffFromChargeMaster({
+          code: item.itemCode || item.id,
+          name: item.brandName || item.genericName,
+          category: 'Pharmacy',
+          basePrice: Number(item.price || 0),
+          isActive: item.isActive,
+        })
+      )
+      .catch(() => {});
     logAudit({ action: 'CREATE_INVENTORY_ITEM', userId: req.user.id, resourceType: 'PharmacyInventoryItem', resourceId: item.id });
     res.json({ success: true, data: item });
   } catch (error: any) {
@@ -368,6 +389,18 @@ router.put('/items/:id', authMiddleware, async (req: any, res: Response) => {
         storageRequirements: coldChain ? tempRange : null,
       }
     });
+    // Live two-way sync to Insurance Tariffs & Code Master (Charge Master reads pharmacy_inventory_items live)
+    import('./insurance.js')
+      .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+        upsertInsuranceTariffFromChargeMaster({
+          code: item.itemCode || item.id,
+          name: item.brandName || item.genericName,
+          category: 'Pharmacy',
+          basePrice: Number(item.price || 0),
+          isActive: item.isActive,
+        })
+      )
+      .catch(() => {});
     logAudit({ action: 'UPDATE_INVENTORY_ITEM', userId: req.user.id, resourceType: 'PharmacyInventoryItem', resourceId: item.id });
     res.json({ success: true, data: item });
   } catch (error: any) {

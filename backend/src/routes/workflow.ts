@@ -1275,6 +1275,18 @@ router.post('/consultation-services', authMiddleware, async (req: any, res, next
       requiresDoctor: z.boolean().default(true),
     }).parse(req.body);
     const svc = await prisma.consultationService.create({ data: { ...data, price: data.price as any } });
+    // Live-sync into Insurance Tariffs & Code Master
+    import('./insurance.js')
+      .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+        upsertInsuranceTariffFromChargeMaster({
+          code: svc.code,
+          name: svc.name,
+          category: svc.category,
+          basePrice: Number(svc.price || 0),
+          isActive: svc.isActive,
+        })
+      )
+      .catch(() => {});
     await logAudit({ userId: req.user.userId, action: 'consultation.service.create', resourceType: 'ConsultationService', resourceId: svc.id, changes: data });
     res.status(201).json({ success: true, data: svc });
   } catch (e) { next(e); }
@@ -1294,6 +1306,18 @@ router.put('/consultation-services/:id', authMiddleware, async (req: any, res, n
     const updated: any = { ...data };
     if (data.price !== undefined) updated.price = data.price as any;
     const svc = await prisma.consultationService.update({ where: { id: req.params.id }, data: updated });
+    // Live-sync price/name/category changes into Insurance Tariffs & Code Master
+    import('./insurance.js')
+      .then(({ upsertInsuranceTariffFromChargeMaster }) =>
+        upsertInsuranceTariffFromChargeMaster({
+          code: svc.code,
+          name: svc.name,
+          category: svc.category,
+          basePrice: Number(svc.price || 0),
+          isActive: svc.isActive,
+        })
+      )
+      .catch(() => {});
     res.json({ success: true, data: svc });
   } catch (e) { next(e); }
 });

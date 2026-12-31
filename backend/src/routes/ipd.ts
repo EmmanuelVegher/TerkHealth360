@@ -184,6 +184,46 @@ async function syncBedOccupancyAndAdmissions() {
         data: { status: 'OCCUPIED' },
       });
     }
+
+    // Self-heal Emergency beds: if a patient is already ADMITTED in a non-Emergency ward bed,
+    // automatically free any lingering EmergencyArrival / EmergencyBed they previously held.
+    if (activePatientIds.size > 0) {
+      const nonEmergencyAdmissions = await prisma.admission.findMany({
+        where: {
+          status: 'ADMITTED',
+          patientId: { in: Array.from(activePatientIds) },
+          bed: { ward: { wardCategory: { not: 'EMERGENCY' } } },
+        },
+        select: { patientId: true },
+      });
+      const nonEmPatientIds = nonEmergencyAdmissions.map((a) => a.patientId);
+      if (nonEmPatientIds.length > 0) {
+        const lingeringArrivals = await prisma.emergencyArrival.findMany({
+          where: {
+            patientId: { in: nonEmPatientIds },
+            OR: [
+              { bedId: { not: null } },
+              { status: { notIn: ['DISCHARGED', 'TRANSFERRED', 'DECEASED', 'LEFT_WITHOUT_BEING_SEEN'] } },
+            ],
+          },
+          select: { id: true, bedId: true },
+        }).catch(() => [] as any[]);
+
+        const emBedIdsToFree = lingeringArrivals.map((a: any) => a.bedId).filter(Boolean);
+        if (emBedIdsToFree.length > 0) {
+          await prisma.emergencyBed.updateMany({
+            where: { id: { in: emBedIdsToFree } },
+            data: { status: 'AVAILABLE' },
+          }).catch(() => {});
+        }
+        if (lingeringArrivals.length > 0) {
+          await prisma.emergencyArrival.updateMany({
+            where: { id: { in: lingeringArrivals.map((a: any) => a.id) } },
+            data: { status: 'TRANSFERRED', bedId: null },
+          }).catch(() => {});
+        }
+      }
+    }
   } catch (err) {
     console.error('Error syncing bed occupancy:', err);
   }
@@ -315,8 +355,45 @@ router.get('/beds', authMiddleware, async (req, res, next) => {
       orderBy: { name: 'asc' },
     });
 
-    // Fetch all beds with their admissions and patient info
-    const allBeds = await prisma.bed.findMany({
+    // Auto-heal: remove any orphan bed rows whose wardId no longer exists in `wards` (prevents Prisma null-relation 500)
+    const allWardIds = (await prisma.ward.findMany({ select: { id: true } })).map(w => w.id);
+    if (allWardIds.length > 0) {
+      await prisma.bed.deleteMany({ where: { wardId: { notIn: allWardIds } } }).catch(() => {});
+    }
+
+    // Auto-materialize missing beds for any active ward that has configured capacity > existing bed rows
+    for (const w of wards) {
+      const targetCap = Math.max(0, Number(w.capacity) || 0);
+      if (targetCap <= 0) continue;
+      const existingWardBeds = await prisma.bed.findMany({
+        where: { wardId: w.id },
+        select: { number: true },
+      });
+      if (existingWardBeds.length < targetCap) {
+        const rawPrefix = (w.wardCategory || w.name || 'BED').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        const prefix = rawPrefix.substring(0, 3) || 'BED';
+        const existingNums = new Set(existingWardBeds.map(b => String(b.number).toUpperCase()));
+        const toCreate: Array<{ number: string; wardId: string; status: string }> = [];
+        let seq = 1;
+        while (existingWardBeds.length + toCreate.length < targetCap) {
+          const candidate = `${prefix}-${String(seq).padStart(2, '0')}`;
+          seq++;
+          if (!existingNums.has(candidate.toUpperCase())) {
+            existingNums.add(candidate.toUpperCase());
+            toCreate.push({ number: candidate, wardId: w.id, status: 'AVAILABLE' });
+          }
+          if (seq > targetCap + 500) break;
+        }
+        if (toCreate.length > 0) {
+          await prisma.bed.createMany({ data: toCreate, skipDuplicates: true }).catch(() => {});
+        }
+      }
+    }
+
+    // Fetch all beds for active wards with their admissions and patient info
+    const activeWardIds = wards.map(w => w.id);
+    const allBeds = activeWardIds.length > 0 ? await prisma.bed.findMany({
+      where: { wardId: { in: activeWardIds } },
       include: {
         ward: {
           select: { id: true, name: true, wardCategory: true, color: true },
@@ -340,7 +417,7 @@ router.get('/beds', authMiddleware, async (req, res, next) => {
         },
       },
       orderBy: { number: 'asc' },
-    });
+    }) : [];
 
     const beds = allBeds.map((bed: any) => {
       const activeAdmission = bed.admissions[0] || null;
@@ -596,46 +673,16 @@ router.post('/beds/:bedId/assign', authMiddleware, async (req: any, res, next) =
     if (!bed) return res.status(404).json({ message: 'Bed not found' });
     if (bed.status === 'OCCUPIED') return res.status(409).json({ message: 'Bed is already occupied' });
 
-    let patient = await prisma.patient.findUnique({ where: { id: patientId } });
-    if (!patient) {
-      patient = await prisma.patient.findFirst({
-        where: {
-          OR: [
-            { patientNumber: '0TZW9' },
-            { AND: [{ firstName: { contains: 'GREGORY', mode: 'insensitive' } }, { lastName: { contains: 'CHISOM', mode: 'insensitive' } }] }
-          ]
-        }
-      });
-    }
-
-    if (!patient) {
-      try {
-        patient = await prisma.patient.create({
-          data: {
-            id: patientId.length > 20 ? patientId : `pat-${Date.now()}`,
-            firstName: 'GREGORY',
-            lastName: 'CHISOM',
-            patientNumber: `MOCK-${Date.now()}`,
-            gender: 'MALE',
-            birthDate: new Date('1985-05-15'),
-            userId: `mock-usr-${Date.now()}`,
-            status: 'ACTIVE'
-          }
-        });
-      } catch (err) {
-        patient = await prisma.patient.findFirst();
-      }
-    }
-
-    if (!patient) return res.status(404).json({ message: 'Patient not found' });
+    const patient = await prisma.patient.findUnique({ where: { id: patientId } });
+    if (!patient) return res.status(404).json({ message: 'Patient not found in hospital registry' });
     const targetPatientId = patient.id;
 
-    // Mark previous beds of this patient as AVAILABLE
+    // Mark ALL previous beds of this patient as AVAILABLE (across all wards)
     const previousAdmissions = await prisma.admission.findMany({
       where: { patientId: targetPatientId, status: 'ADMITTED' },
       select: { bedId: true },
     });
-    const previousBedIds = previousAdmissions.map((a) => a.bedId).filter(Boolean);
+    const previousBedIds = previousAdmissions.map((a) => a.bedId).filter((bId) => Boolean(bId) && bId !== bedId);
 
     // Discharge any existing active admission for this patient
     await prisma.admission.updateMany({
@@ -648,6 +695,24 @@ router.post('/beds/:bedId/assign', authMiddleware, async (req: any, res, next) =
         where: { id: { in: previousBedIds } },
         data: { status: 'AVAILABLE' },
       });
+    }
+
+    // Also release any active Emergency Arrival & Emergency Bed when assigning to a non-Emergency ward
+    if ((bed.ward?.wardCategory || '').toUpperCase() !== 'EMERGENCY') {
+      const emArrivals = await prisma.emergencyArrival.findMany({
+        where: { patientId: targetPatientId, bedId: { not: null } },
+        select: { id: true, bedId: true },
+      }).catch(() => [] as any[]);
+      const emBedIds = emArrivals.map((a: any) => a.bedId).filter(Boolean);
+      if (emBedIds.length > 0) {
+        await prisma.emergencyBed.updateMany({ where: { id: { in: emBedIds } }, data: { status: 'AVAILABLE' } }).catch(() => {});
+      }
+      if (emArrivals.length > 0) {
+        await prisma.emergencyArrival.updateMany({
+          where: { id: { in: emArrivals.map((a: any) => a.id) } },
+          data: { status: 'TRANSFERRED', bedId: null },
+        }).catch(() => {});
+      }
     }
 
     // Create new admission
@@ -1102,11 +1167,60 @@ router.post('/admissions/:id/transfer', authMiddleware, async (req: any, res, ne
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      // Free old bed
-      await tx.bed.update({ where: { id: admission.bedId }, data: { status: 'AVAILABLE' } });
+      // Find ALL other active admissions for this patient so every old bed is freed atomically
+      const otherActiveAdmissions = await tx.admission.findMany({
+        where: {
+          patientId: admission.patientId,
+          id: { not: admission.id },
+          status: 'ADMITTED',
+        },
+        select: { id: true, bedId: true },
+      });
+
+      const oldBedIds = Array.from(
+        new Set([
+          admission.bedId,
+          ...otherActiveAdmissions.map((a) => a.bedId),
+        ].filter((bId): bId is string => Boolean(bId) && bId !== toBedId))
+      );
+
+      // Free old bed(s) across source ward & any lingering previous wards
+      if (oldBedIds.length > 0) {
+        await tx.bed.updateMany({
+          where: { id: { in: oldBedIds } },
+          data: { status: 'AVAILABLE' },
+        });
+      }
 
       // Occupy new bed
       await tx.bed.update({ where: { id: toBedId }, data: { status: 'OCCUPIED' } });
+
+      // Release any active EmergencyArrival / EmergencyBed when transferring out of Emergency
+      if ((targetBed?.ward?.wardCategory || '').toUpperCase() !== 'EMERGENCY') {
+        const emArrivals = await tx.emergencyArrival.findMany({
+          where: {
+            patientId: admission.patientId,
+            OR: [
+              { bedId: { not: null } },
+              { status: { notIn: ['DISCHARGED', 'TRANSFERRED', 'DECEASED', 'LEFT_WITHOUT_BEING_SEEN'] } },
+            ],
+          },
+          select: { id: true, bedId: true },
+        });
+        const emBedIds = emArrivals.map((a) => a.bedId).filter((bId): bId is string => Boolean(bId));
+        if (emBedIds.length > 0) {
+          await tx.emergencyBed.updateMany({
+            where: { id: { in: emBedIds } },
+            data: { status: 'AVAILABLE' },
+          });
+        }
+        if (emArrivals.length > 0) {
+          await tx.emergencyArrival.updateMany({
+            where: { id: { in: emArrivals.map((a) => a.id) } },
+            data: { status: 'TRANSFERRED', bedId: null },
+          });
+        }
+      }
 
       // Create transfer record
       const transfer = await tx.wardTransfer.create({
@@ -1137,18 +1251,18 @@ router.post('/admissions/:id/transfer', authMiddleware, async (req: any, res, ne
       });
 
       // Close all OTHER active admissions for this patient
-      await tx.admission.updateMany({
-        where: {
-          patientId: admission.patientId,
-          id: { not: admission.id },
-          status: 'ADMITTED',
-        },
-        data: {
-          status: 'TRANSFERRED',
-          dischargedAt: new Date(),
-          dischargeReason: 'Transferred to new ward bed',
-        },
-      });
+      if (otherActiveAdmissions.length > 0) {
+        await tx.admission.updateMany({
+          where: {
+            id: { in: otherActiveAdmissions.map((a) => a.id) },
+          },
+          data: {
+            status: 'TRANSFERRED',
+            dischargedAt: new Date(),
+            dischargeReason: 'Transferred to new ward bed',
+          },
+        });
+      }
 
       // Auto-create or update LabourRecord if destination is Labour & Delivery Ward
       const isLabourWard = targetBed?.ward && (
@@ -1400,7 +1514,25 @@ router.post('/admissions/:id/vitals', authMiddleware, async (req: any, res, next
         presentingComplaints: notes || 'Bedside Inpatient Vital Telemetry Log',
         createdById: staffId,
       },
+      include: { creator: true },
     });
+
+    // Persist Urine, Stool, and Nurse Sign metadata for the unified Vital Signs Chart
+    const urineOutput = req.body?.urineOutput ? String(req.body.urineOutput).trim() : null;
+    const stoolStatus = req.body?.stoolStatus ? String(req.body.stoolStatus).trim() : null;
+    const signerName = triageRecord.creator
+      ? `${triageRecord.creator.firstName || ''} ${triageRecord.creator.lastName || ''}`.trim()
+      : (req.user?.username || 'Ward Nurse');
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS urine_output VARCHAR(120);`).catch(() => {});
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS stool_status VARCHAR(120);`).catch(() => {});
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS recorded_by_name VARCHAR(160);`).catch(() => {});
+    await prisma.$executeRawUnsafe(
+      `UPDATE triage_records SET urine_output = $1, stool_status = $2, recorded_by_name = $3 WHERE id = $4`,
+      urineOutput,
+      stoolStatus,
+      signerName,
+      triageRecord.id
+    ).catch(() => {});
 
     if (clinicalCondition) {
       await prisma.admission.update({

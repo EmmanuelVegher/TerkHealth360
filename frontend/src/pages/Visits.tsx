@@ -75,12 +75,14 @@ interface VisitItem {
   status: string;
   chiefComplaint?: string;
   createdAt: string;
+  createdBy?: string | null;
+  checkedInByName?: string | null;
   patient: { id: string; firstName: string; lastName: string; patientNumber: string };
   encounters: any[];
   workflowState?: { currentStatus: string; currentStepOrder: number; completedSteps: any[]; templateId: string };
 }
 
-interface PatientOption { id: string; mrn: string; firstName: string; lastName: string; gender?: string; }
+interface PatientOption { id: string; mrn: string; firstName: string; lastName: string; gender?: string; status?: string; isActive?: boolean; }
 interface WardItem { id: string; name: string; type: string; wardCategory?: string; beds: { id: string; number: string; status: string }[] }
 interface ConsultationServiceOption { id: string; code: string; name: string; category: string; price: number; duration: number; source?: 'consultation' | 'charge_master' }
 
@@ -262,6 +264,7 @@ const Visits = () => {
       activeTabStatuses.forEach(s => params.append('status', s));
       params.append('page', page.toString());
       params.append('limit', '50');
+      params.append('_t', String(Date.now()));
       
       const res = await api.get(`/visits?${params}`);
       const data = Array.isArray(res.data) ? res.data : res.data.data || [];
@@ -306,26 +309,42 @@ const Visits = () => {
       .catch(console.error);
     api.get('/patients/mpi', { params: { limit: 15 } })
       .then(res => {
-        setPatientOptions((res.data.data || []).map((p: any) => ({ id: p.id, mrn: p.mrn, firstName: p.firstName, lastName: p.lastName, gender: p.gender })));
+        setPatientOptions((res.data.data || []).map((p: any) => ({
+          id: p.id,
+          mrn: p.mrn,
+          firstName: p.firstName,
+          lastName: p.lastName,
+          gender: p.gender,
+          status: p.status || 'ACTIVE',
+          isActive: p.isActive !== false,
+        })));
       })
       .catch(console.error);
   }, []);
 
-  // Auto-refresh every 10s and listen to real-time events via EventSource (SSE)
+  // Auto-refresh every 5s + instant SSE push across all connected client laptops + refresh on tab focus
   useEffect(() => {
-    const interval = setInterval(() => fetchVisits(true), 10000);
+    const interval = setInterval(() => fetchVisits(true), 5000);
+    const handleFocusRefresh = () => {
+      if (document.visibilityState === 'visible') fetchVisits(true);
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleFocusRefresh);
 
     const token = localStorage.getItem('token');
-    const eventSource = new EventSource(`/api/visits/events?token=${token}`);
+    const apiBase = (api.defaults.baseURL || '/api').replace(/\/$/, '');
+    const eventSource = new EventSource(`${apiBase}/visits/events?token=${encodeURIComponent(token || '')}`);
     eventSource.onmessage = () => {
       fetchVisits(true);
     };
     eventSource.onerror = () => {
-      // quiet fallback
+      // quiet fallback (5s poll keeps all laptops synced)
     };
 
     return () => {
       clearInterval(interval);
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
       eventSource.close();
     };
   }, [fetchVisits]);
@@ -334,14 +353,18 @@ const Visits = () => {
     if (!val || val.length < 2) {
       try {
         const res = await api.get('/patients/mpi', { params: { limit: 15 } });
-        setPatientOptions((res.data.data || []).map((p: any) => ({ id: p.id, mrn: p.mrn, firstName: p.firstName, lastName: p.lastName, gender: p.gender })));
+        setPatientOptions((res.data.data || []).map((p: any) => ({
+          id: p.id, mrn: p.mrn, firstName: p.firstName, lastName: p.lastName, gender: p.gender, status: p.status || 'ACTIVE', isActive: p.isActive !== false,
+        })));
       } catch (e) { console.error(e); }
       return;
     }
     setLoadingSearch(true);
     try {
       const res = await api.get(`/patients/mpi?search=${encodeURIComponent(val)}`);
-      setPatientOptions((res.data.data || []).map((p: any) => ({ id: p.id, mrn: p.mrn, firstName: p.firstName, lastName: p.lastName, gender: p.gender })));
+      setPatientOptions((res.data.data || []).map((p: any) => ({
+        id: p.id, mrn: p.mrn, firstName: p.firstName, lastName: p.lastName, gender: p.gender, status: p.status || 'ACTIVE', isActive: p.isActive !== false,
+      })));
     } catch (e) { console.error(e); }
     finally { setLoadingSearch(false); }
   };
@@ -789,6 +812,7 @@ const Visits = () => {
                   <TableCell sx={{ fontWeight: 800, color: 'text.secondary' }}>Patient details</TableCell>
                   <TableCell sx={{ fontWeight: 800, color: 'text.secondary' }}>Type</TableCell>
                   <TableCell sx={{ fontWeight: 800, color: 'text.secondary' }}>Checked In</TableCell>
+                  <TableCell sx={{ fontWeight: 800, color: 'text.secondary' }}>Checked In By</TableCell>
                   <TableCell sx={{ fontWeight: 800, color: 'text.secondary' }}>Wait Time</TableCell>
                   <TableCell sx={{ fontWeight: 800, color: 'text.secondary' }}>Workflow State</TableCell>
                   <TableCell sx={{ fontWeight: 800, color: 'text.secondary' }} align="right">Actions</TableCell>
@@ -821,6 +845,9 @@ const Visits = () => {
                     </TableCell>
                     <TableCell sx={{ fontSize: '0.8rem', color: 'text.secondary', fontWeight: 550 }}>
                       {new Date(v.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    </TableCell>
+                    <TableCell sx={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155' }}>
+                      {v.checkedInByName || v.createdBy || '—'}
                     </TableCell>
                     <TableCell>
                       {(() => {
@@ -965,7 +992,11 @@ const Visits = () => {
 
               <Autocomplete
                 options={patientOptions}
-                getOptionLabel={o => `${o.mrn} — ${o.lastName}, ${o.firstName}`}
+                getOptionLabel={o => {
+                  const st = String(o.status || 'ACTIVE').toUpperCase();
+                  const statusTag = (st !== 'ACTIVE' || o.isActive === false) ? ` [${st !== 'ACTIVE' ? st : 'INACTIVE'}]` : '';
+                  return `${o.mrn} — ${o.lastName}, ${o.firstName}${statusTag}`;
+                }}
                 loading={loadingSearch}
                 onInputChange={(_, val) => handlePatientSearch(val)}
                 onChange={(_, val) => setSelectedPatient(val)}
@@ -976,6 +1007,44 @@ const Visits = () => {
                   />
                 )}
               />
+
+              {selectedPatient && (String(selectedPatient.status || 'ACTIVE').toUpperCase() !== 'ACTIVE' || selectedPatient.isActive === false) && (() => {
+                const st = String(selectedPatient.status || 'INACTIVE').toUpperCase();
+                const isDeceased = st === 'DECEASED';
+                return (
+                  <Box
+                    sx={{
+                      p: 1.5,
+                      borderRadius: 2,
+                      bgcolor: '#fef2f2',
+                      border: '1.5px solid #ef4444',
+                    }}
+                  >
+                    <Typography variant="body2" fontWeight={800} color="#991b1b">
+                      ⛔ Check-In Blocked — Patient Status: {st}
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: '#7f1d1d', display: 'block', mt: 0.4 }}>
+                      {isDeceased
+                        ? 'This patient is recorded as DECEASED and cannot be checked in. Contact Hospital Administration if this was recorded in error.'
+                        : `Non-active patients (${st}) cannot be checked in until their status is updated back to ACTIVE in their MPI profile.`}
+                    </Typography>
+                    {!isDeceased && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="error"
+                        onClick={() => {
+                          setOpenCheckin(false);
+                          navigate(`/patients/${selectedPatient.id}`);
+                        }}
+                        sx={{ mt: 1, textTransform: 'none', fontWeight: 700, fontSize: '0.74rem' }}
+                      >
+                        Open Patient Profile to Update Status →
+                      </Button>
+                    )}
+                  </Box>
+                );
+              })()}
 
               <FormControl fullWidth>
                 <InputLabel>Visit Category</InputLabel>
@@ -1191,7 +1260,7 @@ const Visits = () => {
             <Button 
               type="submit" 
               variant="contained" 
-              disabled={!selectedPatient}
+              disabled={!selectedPatient || String(selectedPatient.status || 'ACTIVE').toUpperCase() !== 'ACTIVE' || selectedPatient.isActive === false}
               sx={{ 
                 bgcolor: '#3b5bdb', 
                 '&:hover': { bgcolor: '#1e2d80' }, 

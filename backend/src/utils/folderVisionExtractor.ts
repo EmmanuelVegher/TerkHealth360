@@ -15,6 +15,9 @@ export interface ExtractedVitalSign {
   heightCm?: number;
   bmi?: number;
   painScore?: number;
+  urineOutput?: string;
+  stoolStatus?: string;
+  signedBy?: string;
   notes?: string;
 }
 
@@ -79,6 +82,13 @@ export interface ExtractedLabResult {
   referenceRange?: string;
   interpretation?: 'NORMAL' | 'ABNORMAL' | 'POSITIVE' | 'NEGATIVE' | 'CRITICAL_LOW' | 'CRITICAL_HIGH';
   orderedDate?: string;
+  parameters?: Array<{
+    name: string;
+    value: string;
+    referenceRange?: string;
+    unit?: string;
+    flag?: 'LOW' | 'HIGH' | 'NORMAL' | '';
+  }>;
   status?: string;
 }
 
@@ -425,6 +435,12 @@ export interface ExtractedFolderData {
   auditRecords?: ExtractedAuditRecord[];
   operationNotes?: ExtractedOperationNote[];
   surgicalConsents?: ExtractedSurgicalConsent[];
+  fluidCharts?: Array<any>;
+  sugarCharts?: Array<any>;
+  insulinCharts?: Array<any>;
+  oxygenCharts?: Array<any>;
+  treatmentCharts?: Array<any>;
+  referralLetters?: Array<any>;
   pageClassifications: Array<{
     pageIndex: number;
     documentType: string;
@@ -695,6 +711,16 @@ HOSPITAL PRESET: [FAITH FOUNDATION MISSION HOSPITAL NSUKKA]
 - OPERATION / SURGICAL CONSENT FORMS:
   * Header: "FAITH FOUNDATION MISSION HOSPITAL NSUKKA" -> "CONSENT TO OPERATION / SURGICAL PROCEDURE"
   * Content: Extract Proposed Operation name, Patient Name, Consenting Signer Name, Signer Relationship (SELF, SPOUSE, PARENT, CHILD, GUARDIAN, NEXT_OF_KIN), Benefits and Risks Explained acknowledgement (true/false), Anaesthesia risks explained (true/false), Blood Transfusion consent (true/false), Doctor/Surgeon signature, Witness name, Date/time of consent, and Consent Code into "surgicalConsents".
+- FAITH FOUNDATION CLINICAL MONITORING CHARTS & REFERRAL LETTERS (CRITICAL — EXTRACT EVERY ROW):
+  * VITAL SIGNS SHEET ("VITAL SIGNS" — columns: Date, Time, Temp, Pulse, Resp., BP, Urine, Stool, Sign): Extract every row into "vitals" including "urineOutput", "stoolStatus", and "signedBy".
+  * FLUID CHART ("FLUID CHART" — INTAKE IN ML: Date & Time, Type & Quantity Set Up, Oral, Subcut/Gastric/Drip, Drops Per Min; OUTPUT IN ML: Urine, Aspiration/Vomit, No, Bowels & other Routes): Extract every row into "fluidCharts" with { recordedDate, wardName, bedNo, fluidTypeQty, intakeOralMl, intakeIvDripMl, dropsPerMin, outputUrineMl, outputVomitAspirationMl, outputCountNo, outputBowelOther, nurseName }.
+  * SUGAR CHECK CHART ("SUGAR CHECK" — columns: DATE, FBS, RBS, TIME, NAME/SIGN): Extract every row into "sugarCharts" with { recordedDate, fbsValue, rbsValue, unit: "mg/dL", signedBy }.
+  * INSULIN CHART ("INSULIN CHART" — columns: Date, Type, Route (S/C), Dose, Time, Nurse's Name): Extract every row into "insulinCharts" with { recordedDate, insulinType, route, dose, nurseName }.
+  * OXYGEN CHART ("OXYGEN CHART" — columns: S/N, DATE, NAME OF PATIENT, FOLDER NUMBER, OXYGEN UNIT USED, OXYGEN CONCENTRATOR, NAME OF NURSE ON DUTY, SIGNATURE): Extract every row into "oxygenCharts" with { recordedDate, wardName, oxygenUnitUsed, oxygenConcentrator, flowRate, durationHours, nurseName, signature }.
+  * TREATMENTS SHEET ("TREATMENTS" — columns: Date, Drug, Drug Dosage, Date, Time, Sign): Extract every row into "treatmentCharts" with { prescribedDate, wardName, bedNo, drugName, drugDosage, administeredAt, nurseSign }.
+  * LETTER OF REFERRAL ("LETTER OF REFERRAL" — Re, Sex, Age, Presenting Complaints, Clinical Findings, Impression, Previous Medication, Reason for referral, Doctor's Name, Date): Extract into "referralLetters" with { recipientName, recipientFacility, recipientAddress, sex, age, presentingComplaints, clinicalFindings, impression, previousMedication, reasonForReferral, doctorName, referralDate }.
+- MULTI-PARAMETER LABORATORY & HEMATOLOGY ANALYZER REPORTS (e.g., "Hematology Analysis Report" / FBC / CBC 34-param printout, U/E/Cr, LFT, Lipid Profile, Urinalysis, Widal):
+  * MANDATE: Extract the panel into "labInvestigations" as ONE panel entry (e.g. testName: "Full Blood Count (FBC)") AND populate its "parameters" array with EVERY individual sub-parameter row printed on the slip: { name, value, referenceRange, unit, flag: "HIGH" | "LOW" | "NORMAL" } (e.g., WBC, Neu%, Lym%, Mon%, Eos%, Bas%, Neu#, Lym#, Mon#, Eos#, Bas#, RBC, HGB, HCT, MCV, MCH, MCHC, RDW-CV, RDW-SD, PLT, MPV, PDW-SD, PDW-CV, PCT, P-LCR, P-LCC, plus *ALY/*LIC/*NRBC if present). Never drop sub-parameters!
 
 - LABORATORY RESULT FORMS (FAITH FOUNDATION LABORATORY DEPARTMENT & ALL CLINICAL LABS):
   * Header: "FAITH FOUNDATION MISSION HOSPITAL NSUKKA" -> "LABORATORY RESULT"
@@ -1199,6 +1225,67 @@ OUTPUT STRICTLY AS VALID JSON MATCHING THIS EXACT SCHEMA (NO MARKDOWN TEXT OUTSI
 `;
 }
 
+// ── Live Google Gemini Platform Model Discovery (Self-Healing when Google renames/retires models) ──
+let cachedDiscoveredModels: { models: string[]; fetchedAt: number } | null = null;
+
+async function discoverLatestGoogleGeminiModels(apiKey: string): Promise<string[]> {
+  if (cachedDiscoveredModels && Date.now() - cachedDiscoveredModels.fetchedAt < 30 * 60 * 1000) {
+    return cachedDiscoveredModels.models;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+    const data: any = await res.json();
+    const rawNames: string[] = (data?.models || [])
+      .filter((m: any) => {
+        const methods: string[] = m?.supportedGenerationMethods || [];
+        const name = String(m?.name || '').toLowerCase();
+        return (
+          methods.includes('generateContent') &&
+          name.includes('gemini') &&
+          !name.includes('tts') &&
+          !name.includes('image') &&
+          !name.includes('embedding') &&
+          !name.includes('nano-banana') &&
+          !name.includes('aqa') &&
+          !name.includes('customtools')
+        );
+      })
+      .map((m: any) => String(m.name).replace(/^models\//, ''));
+
+    // Rank: gemini-flash-latest first, then highest-version flash, then flash-lite, then pro
+    const scoreModel = (name: string): number => {
+      if (name === 'gemini-flash-latest') return 1000;
+      if (name === 'gemini-flash-lite-latest') return 900;
+      const verMatch = name.match(/gemini-(\d+)(?:\.(\d+))?/);
+      const verNum = verMatch ? Number(verMatch[1]) * 10 + Number(verMatch[2] || 0) : 0;
+      const isFlash = name.includes('flash');
+      const isLite = name.includes('lite');
+      const isPreview = name.includes('preview');
+      let score = verNum * 10;
+      if (isFlash && !isLite) score += 500;
+      else if (isFlash && isLite) score += 400;
+      else if (name.includes('pro')) score += 200;
+      if (!isPreview) score += 15;
+      return score;
+    };
+
+    const ranked = Array.from(new Set(rawNames)).sort((a, b) => scoreModel(b) - scoreModel(a));
+    const top = ranked.slice(0, 5);
+    cachedDiscoveredModels = { models: top, fetchedAt: Date.now() };
+    console.log('[FolderVision] 🌐 Auto-discovered live Google Gemini models:', top);
+    return top;
+  } catch (err) {
+    console.warn('[FolderVision] Live model discovery failed, using evergreen aliases:', err);
+    return ['gemini-flash-latest', 'gemini-flash-lite-latest'];
+  }
+}
+
 export async function extractHospitalFolder(
   images: string[],
   options?: FolderExtractionOptions
@@ -1358,6 +1445,51 @@ export async function extractHospitalFolder(
         if (nextTier) {
           console.log(`[FolderVision] 🔄 Automatically failing over to ${nextTier.tier} (${nextTier.model})...`);
         }
+      }
+    }
+
+    // ── Auto-Discovery Failover: Query Google's live /v1beta/models platform if configured models failed ──
+    console.log('[FolderVision] 🔎 All configured Settings models failed — querying Google AI platform for latest active models...');
+    const discoveredModels = await discoverLatestGoogleGeminiModels(apiKey);
+    const extraModels = discoveredModels.filter(m => !seenModels.has(m));
+    for (const liveModel of extraModels) {
+      const tier = 'Auto-Discovered Latest Google Model';
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${liveModel}:generateContent?key=${apiKey}`;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120000);
+        console.log(`[FolderVision] [${tier}] Attempting extraction with live Google model: ${liveModel}`);
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: extractionPrompt }, ...imageParts] }],
+            generationConfig: {
+              temperature: 0.1,
+              topP: 0.95,
+              maxOutputTokens: 8192,
+              responseMimeType: 'application/json'
+            }
+          })
+        });
+        clearTimeout(timeout);
+        if (response.ok) {
+          const data = await response.json();
+          const textResponse = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const cleanedJson = textResponse.replace(/```json/gi, '').replace(/```/g, '').trim();
+          const parsed = JSON.parse(cleanedJson);
+          if (parsed && (parsed.patient || (Array.isArray(parsed.encounters) && parsed.encounters.length > 0) || (Array.isArray(parsed.vitals) && parsed.vitals.length > 0))) {
+            console.log(`[FolderVision] ✓ Success with auto-discovered live Google model: ${liveModel}`);
+            const result = sanitizeAndNormalizeExtractedData(parsed, options);
+            result.aiNotes = `[Auto-Discovered Live Model: ${liveModel}] ${result.aiNotes}`;
+            return result;
+          }
+        } else {
+          failureReports.push({ tier, model: liveModel, status: response.status, userMessage: `HTTP ${response.status}` });
+        }
+      } catch (autoErr: any) {
+        failureReports.push({ tier, model: liveModel, userMessage: autoErr?.message || 'Execution error' });
       }
     }
 
@@ -2510,6 +2642,9 @@ function sanitizeAndNormalizeExtractedData(raw: any, options?: FolderExtractionO
       heightCm: v.heightCm ? Number(v.heightCm) : undefined,
       bmi: v.bmi ? Number(v.bmi) : (v.weightKg && v.heightCm ? parseFloat((v.weightKg / Math.pow(v.heightCm / 100, 2)).toFixed(1)) : undefined),
       painScore: Number(v.painScore) || 0,
+      urineOutput: v.urineOutput || v.urine || '',
+      stoolStatus: v.stoolStatus || v.stool || '',
+      signedBy: v.signedBy || v.sign || v.nurseName || '',
       notes: v.notes || v.remarks || 'Clinical observation'
     };
   }) : [];
@@ -2655,6 +2790,20 @@ function sanitizeAndNormalizeExtractedData(raw: any, options?: FolderExtractionO
     const rawTestName = l.testName || 'Routine Laboratory Investigation';
     const dictMap = normalizeLabTest(rawTestName, l.resultValue, l.unit, l.specimenType, l.referenceRange);
 
+    const rawParams = Array.isArray(l.parameters)
+      ? l.parameters
+          .filter((p: any) => p && p.name && (p.value !== undefined && p.value !== null && String(p.value).trim() !== ''))
+          .map((p: any) => ({
+            name: String(p.name).trim(),
+            value: String(p.value).trim(),
+            referenceRange: String(p.referenceRange || p.refRange || '').trim(),
+            unit: String(p.unit || '').trim(),
+            flag: (['HIGH', 'LOW', 'NORMAL'].includes(String(p.flag || '').toUpperCase())
+              ? String(p.flag).toUpperCase()
+              : (String(p.flag || '').includes('↑') ? 'HIGH' : String(p.flag || '').includes('↓') ? 'LOW' : '')) as 'LOW' | 'HIGH' | 'NORMAL' | '',
+          }))
+      : undefined;
+
     return {
       id: `lab-${idx + 1}`,
       testName: rawTestName,
@@ -2663,7 +2812,8 @@ function sanitizeAndNormalizeExtractedData(raw: any, options?: FolderExtractionO
       loincCode: l.loincCode || dictMap.loincCode,
       dataDictionaryCode: l.dataDictionaryCode || dictMap.dataDictionaryCode,
       specimenType: l.specimenType || dictMap.specimenType,
-      resultValue: l.resultValue || 'Within reference limits',
+      resultValue: l.resultValue || (rawParams && rawParams.length > 0 ? rawParams.slice(0, 4).map((p: any) => `${p.name}: ${p.value}`).join(', ') : 'Within reference limits'),
+      ...(rawParams && rawParams.length > 0 ? { parameters: rawParams } : {}),
       unit: l.unit || dictMap.unit,
       referenceRange: l.referenceRange || dictMap.referenceRange,
       interpretation: l.interpretation || dictMap.interpretation,
@@ -2976,6 +3126,12 @@ function sanitizeAndNormalizeExtractedData(raw: any, options?: FolderExtractionO
     auditRecords,
     operationNotes,
     surgicalConsents,
+    fluidCharts: Array.isArray(raw.fluidCharts) ? raw.fluidCharts : [],
+    sugarCharts: Array.isArray(raw.sugarCharts) ? raw.sugarCharts : [],
+    insulinCharts: Array.isArray(raw.insulinCharts) ? raw.insulinCharts : [],
+    oxygenCharts: Array.isArray(raw.oxygenCharts) ? raw.oxygenCharts : [],
+    treatmentCharts: Array.isArray(raw.treatmentCharts) ? raw.treatmentCharts : [],
+    referralLetters: Array.isArray(raw.referralLetters) ? raw.referralLetters : [],
     pageClassifications,
     pageClassificationAudit,
     overallConfidenceScore: Math.min(100, Math.max(80, Number(raw.overallConfidenceScore) || 95.0)),

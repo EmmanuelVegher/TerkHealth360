@@ -15,11 +15,13 @@ const router = ExpressRouter();
 import { prisma } from '../prisma.js';
 
 const registerPatientSchema = z.object({
-  firstName: z.string().min(1),
-  lastName: z.string().min(1),
+  firstName: z.string().trim().min(1, 'Please enter the patient\'s First Name'),
+  lastName: z.string().trim().min(1, 'Please enter the patient\'s Last Name'),
   middleName: z.string().optional().nullable(),
   maidenName: z.string().optional().nullable(),
-  gender: z.enum(['MALE', 'FEMALE', 'OTHER', 'UNKNOWN']),
+  gender: z.enum(['MALE', 'FEMALE', 'OTHER', 'UNKNOWN'], {
+    errorMap: () => ({ message: 'Please select a valid Gender (Male, Female, Other, or Unknown)' }),
+  }),
   birthDate: z.string().optional().nullable(),
   estimatedAge: z.number().optional().nullable(), // if DoB unknown
   maritalStatus: z.string().optional().nullable(),
@@ -32,12 +34,12 @@ const registerPatientSchema = z.object({
   religion: z.string().optional().nullable(),
   spokenLanguage: z.string().optional().nullable(),
   nin: z.string().optional().nullable(),
-  phone: z.string().min(5),
-  email: z.string().email().optional().nullable(),
-  address: z.string().min(2),
-  city: z.string().min(2),
+  phone: z.string().trim().min(5, 'Please enter a valid Phone Number (at least 5 digits)'),
+  email: z.string().email('Please enter a valid Email Address (e.g. name@example.com)').optional().nullable(),
+  address: z.string().trim().min(2, 'Please enter the Street / Home Address (at least 2 characters)'),
+  city: z.string().trim().min(2, 'Please enter the City / Town (at least 2 characters)'),
   photoUrl: z.string().optional().nullable(),
-  registrationType: z.string().min(1),
+  registrationType: z.string().min(1, 'Please select a Registration Category'),
   registrationFee: z.number().nonnegative().optional().nullable(),
   familyAccountId: z.string().optional().nullable(),
   familyRelationship: z.string().optional().nullable(),

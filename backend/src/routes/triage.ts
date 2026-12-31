@@ -9,6 +9,20 @@ import { autoAdvanceVisitToStatus } from './workflow.js';
 const router = Router();
 import { prisma } from '../prisma.js';
 
+let vitalsExtrasEnsured = false;
+async function ensureVitalsExtrasColumns() {
+  if (vitalsExtrasEnsured) return;
+  try {
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS urine_output VARCHAR(120);`);
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS stool_status VARCHAR(120);`);
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS recorded_by_name VARCHAR(160);`);
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS signature_data TEXT;`);
+    vitalsExtrasEnsured = true;
+  } catch (err) {
+    console.error('[Triage] Failed ensuring vitals extra columns:', err);
+  }
+}
+
 // Get clinical reference thresholds for vitals
 const REF_RANGES = {
   systolic: { min: 90, max: 140 },
@@ -39,6 +53,8 @@ router.post('/save', authMiddleware, async (req: any, res, next) => {
       mobility,
       hydration,
       nutrition,
+      urineOutput,
+      stoolStatus,
       priority,
       createdById,
     } = z.object({
@@ -52,12 +68,14 @@ router.post('/save', authMiddleware, async (req: any, res, next) => {
       spo2: z.number(),
       weight: z.number().optional().nullable(),
       height: z.number().optional().nullable(),
-      presentingComplaints: z.string().min(3, 'Presenting complaints must be documented'),
+      presentingComplaints: z.string().optional().nullable().transform(v => (v && v.trim().length > 0 ? v.trim() : 'Routine Nursing Triage Vitals')),
       painScore: z.number().min(0).max(10).default(0),
       consciousnessLevel: z.enum(['ALERT', 'VOICE', 'PAIN', 'UNRESPONSIVE']).default('ALERT'),
       mobility: z.string().optional().nullable(),
       hydration: z.string().optional().nullable(),
       nutrition: z.string().optional().nullable(),
+      urineOutput: z.string().optional().nullable(),
+      stoolStatus: z.string().optional().nullable(),
       priority: z.enum(['IMMEDIATE', 'VERY_URGENT', 'URGENT', 'STANDARD', 'NON_URGENT']).default('STANDARD'),
       createdById: z.string(),
     }).parse(req.body);
@@ -143,8 +161,23 @@ router.post('/save', authMiddleware, async (req: any, res, next) => {
         triageStart: new Date(),
         triageEnd: new Date(),
       },
-      include: { patient: true }
+      include: { patient: true, creator: true }
     });
+
+    // Persist Urine, Stool, and Nurse Sign metadata onto triage_records
+    await ensureVitalsExtrasColumns();
+    const signerName = triage.creator
+      ? `${triage.creator.firstName || ''} ${triage.creator.lastName || ''}`.trim()
+      : (req.user?.username || 'Nurse');
+    await prisma.$executeRawUnsafe(
+      `UPDATE triage_records
+       SET urine_output = $1, stool_status = $2, recorded_by_name = $3
+       WHERE id = $4`,
+      urineOutput ? String(urineOutput).trim() : null,
+      stoolStatus ? String(stoolStatus).trim() : null,
+      signerName,
+      triage.id
+    ).catch(() => {});
 
     // Also add to EMR Observation table for longitudinal graphs compatibility
     await prisma.observation.create({
@@ -261,6 +294,192 @@ router.get('/history/:patientId', authMiddleware, async (req, res, next) => {
       orderBy: { createdAt: 'asc' }
     });
     res.json(history);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// 2b. Unified Longitudinal Patient Vital Signs Chart (Latest -> Oldest, matches Faith Foundation Physical Form)
+router.get('/chart/:patientId', authMiddleware, async (req, res, next) => {
+  try {
+    await ensureVitalsExtrasColumns();
+    const { patientId } = req.params;
+
+    const [patient, rows] = await Promise.all([
+      prisma.patient.findUnique({
+        where: { id: patientId },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          patientNumber: true,
+          gender: true,
+          status: true,
+        },
+      }),
+      prisma.$queryRawUnsafe(
+        `SELECT
+           tr.id,
+           tr."patientId",
+           tr."triageType",
+           tr.systolic,
+           tr.diastolic,
+           tr.temperature,
+           tr."pulseRate",
+           tr."respiratoryRate",
+           tr.spo2,
+           tr.weight,
+           tr.height,
+           tr.bmi,
+           tr."presentingComplaints",
+           tr."painScore",
+           tr."consciousnessLevel",
+           tr.priority,
+           tr."news2Score",
+           tr."news2Risk",
+           tr."createdAt",
+           tr.urine_output,
+           tr.stool_status,
+           tr.recorded_by_name,
+           tr.signature_data,
+           s."firstName" AS staff_first_name,
+           s."lastName" AS staff_last_name,
+           s.designation AS staff_designation
+         FROM triage_records tr
+         LEFT JOIN staff s ON s.id = tr."createdById"
+         WHERE tr."patientId" = $1
+         ORDER BY tr."createdAt" DESC`,
+        patientId
+      ) as Promise<any[]>,
+    ]);
+
+    if (!patient) {
+      return res.status(404).json({ success: false, message: 'Patient not found' });
+    }
+
+    const records = rows.map((r: any) => {
+      const staffFull = `${r.staff_first_name || ''} ${r.staff_last_name || ''}`.trim();
+      const signedBy = r.recorded_by_name || staffFull || 'Nursing Staff';
+      return {
+        id: r.id,
+        patientId: r.patientId,
+        triageType: r.triageType || 'OUTPATIENT',
+        systolic: Number(r.systolic || 0),
+        diastolic: Number(r.diastolic || 0),
+        temperature: Number(r.temperature || 0),
+        pulseRate: Number(r.pulseRate || 0),
+        respiratoryRate: Number(r.respiratoryRate || 0),
+        spo2: Number(r.spo2 || 0),
+        weight: r.weight !== null && r.weight !== undefined ? Number(r.weight) : null,
+        height: r.height !== null && r.height !== undefined ? Number(r.height) : null,
+        bmi: r.bmi !== null && r.bmi !== undefined ? Number(r.bmi) : null,
+        presentingComplaints: r.presentingComplaints || '',
+        painScore: Number(r.painScore || 0),
+        consciousnessLevel: r.consciousnessLevel || 'ALERT',
+        priority: r.priority || 'STANDARD',
+        news2Score: Number(r.news2Score || 0),
+        news2Risk: r.news2Risk || 'LOW',
+        urineOutput: r.urine_output || '',
+        stoolStatus: r.stool_status || '',
+        signedBy,
+        staffDesignation: r.staff_designation || '',
+        signatureData: r.signature_data || null,
+        createdAt: r.createdAt,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: {
+        patient,
+        total: records.length,
+        latest: records[0] || null,
+        records,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// 2c. Quick-Log Vitals Row from Any Clinical Module (Triage, EMR, OPD, IPD, eMAR)
+router.post('/chart/:patientId/log', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureVitalsExtrasColumns();
+    const { patientId } = req.params;
+    const body = z.object({
+      temperature: z.number(),
+      pulseRate: z.number(),
+      respiratoryRate: z.number(),
+      systolic: z.number(),
+      diastolic: z.number(),
+      spo2: z.number().optional().default(98),
+      urineOutput: z.string().optional().nullable(),
+      stoolStatus: z.string().optional().nullable(),
+      triageType: z.string().optional().default('OUTPATIENT'),
+      notes: z.string().optional().nullable(),
+      weight: z.number().optional().nullable(),
+    }).parse(req.body);
+
+    const userId = req.user?.userId || req.user?.id;
+    let staff = userId ? await prisma.staff.findFirst({ where: { userId } }) : null;
+    if (!staff) {
+      staff = await prisma.staff.findFirst();
+    }
+    if (!staff) {
+      return res.status(400).json({ success: false, message: 'No staff profile available to sign vital signs record.' });
+    }
+
+    const news2 = calculateNEWS2({
+      respRate: body.respiratoryRate,
+      spo2: body.spo2,
+      systolicBp: body.systolic,
+      heartRate: body.pulseRate,
+      temp: body.temperature,
+      consciousnessAlert: true,
+    });
+
+    const record = await prisma.triageRecord.create({
+      data: {
+        patientId,
+        triageType: body.triageType || 'OUTPATIENT',
+        systolic: body.systolic,
+        diastolic: body.diastolic,
+        temperature: body.temperature,
+        pulseRate: body.pulseRate,
+        respiratoryRate: body.respiratoryRate,
+        spo2: body.spo2,
+        weight: body.weight ?? null,
+        presentingComplaints: body.notes?.trim() || 'Routine Vital Signs Monitoring',
+        news2Score: news2.score,
+        news2Risk: news2.risk,
+        createdById: staff.id,
+        triageStart: new Date(),
+        triageEnd: new Date(),
+      },
+    });
+
+    const signerName = `${staff.firstName || ''} ${staff.lastName || ''}`.trim() || req.user?.username || 'Nurse';
+    await prisma.$executeRawUnsafe(
+      `UPDATE triage_records
+       SET urine_output = $1, stool_status = $2, recorded_by_name = $3
+       WHERE id = $4`,
+      body.urineOutput ? String(body.urineOutput).trim() : null,
+      body.stoolStatus ? String(body.stoolStatus).trim() : null,
+      signerName,
+      record.id
+    ).catch(() => {});
+
+    res.status(201).json({
+      success: true,
+      message: 'Vital signs logged and signed successfully.',
+      data: {
+        ...record,
+        urineOutput: body.urineOutput || '',
+        stoolStatus: body.stoolStatus || '',
+        signedBy: signerName,
+      },
+    });
   } catch (error) {
     next(error);
   }

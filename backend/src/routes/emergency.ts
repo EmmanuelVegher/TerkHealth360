@@ -10,10 +10,76 @@ import { prisma } from '../prisma.js';
 // ── Merges two sources: ────────────────────────────────────────────────────
 //  1. Dedicated EmergencyArrival records (created via A&E Rapid Registration)
 //  2. EMERGENCY-type Visit records from Visits & Flow that have no matching EmergencyArrival
+const CLOSED_ARRIVAL_STATUSES = [
+  'DISCHARGED',
+  'TRANSFERRED',
+  'TRANSFERRED_TO_WARD',
+  'DECEASED',
+  'LEFT_WITHOUT_BEING_SEEN',
+  'COMPLETED',
+  'CANCELLED',
+];
+
 router.get('/arrivals', async (req, res, next) => {
   try {
-    // Source 1: Proper EmergencyArrival records
+    // Self-heal: if any EmergencyArrival patient already has an active Admission in a non-Emergency ward,
+    // immediately mark their EmergencyArrival as TRANSFERRED and release their EmergencyBed!
+    const nonEmergencyAdmissions = await prisma.admission.findMany({
+      where: {
+        status: 'ADMITTED',
+        bed: { ward: { wardCategory: { not: 'EMERGENCY' } } },
+      },
+      select: { patientId: true },
+    }).catch(() => [] as any[]);
+    const transferredOutPatientIds = nonEmergencyAdmissions.map((a: any) => a.patientId).filter(Boolean);
+
+    if (transferredOutPatientIds.length > 0) {
+      const lingering = await prisma.emergencyArrival.findMany({
+        where: {
+          patientId: { in: transferredOutPatientIds },
+          OR: [
+            { status: { notIn: CLOSED_ARRIVAL_STATUSES } },
+            { bedId: { not: null } },
+          ],
+        },
+        select: { id: true, bedId: true },
+      }).catch(() => [] as any[]);
+      const bedsToRelease = lingering.map((l: any) => l.bedId).filter(Boolean);
+      if (bedsToRelease.length > 0) {
+        await prisma.emergencyBed.updateMany({
+          where: { id: { in: bedsToRelease } },
+          data: { status: 'AVAILABLE' },
+        }).catch(() => {});
+      }
+      if (lingering.length > 0) {
+        await prisma.emergencyArrival.updateMany({
+          where: { id: { in: lingering.map((l: any) => l.id) } },
+          data: { status: 'TRANSFERRED', bedId: null },
+        }).catch(() => {});
+      }
+    }
+
+    // Also release any EmergencyBed still pointing to a CLOSED EmergencyArrival
+    const closedWithBeds = await prisma.emergencyArrival.findMany({
+      where: { status: { in: CLOSED_ARRIVAL_STATUSES }, bedId: { not: null } },
+      select: { id: true, bedId: true },
+    }).catch(() => [] as any[]);
+    if (closedWithBeds.length > 0) {
+      const staleBedIds = closedWithBeds.map((c: any) => c.bedId).filter(Boolean);
+      if (staleBedIds.length > 0) {
+        await prisma.emergencyBed.updateMany({ where: { id: { in: staleBedIds } }, data: { status: 'AVAILABLE' } }).catch(() => {});
+      }
+      await prisma.emergencyArrival.updateMany({
+        where: { id: { in: closedWithBeds.map((c: any) => c.id) } },
+        data: { bedId: null },
+      }).catch(() => {});
+    }
+
+    // Source 1: Active EmergencyArrival records ONLY (exclude TRANSFERRED / DISCHARGED / DECEASED)
     const dedicatedArrivals = await prisma.emergencyArrival.findMany({
+      where: {
+        status: { notIn: CLOSED_ARRIVAL_STATUSES },
+      },
       include: {
         patient: true,
         bed: true,
@@ -29,12 +95,16 @@ router.get('/arrivals', async (req, res, next) => {
       orderBy: { arrivalTime: 'desc' }
     });
 
-    // Collect patient IDs and arrivalCodes already in the EmergencyArrival table to prevent duplicates
-    const dedicatedPatientIds = new Set(
-      dedicatedArrivals.map(a => a.patientId).filter(Boolean)
-    );
+    // Track all patientIds that already have any EmergencyArrival (active OR closed) so transferred patients are never re-synthesized from Visit
+    const allDedicatedMeta = await prisma.emergencyArrival.findMany({
+      select: { patientId: true, arrivalCode: true },
+    }).catch(() => [] as any[]);
+    const dedicatedPatientIds = new Set([
+      ...allDedicatedMeta.map((a: any) => a.patientId).filter(Boolean),
+      ...transferredOutPatientIds,
+    ]);
     const coveredArrivalCodes = new Set(
-      dedicatedArrivals.map(a => a.arrivalCode)
+      allDedicatedMeta.map((a: any) => a.arrivalCode).filter(Boolean)
     );
 
     // Source 2: EMERGENCY-type Visits not yet in EmergencyArrival
@@ -209,11 +279,14 @@ router.get('/arrivals', async (req, res, next) => {
       all = reFetchedArrivals as any[];
     }
 
-    // Auto-reallocate any unassigned active patients based on triage acuity (e.g. Kerry Daniel -> RESUS-02, Fosca/Ujunwa -> TRL-01/02)
+    // Auto-reallocate any unassigned ACTIVE patients based on triage acuity
     await autoReallocateUnassignedEmergencyPatients();
 
-    // Refetch to ensure all patients have their newly assigned bed populated
+    // Refetch ACTIVE arrivals only to ensure all active patients have their newly assigned bed populated
     const finalArrivals = await prisma.emergencyArrival.findMany({
+      where: {
+        status: { notIn: CLOSED_ARRIVAL_STATUSES },
+      },
       include: {
         patient: true, bed: true, triages: { orderBy: { triageTime: 'desc' } }, handovers: true
       },
@@ -249,8 +322,11 @@ router.get('/arrivals', async (req, res, next) => {
 /** Auto-reallocate active emergency patients without a bed based on clinical acuity */
 async function autoReallocateUnassignedEmergencyPatients() {
   try {
-    // 1. Fetch active Emergency Arrivals
+    // 1. Fetch ACTIVE Emergency Arrivals ONLY (never reallocate TRANSFERRED or DISCHARGED patients!)
     const activeArrivals = await prisma.emergencyArrival.findMany({
+      where: {
+        status: { notIn: CLOSED_ARRIVAL_STATUSES },
+      },
       include: { patient: true, triages: { orderBy: { triageTime: 'desc' } } }
     });
 
@@ -582,6 +658,7 @@ router.post('/beds/bulk-generate', async (req, res, next) => {
       desiredBeds.push({ bedCode: `CHR-${letters[i] || (i + 1)}`, bedType: 'RECLINER_CHAIR' });
     }
 
+    const desiredCodes = new Set(desiredBeds.map((b) => b.bedCode));
     for (const b of desiredBeds) {
       const existing = await prisma.emergencyBed.findUnique({ where: { bedCode: b.bedCode } });
       if (!existing) {
@@ -593,6 +670,17 @@ router.post('/beds/bulk-generate', async (req, res, next) => {
           }
         });
       }
+    }
+
+    // Trim excess unoccupied emergency spots when admin reduces the configured counts
+    const allExistingEmBeds = await prisma.emergencyBed.findMany();
+    const removableEmBeds = allExistingEmBeds.filter(
+      (b) => !desiredCodes.has(b.bedCode) && b.status !== 'OCCUPIED'
+    );
+    if (removableEmBeds.length > 0) {
+      await prisma.emergencyBed.deleteMany({
+        where: { id: { in: removableEmBeds.map((b) => b.id) } },
+      });
     }
 
     await autoReallocateUnassignedEmergencyPatients();
@@ -832,15 +920,15 @@ router.post('/arrivals/:id/observation', async (req, res, next) => {
 });
 
 // Submit clinical handover (e.g. transfer to Ward/ICU or Discharge)
-router.post('/arrivals/:id/handover', async (req, res, next) => {
+router.post('/arrivals/:id/handover', async (req: any, res, next) => {
   try {
     const arrivalId = await ensureEmergencyArrival(req.params.id);
-    const { targetWard, currentDiagnosis, medicationsActive, outstandingCare } = req.body;
+    const { targetWard, targetWardId, currentDiagnosis, medicationsActive, outstandingCare } = req.body;
 
     const handover = await prisma.emergencyDischargeHandover.create({
       data: {
         arrivalId: arrivalId,
-        targetWard,
+        targetWard: targetWard || 'Inpatient Ward',
         currentDiagnosis,
         medicationsActive,
         outstandingCare,
@@ -848,21 +936,108 @@ router.post('/arrivals/:id/handover', async (req, res, next) => {
       }
     });
 
-    // Automatically discharge from ED upon handover submission
+    // Automatically transfer/discharge from ED upon handover submission & clear ED bedId
+    const existingArr = await prisma.emergencyArrival.findUnique({ where: { id: arrivalId } });
+    const prevEmBedId = existingArr?.bedId || null;
+
     const arr = await prisma.emergencyArrival.update({
       where: { id: arrivalId },
-      data: { status: 'DISCHARGED' }
+      data: { status: 'TRANSFERRED', bedId: null }
     });
 
-    // If bed was assigned, release it
-    if (arr.bedId) {
+    // Release EmergencyBed immediately so it is free on the Emergency map
+    if (prevEmBedId) {
       await prisma.emergencyBed.update({
-        where: { id: arr.bedId },
-        data: { status: 'CLEANING' } // require terminal clean
-      });
+        where: { id: prevEmBedId },
+        data: { status: 'AVAILABLE' }
+      }).catch(() => {});
     }
 
-    res.status(201).json(handover);
+    // Free ALL active Emergency Ward Bed/Admission rows for this patient in the main IPD beds table
+    if (arr.patientId) {
+      const emAdmissions = await prisma.admission.findMany({
+        where: {
+          patientId: arr.patientId,
+          status: 'ADMITTED',
+        },
+        select: { id: true, bedId: true },
+      }).catch(() => [] as any[]);
+      const emIpdBedIds = emAdmissions.map((a: any) => a.bedId).filter(Boolean);
+      if (emIpdBedIds.length > 0) {
+        await prisma.bed.updateMany({ where: { id: { in: emIpdBedIds } }, data: { status: 'AVAILABLE' } }).catch(() => {});
+      }
+      if (emAdmissions.length > 0) {
+        await prisma.admission.updateMany({
+          where: { id: { in: emAdmissions.map((a: any) => a.id) } },
+          data: { status: 'TRANSFERRED', dischargedAt: new Date(), dischargeReason: `Transferred from A&E to ${targetWard || 'Inpatient Ward'}` },
+        }).catch(() => {});
+      }
+    }
+
+    // Admit patient into an available bed in the chosen destination Ward
+    let assignedBedNumber: string | null = null;
+    let resolvedWardName: string = targetWard || 'Inpatient Ward';
+
+    if (arr.patientId && (targetWardId || targetWard)) {
+      try {
+        const destWard = targetWardId
+          ? await prisma.ward.findUnique({
+              where: { id: targetWardId },
+              include: { beds: { orderBy: { number: 'asc' } } },
+            })
+          : await prisma.ward.findFirst({
+              where: {
+                OR: [
+                  { name: { equals: String(targetWard), mode: 'insensitive' } },
+                  { name: { contains: String(targetWard), mode: 'insensitive' } },
+                ],
+              },
+              include: { beds: { orderBy: { number: 'asc' } } },
+            });
+
+        if (destWard) {
+          resolvedWardName = destWard.name;
+          const freeBed = destWard.beds.find((b) => b.status === 'AVAILABLE');
+          if (freeBed) {
+            await prisma.$transaction([
+              prisma.bed.update({ where: { id: freeBed.id }, data: { status: 'OCCUPIED' } }),
+              prisma.admission.create({
+                data: {
+                  patientId: arr.patientId,
+                  bedId: freeBed.id,
+                  admittingStaffId: req.user?.id || null,
+                  status: 'ADMITTED',
+                  clinicalCondition: 'STABLE',
+                  clinicalDesignation: currentDiagnosis || null,
+                },
+              }),
+            ]);
+            assignedBedNumber = freeBed.number;
+
+            // Update active visit to ADMITTED (or IN_LABOUR for Labour Ward)
+            const activeVisit = await prisma.visit.findFirst({
+              where: { patientId: arr.patientId, status: { notIn: ['CLOSED', 'DISCHARGED'] } },
+              orderBy: { createdAt: 'desc' },
+            });
+            if (activeVisit) {
+              const isLabour = (destWard.wardCategory || '').toUpperCase() === 'LABOUR' || destWard.name.toLowerCase().includes('labour');
+              await prisma.visit.update({
+                where: { id: activeVisit.id },
+                data: { status: isLabour ? 'IN_LABOUR' : 'ADMITTED', visitType: 'INPATIENT' },
+              }).catch(() => {});
+            }
+          }
+        }
+      } catch (admitErr) {
+        console.warn('Non-fatal: Emergency handover recorded, but auto-bed allocation in destination ward failed:', admitErr);
+      }
+    }
+
+    res.status(201).json({
+      ...handover,
+      destinationWard: resolvedWardName,
+      assignedBedNumber,
+    });
   } catch (error) {
     next(error);
   }

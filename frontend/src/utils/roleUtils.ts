@@ -137,8 +137,18 @@ export const isUserLabStaff = (user: any): boolean => {
     'LABORATORY_SCIENTIST',
     'LAB_STAFF',
   ];
-  if (allRoles.some(r => labRoles.includes(r) || r.includes('LAB') || r.includes('PATHOLOG'))) {
+  const hasExplicitLabRole = allRoles.some(r => labRoles.includes(r) || r.includes('LAB') || r.includes('PATHOLOG'));
+  if (hasExplicitLabRole) {
     return true;
+  }
+
+  // Pharmacy staff should NEVER be classified as Laboratory/Pathology staff via shared department strings
+  const isPharmacyPrimary =
+    userRole.includes('PHARM') ||
+    allRoles.some(r => r.includes('PHARM')) ||
+    (userDesignation.includes('pharmac') && !userDesignation.includes('lab') && !userDesignation.includes('patholog'));
+  if (isPharmacyPrimary) {
+    return false;
   }
 
   // 2. Designation matches

@@ -2159,7 +2159,7 @@ const Dashboard = () => {
   const isDoctor      = !isAdmin && ((primaryRole === 'DOCTOR') && !isRadiologist && (user?.designation ?? '').toLowerCase() !== 'physiotherapist');
   const isNurse       = !isAdmin && (primaryRole === 'NURSE');
   const isPharmacist  = !isAdmin && isUserPharmacyStaff(user);
-  const isLab         = !isAdmin && isUserLabStaff(user);
+  const isLab         = !isAdmin && !isPharmacist && isUserLabStaff(user);
   const isRecordOfficer = !isAdmin && (primaryRole === 'RECEPTIONIST'
                        || (user?.designation ?? '').toLowerCase() === 'record officer'
                        || (user?.designation ?? '').toLowerCase() === 'receptionist');

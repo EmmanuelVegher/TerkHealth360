@@ -60,7 +60,7 @@ router.get('/verify/:id', async (req, res, next) => {
     });
 
     if (!order) return res.status(404).json({ error: 'Order not found or invalid QR code' });
-    
+
     // Only return data if it's actually completed/results available
     if (order.status === 'PENDING' || order.status === 'CANCELLED') {
       return res.status(400).json({ error: 'Results not yet available for this order.' });
@@ -545,7 +545,7 @@ router.post('/worksheets', authMiddleware, async (req, res, next) => {
       return res.status(400).json({ error: 'department, technicianId and orderItemIds are required' });
     }
     const count = await prisma.labWorksheet.count();
-    const worksheetNo = `WS-${department.substring(0,3).toUpperCase()}-${String(count + 1).padStart(4, '0')}`;
+    const worksheetNo = `WS-${department.substring(0, 3).toUpperCase()}-${String(count + 1).padStart(4, '0')}`;
 
     const worksheet = await prisma.labWorksheet.create({
       data: {
@@ -678,7 +678,7 @@ router.patch('/results/:id/verify', authMiddleware, async (req: any, res, next) 
 router.patch('/results/:id/validate', authMiddleware, async (req: any, res, next) => {
   try {
     const existing = await prisma.labResult.findUniqueOrThrow({ where: { id: req.params.id } });
-    
+
     // Auto-verify if not yet verified
     let verifierId = existing.verifiedById;
     if (!verifierId) {
@@ -851,7 +851,7 @@ const STANDARD_LAB_INVENTORY = [
 router.get('/inventory', authMiddleware, async (req, res, next) => {
   try {
     const { department, category, lowStock } = req.query;
-    
+
     // Auto-seed standard reagents if fewer than 10 items exist in the database
     const totalCount = await prisma.labInventoryItem.count();
     if (totalCount < 10 && !isHardResetActive()) {
@@ -1390,21 +1390,78 @@ router.post('/referrals', authMiddleware, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// PATCH /lims/referrals/:id/result – update with returned result from external lab
-router.patch('/referrals/:id/result', authMiddleware, async (req, res, next) => {
+// PATCH /lims/referrals/:id/result – update with returned result from external lab (with double-entry lock)
+router.patch('/referrals/:id/result', authMiddleware, async (req: any, res, next) => {
   try {
-    const { resultSummary, resultDate } = req.body;
+    const { resultSummary, resultDate, enteredFrom } = req.body;
     if (!resultSummary) return res.status(400).json({ error: 'resultSummary is required' });
+
+    const existing = await prisma.labReferral.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json({ error: 'External lab referral not found' });
+
+    // Double-entry lock: once entered (from either Bedside/OPD/IPD Workspace OR Laboratory LIMS), lock it
+    if (existing.resultReceived || existing.status === 'RESULT_RECEIVED') {
+      return res.status(409).json({
+        error: 'External lab result has already been entered and locked to prevent duplicate entry.',
+        message: 'External lab result has already been entered and locked to prevent duplicate entry.',
+        referral: existing,
+      });
+    }
+
+    const staffName = req.user?.staff
+      ? `${req.user.staff.firstName || ''} ${req.user.staff.lastName || ''}`.trim()
+      : (req.user?.username || 'Hospital Staff');
+    const sourceLabel = enteredFrom === 'LIMS' ? 'Laboratory Desk (LIMS)' : 'Clinical Workspace';
+    const lockTag = `[Entered & Locked by ${staffName} via ${sourceLabel} on ${new Date().toLocaleDateString('en-GB')}]`;
+    const mergedNotes = [existing.notes, lockTag].filter(Boolean).join(' · ');
 
     const referral = await prisma.labReferral.update({
       where: { id: req.params.id },
       data: {
         resultReceived: true,
-        resultSummary,
+        resultSummary: String(resultSummary).trim(),
         resultDate: resultDate ? new Date(resultDate) : new Date(),
         status: 'RESULT_RECEIVED',
+        notes: mergedNotes,
       },
     });
+
+    // Two-way sync: if linked to a LabOrder, mark its items & order COMPLETED so LIMS Orders & Clinical Workspaces stay in sync and locked
+    if (referral.orderId) {
+      try {
+        const linkedOrder = await prisma.labOrder.findFirst({
+          where: { OR: [{ id: referral.orderId }, { orderNumber: referral.orderId }] },
+          include: { items: { include: { result: true } } },
+        });
+        if (linkedOrder) {
+          for (const it of linkedOrder.items) {
+            if (!it.result) {
+              await prisma.labResult.create({
+                data: {
+                  orderItemId: it.id,
+                  resultValue: String(resultSummary).slice(0, 240),
+                  resultText: `${String(resultSummary).trim()} ${lockTag}`,
+                  interpretation: 'EXTERNAL_RESULT',
+                  isCritical: false,
+                  verifiedAt: new Date(),
+                },
+              }).catch(() => {});
+            }
+            await prisma.labOrderItem.update({
+              where: { id: it.id },
+              data: { status: 'COMPLETED' },
+            }).catch(() => {});
+          }
+          await prisma.labOrder.update({
+            where: { id: linkedOrder.id },
+            data: { status: 'COMPLETED', completedAt: new Date() },
+          }).catch(() => {});
+        }
+      } catch (syncErr) {
+        console.warn('Non-fatal: External referral saved, but linked LabOrder sync failed:', syncErr);
+      }
+    }
+
     res.json(referral);
   } catch (e) { next(e); }
 });
@@ -1529,17 +1586,17 @@ router.get('/analytics', authMiddleware, async (req, res, next) => {
     // Hourly Workload Specimen Distribution (zeroed when no orders exist)
     const hourlyWorkload = volumeCount > 0
       ? [
-          { hour: '08:00', routine: 0, stat: 0, total: 0 },
-          { hour: '09:00', routine: 0, stat: 0, total: 0 },
-          { hour: '10:00', routine: 0, stat: 0, total: 0 },
-          { hour: '11:00', routine: 0, stat: 0, total: 0 },
-          { hour: '12:00', routine: 0, stat: 0, total: 0 },
-          { hour: '13:00', routine: 0, stat: 0, total: 0 },
-          { hour: '14:00', routine: 0, stat: 0, total: 0 },
-          { hour: '15:00', routine: 0, stat: 0, total: 0 },
-          { hour: '16:00', routine: 0, stat: 0, total: 0 },
-          { hour: '17:00+', routine: 0, stat: 0, total: 0 },
-        ]
+        { hour: '08:00', routine: 0, stat: 0, total: 0 },
+        { hour: '09:00', routine: 0, stat: 0, total: 0 },
+        { hour: '10:00', routine: 0, stat: 0, total: 0 },
+        { hour: '11:00', routine: 0, stat: 0, total: 0 },
+        { hour: '12:00', routine: 0, stat: 0, total: 0 },
+        { hour: '13:00', routine: 0, stat: 0, total: 0 },
+        { hour: '14:00', routine: 0, stat: 0, total: 0 },
+        { hour: '15:00', routine: 0, stat: 0, total: 0 },
+        { hour: '16:00', routine: 0, stat: 0, total: 0 },
+        { hour: '17:00+', routine: 0, stat: 0, total: 0 },
+      ]
       : [];
 
     // Stage-by-Stage TAT Averages
@@ -1555,8 +1612,8 @@ router.get('/analytics', authMiddleware, async (req, res, next) => {
     // Clinical Positivity & Disease Surveillance (only populated when live orders exist)
     const epidemiologyMetrics = volumeCount > 0
       ? [
-          { condition: 'Malaria Parasite (MP) Positivity', positivityRate: '0%', positiveCount: 0, testedCount: 0, dominantSpecies: 'Plasmodium falciparum', trend: 'Live', severity: 'normal' },
-        ]
+        { condition: 'Malaria Parasite (MP) Positivity', positivityRate: '0%', positiveCount: 0, testedCount: 0, dominantSpecies: 'Plasmodium falciparum', trend: 'Live', severity: 'normal' },
+      ]
       : [];
 
     res.json({

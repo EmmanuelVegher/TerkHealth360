@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -64,10 +64,21 @@ import {
   LocalAtm,
   Lock,
   BeachAccess,
+  Mic,
+  MicOff,
+  VolumeUp,
+  Assignment,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { api } from '../services/api';
+import {
+  startOfflineVoiceSession,
+  OfflineVoiceSession,
+  blobToDataUrl,
+  playNigerianHandoverVoice,
+  stopHandoverAudioPlayback,
+} from '../utils/offlineVoiceDictation';
 
 const PRIMARY = '#1e3a8a';
 const SECONDARY = '#0284c7';
@@ -313,6 +324,18 @@ export const BiometricAttendanceClock: React.FC = () => {
 
   // Clock In / Out Note State
   const [clockNote, setClockNote] = useState<string>('');
+  const [handoverAudioData, setHandoverAudioData] = useState<string | null>(null);
+  const [savedHandoverId, setSavedHandoverId] = useState<string | null>(null);
+  const [handoverModalOpen, setHandoverModalOpen] = useState(false);
+  const [loadingHandoverData, setLoadingHandoverData] = useState(false);
+  const [savingHandover, setSavingHandover] = useState(false);
+  const [incomingHandovers, setIncomingHandovers] = useState<any[]>([]);
+  const [isDictating, setIsDictating] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [speakingNoteId, setSpeakingNoteId] = useState<string | null>(null);
+  const voiceSessionRef = useRef<OfflineVoiceSession | null>(null);
+  const latestSpokenRef = useRef<string>('');
+  const baseNoteBeforeMicRef = useRef<string>('');
   const [quickReason, setQuickReason] = useState<string>('Standard Shift Attendance');
 
   // Confirmation Modal & Station Location State
@@ -815,7 +838,7 @@ export const BiometricAttendanceClock: React.FC = () => {
     return Math.min(100, Math.round((hoursWorked / shiftTargetHours) * 100));
   }, [isClockedIn, resolvedClockInIso, clockInTimeStr, clockInDateInfo.date, todayStr, shiftTargetHours, currentTime]);
 
-  // Open Punch Dialog with station auto-selection & GPS acquisition
+  // Open Punch Dialog with station auto-selection, GPS acquisition & handover sync
   const openPunchModal = useCallback((type: 'IN' | 'OUT') => {
     const initialLoc = type === 'IN'
       ? (myScheduledShiftToday?.location || myActiveShift?.location || 'Main Outpatient Cash Desk #01')
@@ -823,7 +846,159 @@ export const BiometricAttendanceClock: React.FC = () => {
     setPunchLocation(initialLoc);
     fetchCurrentGps();
     setConfirmModal({ open: true, type });
-  }, [myScheduledShiftToday, myActiveShift, myTodayAttendanceLog, fetchCurrentGps]);
+    setLoadingHandoverData(true);
+    if (type === 'IN') {
+      api.get('/hr/attendance/incoming-handovers', {
+        params: {
+          role: loggedInRole,
+          department: loggedInDept,
+          empId: loggedInEmpId,
+          staffName: loggedInName,
+        },
+      })
+        .then(res => setIncomingHandovers(Array.isArray(res.data?.data) ? res.data.data : []))
+        .catch(() => setIncomingHandovers([]))
+        .finally(() => setLoadingHandoverData(false));
+    } else {
+      api.get('/hr/attendance/handover-draft', {
+        params: {
+          empId: loggedInEmpId,
+          staffName: loggedInName,
+          role: loggedInRole,
+          department: loggedInDept,
+        },
+      })
+        .then(res => {
+          if (res.data?.handoverId) setSavedHandoverId(res.data.handoverId);
+          if (res.data?.draft) setClockNote(res.data.draft);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingHandoverData(false));
+    }
+  }, [myScheduledShiftToday, myActiveShift, myTodayAttendanceLog, fetchCurrentGps, loggedInRole, loggedInDept, loggedInEmpId, loggedInName]);
+
+  const handleOpenStandaloneHandover = () => {
+    setHandoverModalOpen(true);
+    setLoadingHandoverData(true);
+    api.get('/hr/attendance/handover-draft', {
+      params: {
+        empId: loggedInEmpId,
+        staffName: loggedInName,
+        role: loggedInRole,
+        department: loggedInDept,
+      },
+    })
+      .then(res => {
+        if (res.data?.handoverId) setSavedHandoverId(res.data.handoverId);
+        if (res.data?.draft) setClockNote(res.data.draft);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingHandoverData(false));
+  };
+
+  const handleSaveStandaloneHandover = async () => {
+    const clean = clockNote.trim();
+    if (!clean) {
+      enqueueSnackbar('Please enter or dictate your handover note before saving.', { variant: 'warning' });
+      return;
+    }
+    setSavingHandover(true);
+    try {
+      const res = await api.post('/hr/attendance/handover-draft', {
+        empId: loggedInEmpId,
+        staffName: loggedInName,
+        handoverNote: clean,
+        handoverAudioData,
+      });
+      const hid = res.data?.data?.handoverId || null;
+      if (hid) setSavedHandoverId(hid);
+      enqueueSnackbar(res.data?.message || `Handover note saved (${hid || 'linked to shift'}).`, { variant: 'success' });
+      setHandoverModalOpen(false);
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to save shift handover note', { variant: 'error' });
+    } finally {
+      setSavingHandover(false);
+    }
+  };
+
+  const handleToggleBioMic = async () => {
+    if (isDictating) {
+      const activeSession = voiceSessionRef.current;
+      voiceSessionRef.current = null;
+      setIsDictating(false);
+      if (!activeSession) return;
+      setIsTranscribing(true);
+      try {
+        const transcribed = (await activeSession.stop())?.trim() || latestSpokenRef.current.trim();
+        if (transcribed) {
+          const base = baseNoteBeforeMicRef.current.trim();
+          setClockNote(base ? `${base}\n• ${transcribed}` : transcribed);
+          enqueueSnackbar('Voice dictation added to handover note.', { variant: 'success' });
+        } else {
+          enqueueSnackbar('No speech detected. Please try speaking closer to the mic.', { variant: 'warning' });
+        }
+      } catch (err: any) {
+        enqueueSnackbar(err?.message || 'Voice transcription failed.', { variant: 'warning' });
+      } finally {
+        setIsTranscribing(false);
+      }
+      return;
+    }
+    try {
+      latestSpokenRef.current = '';
+      baseNoteBeforeMicRef.current = clockNote;
+      setIsDictating(true);
+      const session = await startOfflineVoiceSession({
+        onInterimText: (text) => {
+          if (text?.trim()) {
+            latestSpokenRef.current = text.trim();
+            const base = baseNoteBeforeMicRef.current.trim();
+            setClockNote(base ? `${base}\n• ${text.trim()}` : text.trim());
+          }
+        },
+        onFinalText: (text) => {
+          if (text?.trim()) {
+            latestSpokenRef.current = text.trim();
+            const base = baseNoteBeforeMicRef.current.trim();
+            setClockNote(base ? `${base}\n• ${text.trim()}` : text.trim());
+          }
+        },
+        onAudioRecorded: (blob) => {
+          blobToDataUrl(blob).then((dataUrl) => {
+            if (dataUrl) setHandoverAudioData(dataUrl);
+          }).catch(() => {});
+        },
+        onError: (errMsg) => {
+          enqueueSnackbar(typeof errMsg === 'string' ? errMsg : 'Voice dictation unavailable.', { variant: 'warning' });
+          setIsDictating(false);
+          voiceSessionRef.current = null;
+        },
+      });
+      voiceSessionRef.current = session;
+      enqueueSnackbar('🎙️ Listening... Speak freely, then tap Stop when finished.', { variant: 'info' });
+    } catch (err: any) {
+      setIsDictating(false);
+      enqueueSnackbar(err?.message || 'Could not start microphone dictation.', { variant: 'error' });
+    }
+  };
+
+  const handleToggleBioReadAloud = async (noteId: string, text: string, audioUrl?: string | null) => {
+    if (speakingNoteId === noteId) {
+      stopHandoverAudioPlayback();
+      setSpeakingNoteId(null);
+      return;
+    }
+    setSpeakingNoteId(noteId);
+    try {
+      await playNigerianHandoverVoice({
+        audioUrl,
+        text,
+        onEnd: () => setSpeakingNoteId(null),
+      });
+    } catch {
+      setSpeakingNoteId(null);
+    }
+  };
 
   // Handle Clock In Action
   const handleClockIn = async () => {
@@ -893,7 +1068,7 @@ export const BiometricAttendanceClock: React.FC = () => {
         gpsLng: gpsCoordinates?.lng || 3.3792,
       };
 
-      const res = await api.post('/hr/attendance/clock-out', payload);
+      const res = await api.post('/hr/attendance/clock-out', { ...payload, handoverAudioData });
 
       // Clear local storage
       localStorage.removeItem(storageKey);
@@ -1427,41 +1602,55 @@ export const BiometricAttendanceClock: React.FC = () => {
                     />
                   </Grid>
                   <Grid item xs={12} sm={4}>
-                    <Tooltip
-                      title={isOnApprovedLeave && !isClockedIn ? `🚫 Biometric Clock-In Disabled: You are on Approved ${activeApprovedLeave?.type || 'Annual'} Leave (${activeApprovedLeave?.startDate} to ${activeApprovedLeave?.endDate}). Duty assigned to relief officer ${activeApprovedLeave?.reliefOfficer || 'Reliever'}.` : ''}
-                      arrow
-                    >
-                      <span>
+                    <Stack spacing={1}>
+                      <Tooltip
+                        title={isOnApprovedLeave && !isClockedIn ? `🚫 Biometric Clock-In Disabled: You are on Approved ${activeApprovedLeave?.type || 'Annual'} Leave (${activeApprovedLeave?.startDate} to ${activeApprovedLeave?.endDate}). Duty assigned to relief officer ${activeApprovedLeave?.reliefOfficer || 'Reliever'}.` : ''}
+                        arrow
+                      >
+                        <span>
+                          <Button
+                            fullWidth
+                            variant="contained"
+                            color={isClockedIn ? 'error' : isOnApprovedLeave ? 'warning' : 'success'}
+                            disabled={actionLoading || (isOnApprovedLeave && !isClockedIn)}
+                            onClick={() => {
+                              if (isOnApprovedLeave && !isClockedIn) {
+                                enqueueSnackbar(`🚫 Clock-In Disabled: You are currently on Approved ${activeApprovedLeave?.type || 'Annual'} Leave (${activeApprovedLeave?.startDate} to ${activeApprovedLeave?.endDate}). Duty assigned to relief officer ${activeApprovedLeave?.reliefOfficer || 'Reliever'}.`, { variant: 'warning' });
+                                return;
+                              }
+                              openPunchModal(isClockedIn ? 'OUT' : 'IN');
+                            }}
+                            startIcon={actionLoading ? <CircularProgress size={18} color="inherit" /> : isClockedIn ? <Stop /> : isOnApprovedLeave ? <Lock sx={{ color: '#fff !important' }} /> : <PlayArrow />}
+                            sx={{
+                              fontWeight: 800,
+                              textTransform: 'none',
+                              borderRadius: 2,
+                              py: 1,
+                              ...(isOnApprovedLeave && !isClockedIn ? {
+                                bgcolor: '#d97706 !important',
+                                color: '#ffffff !important',
+                                cursor: 'not-allowed',
+                                pointerEvents: 'auto !important'
+                              } : {})
+                            }}
+                          >
+                            {actionLoading ? 'Processing...' : isClockedIn ? 'Clock Out Now' : isOnApprovedLeave ? '🔒 Locked (On Approved Leave)' : 'Clock In Now'}
+                          </Button>
+                        </span>
+                      </Tooltip>
+                      {isClockedIn && (
                         <Button
                           fullWidth
-                          variant="contained"
-                          color={isClockedIn ? 'error' : isOnApprovedLeave ? 'warning' : 'success'}
-                          disabled={actionLoading || (isOnApprovedLeave && !isClockedIn)}
-                          onClick={() => {
-                            if (isOnApprovedLeave && !isClockedIn) {
-                              enqueueSnackbar(`🚫 Clock-In Disabled: You are currently on Approved ${activeApprovedLeave?.type || 'Annual'} Leave (${activeApprovedLeave?.startDate} to ${activeApprovedLeave?.endDate}). Duty assigned to relief officer ${activeApprovedLeave?.reliefOfficer || 'Reliever'}.`, { variant: 'warning' });
-                              return;
-                            }
-                            openPunchModal(isClockedIn ? 'OUT' : 'IN');
-                          }}
-                          startIcon={actionLoading ? <CircularProgress size={18} color="inherit" /> : isClockedIn ? <Stop /> : isOnApprovedLeave ? <Lock sx={{ color: '#fff !important' }} /> : <PlayArrow />}
-                          sx={{
-                            fontWeight: 800,
-                            textTransform: 'none',
-                            borderRadius: 2,
-                            py: 1,
-                            ...(isOnApprovedLeave && !isClockedIn ? {
-                              bgcolor: '#d97706 !important',
-                              color: '#ffffff !important',
-                              cursor: 'not-allowed',
-                              pointerEvents: 'auto !important'
-                            } : {})
-                          }}
+                          variant="outlined"
+                          color={savedHandoverId ? 'success' : 'primary'}
+                          startIcon={<Assignment />}
+                          onClick={handleOpenStandaloneHandover}
+                          sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2, py: 0.7 }}
                         >
-                          {actionLoading ? 'Processing...' : isClockedIn ? 'Clock Out Now' : isOnApprovedLeave ? '🔒 Locked (On Approved Leave)' : 'Clock In Now'}
+                          {savedHandoverId ? `Edit Handover (${savedHandoverId})` : 'Write Shift Handover'}
                         </Button>
-                      </span>
-                    </Tooltip>
+                      )}
+                    </Stack>
                   </Grid>
                 </Grid>
               </Box>
@@ -1976,16 +2165,83 @@ export const BiometricAttendanceClock: React.FC = () => {
             <Chip size="small" label="ON CAMPUS" color="success" sx={{ height: 20, fontSize: '0.62rem', fontWeight: 800 }} />
           </Paper>
 
-          <TextField
-            label="Shift Notes / Handover Remark (Optional)"
-            fullWidth
-            size="small"
-            multiline
-            rows={2}
-            value={clockNote}
-            onChange={e => setClockNote(e.target.value)}
-            placeholder="Add any handover notes or remarks..."
-          />
+          {confirmModal.type === 'IN' ? (
+            <Box>
+              <Typography variant="subtitle2" fontWeight={800} color={PRIMARY} sx={{ mb: 1 }}>
+                Incoming Handover Notes from Previous Shift
+              </Typography>
+              {loadingHandoverData ? (
+                <Box sx={{ py: 2, textAlign: 'center' }}><CircularProgress size={20} /></Box>
+              ) : incomingHandovers.length === 0 ? (
+                <Alert severity="success" sx={{ borderRadius: 2 }}>
+                  No pending handover notes from the previous shift — ready to clock in.
+                </Alert>
+              ) : (
+                <Stack spacing={1.2} sx={{ maxHeight: 240, overflowY: 'auto' }}>
+                  {incomingHandovers.map((h: any) => (
+                    <Box key={h.id} sx={{ p: 1.4, borderRadius: 2, bgcolor: '#eff6ff', border: '1px solid #bfdbfe' }}>
+                      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.6 }}>
+                        <Typography variant="caption" fontWeight={800} color="#1e3a8a">
+                          From: {h.staffName} ({h.role}) · {h.clockIn} → {h.clockOut}
+                        </Typography>
+                        <Button
+                          size="small"
+                          variant={speakingNoteId === h.id ? 'contained' : 'outlined'}
+                          color={speakingNoteId === h.id ? 'error' : 'primary'}
+                          startIcon={<VolumeUp sx={{ fontSize: 14 }} />}
+                          onClick={() => handleToggleBioReadAloud(h.id, `Handover note from ${h.staffName}. ${h.handoverNote}`, h.handoverAudioUrl)}
+                          sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.68rem', py: 0.2, px: 0.9 }}
+                        >
+                          {speakingNoteId === h.id ? 'Stop' : h.handoverAudioUrl ? 'Play Voice Note' : 'Listen (NG)'}
+                        </Button>
+                      </Stack>
+                      <Typography variant="body2" sx={{ whiteSpace: 'pre-line', fontSize: '0.78rem', bgcolor: '#fff', p: 1, borderRadius: 1.5 }}>
+                        {h.handoverNote}
+                      </Typography>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
+            </Box>
+          ) : (
+            <Box>
+              {savedHandoverId && (
+                <Alert severity="success" sx={{ mb: 1.5, borderRadius: 2, py: 0.4 }}>
+                  <Typography variant="caption" fontWeight={800}>
+                    ✓ Saved Shift Handover Linked — ID: {savedHandoverId}
+                  </Typography>
+                </Alert>
+              )}
+              <Stack direction="row" spacing={1} sx={{ mb: 1.2 }}>
+                <Button
+                  size="small"
+                  variant="contained"
+                  color={isDictating ? 'error' : 'success'}
+                  startIcon={isTranscribing ? <CircularProgress size={14} color="inherit" /> : isDictating ? <MicOff /> : <Mic />}
+                  disabled={isTranscribing}
+                  onClick={handleToggleBioMic}
+                  sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+                >
+                  {isTranscribing ? 'Transcribing...' : isDictating ? 'Listening... Tap When Done' : 'Tap to Speak (Voice-to-Text)'}
+                </Button>
+              </Stack>
+              {loadingHandoverData ? (
+                <Box sx={{ py: 2, textAlign: 'center' }}><CircularProgress size={20} /></Box>
+              ) : (
+                <TextField
+                  label="Auto-Generated Shift Activity & Handover Report (Editable)"
+                  fullWidth
+                  size="small"
+                  multiline
+                  minRows={5}
+                  maxRows={10}
+                  value={clockNote}
+                  onChange={e => setClockNote(e.target.value)}
+                  placeholder="Speak or type handover remarks..."
+                />
+              )}
+            </Box>
+          )}
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
           <Button onClick={() => setConfirmModal({ open: false, type: 'IN' })} variant="outlined" sx={{ borderRadius: 2 }}>
@@ -1995,10 +2251,81 @@ export const BiometricAttendanceClock: React.FC = () => {
             onClick={confirmModal.type === 'IN' ? handleClockIn : handleClockOut}
             variant="contained"
             color={confirmModal.type === 'IN' ? 'success' : 'error'}
-            disabled={actionLoading}
+            disabled={actionLoading || isTranscribing}
             sx={{ fontWeight: 800, borderRadius: 2, px: 3 }}
           >
-            {actionLoading ? 'Processing...' : confirmModal.type === 'IN' ? 'Confirm Arrival & Clock In' : 'Confirm Departure & Clock Out'}
+            {actionLoading
+              ? 'Processing...'
+              : confirmModal.type === 'IN'
+              ? (incomingHandovers.length > 0 ? 'Acknowledge & Clock In' : 'Confirm Arrival & Clock In')
+              : 'Submit Handover & Clock Out'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ── Standalone Write Shift Handover Modal (Saves Handover ID to Active Shift) ── */}
+      <Dialog
+        open={handoverModalOpen}
+        onClose={() => setHandoverModalOpen(false)}
+        maxWidth="sm"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 900, color: PRIMARY, display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Assignment color="primary" />
+          Write Shift Handover Note
+        </DialogTitle>
+        <DialogContent dividers>
+          {savedHandoverId && (
+            <Alert severity="success" sx={{ mb: 1.5, borderRadius: 2 }}>
+              Handover linked to your active shift — <strong>ID: {savedHandoverId}</strong>. When you clock out, this handover will automatically be attached.
+            </Alert>
+          )}
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.2 }}>
+            Prepare your handover report anytime during your shift. Tap the green microphone button to dictate by voice, or edit directly below.
+          </Typography>
+          <Stack direction="row" spacing={1} sx={{ mb: 1.2 }}>
+            <Button
+              size="small"
+              variant="contained"
+              color={isDictating ? 'error' : 'success'}
+              startIcon={isTranscribing ? <CircularProgress size={14} color="inherit" /> : isDictating ? <MicOff /> : <Mic />}
+              disabled={isTranscribing}
+              onClick={handleToggleBioMic}
+              sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+            >
+              {isTranscribing ? 'Transcribing...' : isDictating ? 'Listening... Tap When Done' : 'Tap to Speak (Voice-to-Text)'}
+            </Button>
+          </Stack>
+          {loadingHandoverData ? (
+            <Box sx={{ py: 3, textAlign: 'center' }}><CircularProgress size={22} /></Box>
+          ) : (
+            <TextField
+              label="Shift Handover Report (Editable)"
+              fullWidth
+              size="small"
+              multiline
+              minRows={6}
+              maxRows={12}
+              value={clockNote}
+              onChange={e => setClockNote(e.target.value)}
+              placeholder="Write or dictate your shift handover note..."
+            />
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setHandoverModalOpen(false)} variant="outlined" sx={{ borderRadius: 2 }}>
+            Cancel
+          </Button>
+          <Button
+            onClick={handleSaveStandaloneHandover}
+            variant="contained"
+            color="primary"
+            disabled={savingHandover || isTranscribing}
+            startIcon={savingHandover ? <CircularProgress size={16} color="inherit" /> : <Assignment />}
+            sx={{ fontWeight: 800, borderRadius: 2, px: 3 }}
+          >
+            {savingHandover ? 'Saving...' : savedHandoverId ? 'Update Shift Handover' : 'Save Handover Note'}
           </Button>
         </DialogActions>
       </Dialog>

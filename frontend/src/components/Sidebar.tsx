@@ -372,6 +372,15 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
               path: '/ipd/emergency',
             },
             {
+              text: 'General Ward',
+              icon: <Bed />,
+              path: '/ipd/general',
+              children: [
+                { text: 'Active General Beds', path: '/ipd/general' },
+                { text: 'General Rounds & Notes', path: '/ipd/general/notes' },
+              ],
+            },
+            {
               text: 'Medical Ward',
               icon: <LocalHospital />,
               path: '/ipd/medical',
@@ -425,6 +434,15 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
                 // { text: 'Pediatric Telemetry & O2', path: '/ipd/paediatric/monitors' },
                 // { text: 'Pediatric Dosing & Meds', path: '/ipd/paediatric/meds' },
                 { text: 'Pediatric Rounds & Notes', path: '/ipd/paediatric/notes' },
+              ],
+            },
+            {
+              text: 'Maternity Ward',
+              icon: <LocalHospital />,
+              path: '/ipd/maternity',
+              children: [
+                { text: 'Active Maternity Beds', path: '/ipd/maternity' },
+                { text: 'Maternity Rounds & Notes', path: '/ipd/maternity/notes' },
               ],
             },
           ],
@@ -498,7 +516,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
           moduleKey: 'PHARMACY',
           children: [
             { text: 'Prescription Queue', icon: <LocalPharmacy />, path: '/pharmacy/queue' },
-            { text: 'Medication Catalog', icon: <Inventory />, path: '/pharmacy/catalog' },
+            { text: 'Central Medication Catalogue', icon: <Inventory />, path: '/inventory/master/catalogue' },
             { text: 'Safety & Narcotics Log', icon: <Shield />, path: '/pharmacy/safety' },
             { text: 'Operations & Finance', icon: <BarChart />, path: '/pharmacy/operations' },
             { text: 'External Integrations', icon: <PlusOne />, path: '/pharmacy/integrations' },
@@ -702,7 +720,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
             { text: 'Monthly Capitation', icon: <LocalAtm />, path: '/insurance-portal/capitation' },
             { text: 'Monthly Fee-For-Service (FFS)', icon: <Receipt />, path: '/insurance-portal/fee-for-service' },
             { text: 'Authorization Codes & Bill Chart', icon: <Assignment />, path: '/insurance-portal/authorizations' },
-            { text: 'Accredited Hospital Units', icon: <Business />, path: '/insurance-portal/accredited-units' },
+            // { text: 'Accredited Hospital Units', icon: <Business />, path: '/insurance-portal/accredited-units' }, // Superseded by Tariffs & Code Master
             { text: 'Insurance Audit & Receipts', icon: <Assessment />, path: '/insurance-portal/audit' },
             { text: 'Tariffs & Code Master', icon: <Description />, path: '/insurance-portal/tariffs' },
           ],
@@ -1394,6 +1412,15 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       return true;
     }
 
+    // Strictly hide Laboratory and Pathology modules & sub-pages from pure Pharmacy roles
+    if (isPharmacist && !isSuperAdmin && !isLabStaff && (
+      item.path === '/pathology' || item.path?.startsWith('/pathology') ||
+      item.path === '/lims' || item.path?.startsWith('/lims') ||
+      item.path === '/lab' || item.path?.startsWith('/lab')
+    )) {
+      return false;
+    }
+
     // Accounts with pharmacy roles can always access Pharmacy Dispensary and Pharmacy Inventory module pages
     if (isPharmacist && (
       item.path === '/pharmacy' || item.path?.startsWith('/pharmacy') ||
@@ -1594,15 +1621,10 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
       }
     }
 
-    // Special condition for OPD Page for Nurses:
-    // Nurses are hidden from OPD by default except if an OPD consultation has been assigned to them (e.g. no doctor available)
-    if (item.path === '/opd') {
-      const isNurseUser = !isDoctorUser && !isSuperAdmin && (user.role?.toUpperCase() === 'NURSE' || user.roles?.includes('NURSE') || (userDesignation || '').toLowerCase().includes('nurse'));
+    // Allow Nurses direct access to Outpatient Care (OPD) & Queue Tracker for emergency / doctor-cover consultations
+    if (item.path === '/opd' || item.path === '/queues') {
+      const isNurseUser = !isDoctorUser && !isSuperAdmin && (user.role?.toUpperCase() === 'NURSE' || user.roles?.includes('NURSE') || (userDesignation || '').toLowerCase().includes('nurse') || (userDesignation || '').toLowerCase().includes('matron'));
       if (isNurseUser) {
-        const hasAssignedOPD = (user as any)?.hasAssignedOPD || localStorage.getItem('nurse_opd_assigned') === 'true';
-        if (!hasAssignedOPD) {
-          return false;
-        }
         return true;
       }
     }

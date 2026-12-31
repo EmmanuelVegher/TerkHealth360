@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { assetUrl } from '../utils/assetUrl';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../services/api';
-import { TreatmentChartPrintTemplate } from '../components/TreatmentChartPrintTemplate';
 import {
   Container, Typography, Paper, Grid, Button, Dialog, DialogTitle,
   DialogContent, DialogActions, Box, Avatar, Stack, Chip, Divider,
@@ -814,7 +813,80 @@ const PatientDetail = () => {
   };
 
   const handlePrintCard = () => {
-    window.print();
+    if (!patient) return;
+    const cardFullName = `${patient.firstName || ''} ${patient.middleName || ''} ${patient.lastName || ''}`.replace(/\s+/g, ' ').trim();
+    const mrn = patient.patientNumber || 'N/A';
+    const gender = patient.gender || 'N/A';
+    const insName = patient.insurancePolicy?.provider?.name || 'Self Payer';
+    const phoneNum = patient.telecoms?.find((t: any) => t.system === 'phone')?.value || 'N/A';
+    const logoUrl = assetUrl('/hospital-logo.png');
+    const photoHtml = patient.photoUrl
+      ? `<img src="${patient.photoUrl}" style="width:62px;height:62px;border-radius:50%;object-fit:cover;border:2.5px solid #ffffff;" />`
+      : `<div style="width:62px;height:62px;border-radius:50%;background:rgba(255,255,255,0.22);border:2.5px solid #ffffff;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800;color:#ffffff;">${(patient.firstName?.[0] || 'P').toUpperCase()}</div>`;
+
+    const win = window.open('', '_blank', 'width=540,height=420');
+    if (!win) {
+      window.alert('Pop-up blocked — please allow pop-ups in your browser to print the Patient ID Card.');
+      return;
+    }
+    win.document.write(`<!DOCTYPE html>
+<html>
+<head>
+  <title>Patient ID Card — ${mrn}</title>
+  <style>
+    @page { size: 85.6mm 54mm; margin: 0; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { margin: 0; padding: 24px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; justify-content: center; align-items: center; background: #f1f5f9; }
+    @media print { body { padding: 0; background: #ffffff; } }
+    .id-card {
+      width: 85.6mm; min-height: 54mm; padding: 12px 14px; border-radius: 10px;
+      background: linear-gradient(135deg, #1e2a78 0%, #162068 100%);
+      color: #ffffff; display: flex; flex-direction: column; justify-content: space-between;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.18);
+    }
+    .header { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid rgba(255,255,255,0.2); padding-bottom: 6px; }
+    .header img { width: 22px; height: 22px; border-radius: 4px; background: #fff; padding: 2px; object-fit: contain; }
+    .hosp-name { font-size: 9.5px; font-weight: 800; letter-spacing: 0.06em; }
+    .body { display: flex; align-items: center; gap: 12px; margin: 10px 0; }
+    .name { font-size: 13px; font-weight: 800; margin-bottom: 2px; }
+    .meta { font-size: 9.5px; color: rgba(255,255,255,0.88); line-height: 1.45; }
+    .mrn-mono { font-family: monospace; font-weight: 700; }
+    .barcode-wrap { display: flex; flex-direction: column; align-items: center; margin-top: 4px; }
+    .bars { display: flex; gap: 2px; height: 22px; background: #ffffff; padding: 2px 8px; border-radius: 3px; align-items: stretch; }
+    .bar { background: #000000; }
+    .mrn-code { font-family: monospace; font-size: 9px; letter-spacing: 0.18em; font-weight: 700; margin-top: 3px; }
+  </style>
+</head>
+<body>
+  <div class="id-card">
+    <div class="header">
+      <img src="${logoUrl}" onerror="this.style.display='none'" />
+      <div class="hosp-name">FAITH FOUNDATION MISSION HOSPITAL, NSUKKA</div>
+    </div>
+    <div class="body">
+      ${photoHtml}
+      <div>
+        <div class="name">${cardFullName}</div>
+        <div class="meta mrn-mono">MRN: ${mrn}</div>
+        <div class="meta">Sex: ${gender} &bull; Phone: ${phoneNum}</div>
+        <div class="meta">Insurance: ${insName}</div>
+      </div>
+    </div>
+    <div class="barcode-wrap">
+      <div class="bars">
+        <div class="bar" style="width:2px"></div><div class="bar" style="width:4px"></div><div class="bar" style="width:2px"></div>
+        <div class="bar" style="width:5px"></div><div class="bar" style="width:1px"></div><div class="bar" style="width:3px"></div>
+        <div class="bar" style="width:4px"></div><div class="bar" style="width:2px"></div><div class="bar" style="width:5px"></div>
+        <div class="bar" style="width:2px"></div><div class="bar" style="width:3px"></div><div class="bar" style="width:2px"></div>
+        <div class="bar" style="width:4px"></div><div class="bar" style="width:1px"></div><div class="bar" style="width:3px"></div>
+      </div>
+      <div class="mrn-code">${mrn}</div>
+    </div>
+  </div>
+  <script>window.onload = function() { setTimeout(function() { window.print(); }, 250); };</script>
+</body>
+</html>`);
+    win.document.close();
   };
 
   if (loading) return <Container sx={{ py: 4 }}><Typography>Loading Patient Profile...</Typography></Container>;
@@ -888,9 +960,6 @@ const PatientDetail = () => {
           </Button>
           <Button startIcon={<CalendarToday />} variant="contained" color="primary" onClick={() => navigate('/appointments', { state: { preselectedPatient: patient } })}>
             Book Next Appointment
-          </Button>
-          <Button startIcon={<Print />} variant="outlined" color="primary" onClick={() => window.print()}>
-            Print Treatment Chart
           </Button>
         </Stack>
       </Box>
@@ -1888,9 +1957,7 @@ const PatientDetail = () => {
           <RegistrationPrintTemplate patient={patient} encounter={printEncounter.data} />
         ) : printEncounter?.type === 'CLINICAL' ? (
           <EncounterPrintTemplate encounter={printEncounter.data} patient={patient} />
-        ) : (
-          <TreatmentChartPrintTemplate patient={patient} />
-        )}
+        ) : null}
       </Box>
     </Container>
   );

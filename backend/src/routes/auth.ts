@@ -1775,4 +1775,175 @@ router.post('/biometric/login', async (req: Request, res: Response) => {
   }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// SHARED-WORKSTATION 1-CLICK USER SWITCHER (Clocked-In Same-Department Staff Only)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// GET /api/auth/shift-colleagues — Lists ONLY actively clocked-in colleagues in the same unit
+router.get('/shift-colleagues', authMiddleware, async (req: any, res: Response) => {
+  try {
+    const currentUser = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: {
+        staff: true,
+        departments: { include: { department: true } },
+      },
+    });
+    if (!currentUser) {
+      return res.status(401).json({ success: false, message: 'User session not found' });
+    }
+
+    const { getActiveClockedInColleaguesForSwitch } = await import('./hr.js');
+    const deptNames = (currentUser.departments || [])
+      .map((ud) => ud.department?.name || '')
+      .filter(Boolean);
+
+    const result = await getActiveClockedInColleaguesForSwitch({
+      currentUserId: currentUser.id,
+      currentRole: currentUser.role,
+      currentRoles: req.user.roles || [currentUser.role],
+      currentDeptNames: deptNames,
+      currentStaffDept: currentUser.staff?.department || '',
+    });
+
+    res.json({
+      success: true,
+      data: result.colleagues,
+      currentDepartment: result.currentDepartment,
+      isAdmin: result.isAdmin,
+    });
+  } catch (err: any) {
+    console.error('[Auth] Failed to fetch shift colleagues:', err);
+    res.status(500).json({ success: false, message: 'Failed to load clocked-in shift colleagues.' });
+  }
+});
+
+// POST /api/auth/quick-switch — 1-Click switch to an actively clocked-in colleague in the same unit
+router.post('/quick-switch', authMiddleware, async (req: any, res: Response) => {
+  try {
+    const { targetUserId } = req.body || {};
+    if (!targetUserId || typeof targetUserId !== 'string') {
+      return res.status(400).json({ success: false, message: 'targetUserId is required.' });
+    }
+
+    const currentUser = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: {
+        staff: true,
+        departments: { include: { department: true } },
+      },
+    });
+    if (!currentUser) {
+      return res.status(401).json({ success: false, message: 'Current user session not found.' });
+    }
+
+    // Re-verify on the server that the target is actively clocked in and permitted for this unit
+    const { getActiveClockedInColleaguesForSwitch } = await import('./hr.js');
+    const deptNames = (currentUser.departments || [])
+      .map((ud) => ud.department?.name || '')
+      .filter(Boolean);
+
+    const { colleagues } = await getActiveClockedInColleaguesForSwitch({
+      currentUserId: currentUser.id,
+      currentRole: currentUser.role,
+      currentRoles: req.user.roles || [currentUser.role],
+      currentDeptNames: deptNames,
+      currentStaffDept: currentUser.staff?.department || '',
+    });
+
+    const allowedTarget = colleagues.find((c) => c.userId === targetUserId);
+    if (!allowedTarget) {
+      return res.status(403).json({
+        success: false,
+        message: 'You can only switch to a colleague in your unit who is currently clocked in on shift.',
+      });
+    }
+
+    const targetUser = await prisma.user.findUnique({
+      where: { id: targetUserId },
+      include: { patient: true, staff: true },
+    });
+    if (!targetUser || !targetUser.isActive) {
+      return res.status(404).json({ success: false, message: 'Target staff account is inactive or not found.' });
+    }
+
+    const { roles, permissions } = await getSafeUserRolesAndPermissions(targetUser.id, targetUser.role);
+    const userDepartments = await prisma.userDepartment.findMany({
+      where: { userId: targetUser.id },
+      include: { department: true },
+    });
+    const departments = userDepartments.map((ud) => ({
+      id: ud.department.id,
+      name: ud.department.name,
+      code: ud.department.code,
+    }));
+
+    const token = jwt.sign(
+      { userId: targetUser.id, role: targetUser.role, roles, permissions },
+      process.env.JWT_SECRET!,
+      { expiresIn: (process.env.JWT_EXPIRES_IN || '8h') as any }
+    );
+    const refreshToken = jwt.sign(
+      { userId: targetUser.id },
+      process.env.REFRESH_TOKEN_SECRET!,
+      { expiresIn: (process.env.REFRESH_TOKEN_EXPIRES_IN || '7d') as any }
+    );
+
+    await prisma.refreshToken
+      .create({
+        data: {
+          token: refreshToken,
+          userId: targetUser.id,
+          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        },
+      })
+      .catch(() => {});
+
+    // Silent audit log for full medico-legal traceability
+    await logAudit({
+      userId: targetUser.id,
+      action: 'auth.quick_switch',
+      resourceType: 'User',
+      resourceId: targetUser.id,
+      changes: {
+        fromUserId: currentUser.id,
+        fromUsername: currentUser.username,
+        fromName: `${currentUser.staff?.firstName || ''} ${currentUser.staff?.lastName || ''}`.trim() || currentUser.username,
+        toUserId: targetUser.id,
+        toUsername: targetUser.username,
+        toName: allowedTarget.name,
+        department: allowedTarget.department,
+      },
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+
+    res.json({
+      success: true,
+      token,
+      refreshToken,
+      switchedTo: allowedTarget.name,
+      user: {
+        id: targetUser.id,
+        username: targetUser.username,
+        email: targetUser.email,
+        role: targetUser.role,
+        roles,
+        permissions,
+        departments,
+        firstName: targetUser.staff?.firstName || targetUser.patient?.firstName || targetUser.username,
+        lastName: targetUser.staff?.lastName || targetUser.patient?.lastName || '',
+        twoFactorEnabled: targetUser.twoFactorEnabled,
+        twoFactorType: targetUser.twoFactorType,
+        profilePicture: targetUser.profilePicture,
+        designation: targetUser.staff?.designation || targetUser.role,
+        staffId: targetUser.staff?.id || '',
+      },
+    });
+  } catch (err: any) {
+    console.error('[Auth] Quick switch error:', err);
+    res.status(500).json({ success: false, message: 'Failed to switch user profile.' });
+  }
+});
+
 export default router;

@@ -79,12 +79,12 @@ export const DirectMessageAlertListener: React.FC = () => {
 
   const storageKey = user?.id ? `hms_dm_alerted_${user.id}` : '';
 
-  // Load session-acknowledged IDs when user changes (cleared on new browser login session)
+  // Load persisted acknowledged IDs for this user (survives logout/login)
   useEffect(() => {
     alertedIdsRef.current = new Set();
     if (!storageKey) return;
     try {
-      const saved = JSON.parse(sessionStorage.getItem(storageKey) || '[]');
+      const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
       if (Array.isArray(saved)) {
         saved.forEach((id) => alertedIdsRef.current.add(String(id)));
       }
@@ -97,7 +97,7 @@ export const DirectMessageAlertListener: React.FC = () => {
     ids.forEach((id) => alertedIdsRef.current.add(String(id)));
     if (storageKey) {
       try {
-        sessionStorage.setItem(storageKey, JSON.stringify(Array.from(alertedIdsRef.current).slice(-200)));
+        localStorage.setItem(storageKey, JSON.stringify(Array.from(alertedIdsRef.current).slice(-200)));
       } catch {
         // ignore
       }

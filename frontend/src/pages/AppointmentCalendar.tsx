@@ -12,6 +12,7 @@ import {
 } from '@mui/icons-material';
 import { api } from '../services/api';
 import { useSnackbar } from 'notistack';
+import { useAuth } from '../contexts/AuthContext';
 
 interface PatientOption {
   id: string;
@@ -30,6 +31,11 @@ interface StaffOption {
 const AppointmentCalendar = () => {
   const location = useLocation();
   const { enqueueSnackbar } = useSnackbar();
+  const { user } = useAuth();
+  const canBookAppointments = (() => {
+    const roleStr = `${user?.role || ''} ${(user as any)?.designation || ''}`.toLowerCase();
+    return /(doctor|physician|consultant|surgeon|registrar|medical_officer|nurse|matron|midwi)/.test(roleStr);
+  })();
   const [appointments, setAppointments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [sourceFilter, setSourceFilter] = useState<'ALL' | 'HOSPITAL' | 'SPECIALTY_CLINIC'>('ALL');
@@ -277,14 +283,17 @@ const AppointmentCalendar = () => {
     <Box>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2.5, flexWrap: 'wrap', gap: 1.5 }}>
         <Typography variant="h4" fontWeight={800}>Appointments Scheduler</Typography>
-        <Stack direction="row" spacing={1.5}>
-          <Button variant="outlined" startIcon={<Block />} onClick={() => setOpenBlock(true)}>
-            Block Provider Leave
-          </Button>
-          <Button variant="contained" startIcon={<Add />} onClick={handleOpenBook}>
-            Book Appointment
-          </Button>
-        </Stack>
+        {/* Only Doctor and Nurse roles can block provider leave or book appointments; all other roles view read-only */}
+        {canBookAppointments && (
+          <Stack direction="row" spacing={1.5}>
+            <Button variant="outlined" startIcon={<Block />} onClick={() => setOpenBlock(true)}>
+              Block Provider Leave
+            </Button>
+            <Button variant="contained" startIcon={<Add />} onClick={handleOpenBook}>
+              Book Appointment
+            </Button>
+          </Stack>
+        )}
       </Box>
 
       {/* Filter & Search Bar */}

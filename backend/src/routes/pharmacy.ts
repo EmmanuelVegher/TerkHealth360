@@ -1070,6 +1070,10 @@ router.get('/ward-medications', async (req, res, next) => {
         .reduce((sum, b) => sum + (b.currentQuantity || 0), 0);
 
       const totalStock = batches.reduce((sum, b) => sum + (b.currentQuantity || 0), 0);
+      const packQty = Math.max(1, Number((item as any).unitsPerPack || 1));
+      const canSplit = Boolean((item as any).allowSplitDispensing) && packQty > 1;
+      const packPrice = Number(item.price) || 0;
+      const perUnitPrice = canSplit ? Math.round((packPrice / packQty) * 100) / 100 : packPrice;
 
       return {
         id: item.id,
@@ -1079,14 +1083,19 @@ router.get('/ward-medications', async (req, res, next) => {
         category: item.classification || 'General',
         route: 'Oral',
         dosageForm: item.dosageForm || 'Tablet',
+        uom: item.unitOfMeasure || 'Unit',
+        unitsPerPack: packQty,
+        allowSplitDispensing: canSplit,
+        baseDispensingUnit: (item as any).baseDispensingUnit || (canSplit ? 'Tablet' : (item.unitOfMeasure || 'Unit')),
         stockQty: dispensaryStock,
         dispensaryStock,
         centralStoreStock,
         totalStock: totalStock > 0 ? totalStock : (item.stockLeft || 0),
-        inStock: dispensaryStock > 0,
+        inStock: dispensaryStock > 0 || totalStock > 0 || (item.stockLeft || 0) > 0,
         isExternal: false,
         isPharmacyItem: true,
-        unitPrice: Number(item.price) || 0,
+        packPrice,
+        unitPrice: perUnitPrice,
         batches: item.batches,
       };
     });

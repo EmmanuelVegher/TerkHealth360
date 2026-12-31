@@ -24,6 +24,8 @@ import {
 } from 'recharts';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
+import { ClinicalChartsHub } from '../components/ClinicalChartsHub';
+import { TreatmentChartPrintTemplate } from '../components/TreatmentChartPrintTemplate';
 import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
 import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import PatientLongitudinal from './clinics/PatientLongitudinal';
@@ -221,6 +223,15 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
   const [loadingEMR, setLoadingEMR] = useState(false);
   const [labOrders, setLabOrders] = useState<any[]>([]);
   const [extResultTarget, setExtResultTarget] = useState<ExternalLabReferralTarget | null>(null);
+  const [printingTreatmentChart, setPrintingTreatmentChart] = useState(false);
+
+  const handlePrintTreatmentChart = () => {
+    setPrintingTreatmentChart(true);
+    setTimeout(() => {
+      window.print();
+      setTimeout(() => setPrintingTreatmentChart(false), 500);
+    }, 150);
+  };
   const [radOrders, setRadOrders] = useState<any[]>([]);
   const [patientAppointments, setPatientAppointments] = useState<any[]>([]);
   const [appointmentClinicFilter, setAppointmentClinicFilter] = useState<string>('ALL');
@@ -1390,10 +1401,22 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                   <Button
                     variant="contained"
                     startIcon={<Print />}
-                    onClick={() => window.print()}
+                    onClick={() => {
+                      setPrintingTreatmentChart(false);
+                      setTimeout(() => window.print(), 80);
+                    }}
                     sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.8, bgcolor: '#0f172a' }}
                   >
                     Print EMR Summary
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    color="primary"
+                    startIcon={<Print />}
+                    onClick={handlePrintTreatmentChart}
+                    sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.65, fontSize: '0.78rem' }}
+                  >
+                    Print Treatment Chart
                   </Button>
                   <Button
                     variant="outlined"
@@ -1723,6 +1746,17 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
               {/* ── TAB 1: LONGITUDINAL VITALS & TRIAGE HISTORY ─────────────── */}
               {activeTab === 1 && (
                 <Stack spacing={2.5}>
+                  {/* Official Faith Foundation 7-Tab Clinical Charts & Referral Suite (Vitals, Fluid I/O, Sugar, Insulin, Oxygen, Treatments, Referrals) */}
+                  {(emrData?.patient?.id || selectedPat?.id) && (
+                    <ClinicalChartsHub
+                      patientId={emrData?.patient?.id || selectedPat?.id}
+                      patientName={`${(emrData?.patient || selectedPat)?.firstName || ''} ${(emrData?.patient || selectedPat)?.lastName || ''}`.trim()}
+                      patientNumber={(emrData?.patient || selectedPat)?.patientNumber}
+                      defaultTab="vitals"
+                      defaultUnit="OUTPATIENT"
+                    />
+                  )}
+
                   {/* Tab Header */}
                   <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, flexDirection: { xs: 'column', sm: 'row' }, gap: 1 }}>
                     <Box>
@@ -4269,6 +4303,24 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
           if (selectedPat?.id) loadEMR(selectedPat.id, true);
         }}
       />
+
+      {/* Dedicated Treatment Chart Print Template (Printed ONLY when clicking Print Treatment Chart) */}
+      {printingTreatmentChart && (emrData?.patient || selectedPat) && (
+        <Box
+          sx={{
+            display: 'none',
+            '@media print': {
+              display: 'block !important',
+              position: 'fixed',
+              inset: 0,
+              zIndex: 99999,
+              bgcolor: '#ffffff',
+            },
+          }}
+        >
+          <TreatmentChartPrintTemplate patient={emrData?.patient || selectedPat} />
+        </Box>
+      )}
     </Box>
   );
 };

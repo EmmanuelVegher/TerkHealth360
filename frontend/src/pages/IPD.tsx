@@ -22,8 +22,10 @@ import {
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import { ClinicalChartsHubDialog, ClinicalChartTabKey } from '../components/ClinicalChartsHub';
 import { calculateRxQuantityAndCost } from '../utils/rxCalculator';
 import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
+import { extractPatientAgeAndWeight } from '../utils/patientDemographics';
 import { useNavigate, useParams } from 'react-router-dom';
 import { QuickAppointmentModal } from '../components/QuickAppointmentModal';
 import { TerminologyAutocomplete } from '../components/TerminologyAutocomplete';
@@ -50,6 +52,14 @@ const WARD_SUB_CATEGORIES = [
     description: 'Acute emergency stabilization, 24h triage observation & urgent admissions',
     color: '#f03e3e',
     badge: '24h High Priority',
+  },
+  {
+    slug: 'general',
+    categoryKey: 'GENERAL',
+    name: 'General Ward',
+    description: 'General inpatient ward admissions across all configured general ward wings',
+    color: '#2563eb',
+    badge: 'General IPD',
   },
   {
     slug: 'medical',
@@ -109,6 +119,21 @@ const WARD_SPECIALTY_DETAILS: Record<string, {
   gradient: string;
   kpis: (filtered: any[], wardStats: any[]) => Array<{ label: string; value: string; subtitle: string; icon: any; color: string }>;
 }> = {
+  general: {
+    heroTitle: '🛏️ General Ward Inpatient Census & Care',
+    heroSubtitle: 'General Inpatient Care · Multi-Unit General Ward Wings & Bed Management',
+    categoryTag: 'GENERAL WARD',
+    gradient: 'linear-gradient(135deg, #1d4ed8 0%, #2563eb 50%, #3b82f6 100%)',
+    kpis: (filtered, stats) => {
+      const totalBeds = stats.reduce((a, b) => a + b.total, 0) || 10;
+      return [
+        { label: 'Active General Beds', value: `${totalBeds} Beds`, subtitle: 'Department Capacity', icon: <LocalHospital />, color: '#2563eb' },
+        { label: 'Bed Occupancy', value: `${filtered.length} Admitted`, subtitle: 'General Inpatients', icon: <Healing />, color: '#e03131' },
+        { label: 'Beds Available', value: `${Math.max(0, totalBeds - filtered.length)} Free`, subtitle: 'Sanitized & Ready', icon: <CheckCircle />, color: '#2f9e44' },
+        { label: 'Avg Acuity Score', value: '2.8 (NEWS2)', subtitle: 'Routine Clinical Risk', icon: <Speed />, color: '#f59f00' },
+      ];
+    },
+  },
   medical: {
     heroTitle: '🩺 Medical Ward Inpatient Census & Care',
     heroSubtitle: 'Internal Medicine Inpatient Care · Acute Illnesses · Chronic Disease Telemetry & Observation',
@@ -601,6 +626,7 @@ const IPD = () => {
   const [presCart, setPresCart] = useState<any[]>([]);
   const [selectedMedId, setSelectedMedId] = useState('');
   const [medDose, setMedDose] = useState('1 tab');
+  const [medBrandName, setMedBrandName] = useState('');
   const [medFreq, setMedFreq] = useState('TDS (3x daily)');
   const [medDuration, setMedDuration] = useState('7 Days');
   const [medRoute, setMedRoute] = useState('Oral');
@@ -649,6 +675,7 @@ const IPD = () => {
   // ── Telemetry & Vitals Logging State ─────────────────────────────────────
   const [vitalsModalOpen, setVitalsModalOpen] = useState(false);
   const [vitalsTargetAdm, setVitalsTargetAdm] = useState<any | null>(null);
+  const [ipdVitalsChartTarget, setIpdVitalsChartTarget] = useState<{ id: string; name: string; patientNumber?: string; defaultTab?: ClinicalChartTabKey } | null>(null);
 
   // ── Physiotherapy Electronic Referral State ───────────────────────────────
   const [physioReferralOpen, setPhysioReferralOpen] = useState(false);
@@ -1305,8 +1332,20 @@ const IPD = () => {
     setAiLabRecs([]);
 
     try {
+      const aw = extractPatientAgeAndWeight({
+        birthDate: selectedAdm?.patient?.birthDate || emrSummary?.patient?.birthDate,
+        triageRecords: selectedAdm?.patient?.triageRecords || emrSummary?.triageRecords,
+        vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+      });
+      const patId = selectedAdm?.patientId || selectedAdm?.patient?.id;
       const [medRes, labRes] = await Promise.all([
-        api.post('/openmed/suggest-meds', { diagnosisCode: diagCode, chiefComplaint: complaintText }),
+        api.post('/openmed/suggest-meds', {
+          diagnosisCode: diagCode,
+          chiefComplaint: complaintText,
+          patientId: patId,
+          ageYears: aw.ageYears,
+          weightKg: aw.weightKg,
+        }),
         api.post('/openmed/suggest-labs', { diagnosisCode: diagCode, chiefComplaint: complaintText }),
       ]);
 
@@ -1740,30 +1779,40 @@ const IPD = () => {
                 />
               )}
               {isExternalRef && o.id && (
-                <Button
-                  size="small"
-                  variant="contained"
-                  onClick={() => setExtResultTarget({
-                    referralId: o.referralId || o.id,
-                    orderNumber: o.orderNumber,
-                    testName: items?.[0]?.testName || 'External Lab Investigation',
-                    referredTo: o.referredTo || 'External Laboratory',
-                    patientName: selectedAdm?.patient ? `${selectedAdm.patient.firstName || ''} ${selectedAdm.patient.lastName || ''}`.trim() : '',
-                    existingResult: items?.[0]?.resultSummary || o.resultSummary || '',
-                  })}
-                  sx={{
-                    bgcolor: isCompleted ? '#0284c7' : '#047857',
-                    '&:hover': { bgcolor: isCompleted ? '#0369a1' : '#065f46' },
-                    textTransform: 'none',
-                    fontWeight: 800,
-                    fontSize: '0.66rem',
-                    py: 0.2,
-                    px: 1.1,
-                    borderRadius: 1.5,
-                  }}
-                >
-                  {isCompleted ? 'Update Result' : 'Enter External Result'}
-                </Button>
+                isCompleted ? (
+                  <Chip
+                    label="🔒 Result Locked"
+                    size="small"
+                    color="success"
+                    variant="outlined"
+                    sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }}
+                  />
+                ) : (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    onClick={() => setExtResultTarget({
+                      referralId: o.referralId || o.id,
+                      orderNumber: o.orderNumber,
+                      testName: items?.[0]?.testName || 'External Lab Investigation',
+                      referredTo: o.referredTo || 'External Laboratory',
+                      patientName: selectedAdm?.patient ? `${selectedAdm.patient.firstName || ''} ${selectedAdm.patient.lastName || ''}`.trim() : '',
+                      existingResult: items?.[0]?.resultSummary || o.resultSummary || '',
+                    })}
+                    sx={{
+                      bgcolor: '#047857',
+                      '&:hover': { bgcolor: '#065f46' },
+                      textTransform: 'none',
+                      fontWeight: 800,
+                      fontSize: '0.66rem',
+                      py: 0.2,
+                      px: 1.1,
+                      borderRadius: 1.5,
+                    }}
+                  >
+                    Enter External Result
+                  </Button>
+                )
               )}
             </Box>
             <Typography variant="caption" color="text.secondary" fontWeight={600} display="block" sx={{ mt: 0.3 }}>
@@ -2453,11 +2502,18 @@ const IPD = () => {
     const stockQty = liveStock > 0 ? liveStock : Number(med.stockQty || med.quantityInStock || med.stock || 0);
     const isExt = Boolean(med.isExternal || !med.inStock && stockQty === 0);
     const calc = calculateRxQuantityAndCost(med, medDose, medFreq, medDuration);
+    const canonicalGeneric = med.genericName || med.name;
+    const customBrand = (medBrandName || med.brandName || '').trim();
+    const displayName = customBrand && customBrand.toLowerCase() !== String(canonicalGeneric || '').toLowerCase()
+      ? `${customBrand} (${canonicalGeneric})`
+      : (med.name || med.genericName);
     setPresCart(prev => [
       ...prev,
       {
         medId: isExt ? '' : med.id,
-        name: med.name || med.genericName,
+        name: displayName,
+        genericName: canonicalGeneric,
+        brandName: customBrand || undefined,
         type: isExt ? 'EXTERNAL' : 'CUSTOM',
         category: med.category || 'Ward Stock',
         dose: medDose,
@@ -2470,10 +2526,13 @@ const IPD = () => {
         quantityPrescribed: calc.quantityPrescribed,
         unitLabel: calc.unitLabel,
         unitPrice: isExt ? 0 : calc.estimatedCost,
-        rational: isExt ? 'External purchase / Ward Data Dictionary' : `${calc.quantityPrescribed} ${calc.unitLabel}(s) · Est. ₦${calc.estimatedCost.toLocaleString()}`,
+        rational: isExt
+          ? `External purchase / Ward Data Dictionary${customBrand ? ` · Generic: ${canonicalGeneric}` : ''}`
+          : `${calc.quantityPrescribed} ${calc.unitLabel}(s) · Est. ₦${calc.estimatedCost.toLocaleString()}`,
       }
     ]);
     setSelectedMedId('');
+    setMedBrandName('');
     enqueueSnackbar(
       isExt
         ? `Added ${med.name} to prescription cart (External Purchase)`
@@ -3749,6 +3808,19 @@ const IPD = () => {
                 <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.7)', display: 'block' }}>
                   IPD Case: {selectedAdm?.id ? `IPD-${selectedAdm.id.substring(0, 6).toUpperCase()}` : 'N/A'} · Ward: {selectedAdm?.bed?.ward?.name || 'Pending'} · Bed: {selectedAdm?.bed?.number || 'TBD'}
                 </Typography>
+                {(() => {
+                  const aw = extractPatientAgeAndWeight({
+                    birthDate: selectedAdm?.patient?.birthDate || emrSummary?.patient?.birthDate,
+                    triageRecords: selectedAdm?.patient?.triageRecords || emrSummary?.triageRecords,
+                    vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+                  });
+                  return (
+                    <Stack direction="row" spacing={0.8} sx={{ mt: 0.6 }} flexWrap="wrap">
+                      <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 20, fontSize: '0.67rem', fontWeight: 800, bgcolor: 'rgba(167,139,250,0.22)', color: '#ede9fe' }} />
+                      <Chip size="small" label={`Weight: ${aw.weightLabel}`} sx={{ height: 20, fontSize: '0.67rem', fontWeight: 800, bgcolor: aw.weightKg ? 'rgba(52,211,153,0.22)' : 'rgba(251,191,36,0.22)', color: aw.weightKg ? '#a7f3d0' : '#fde68a' }} />
+                    </Stack>
+                  );
+                })()}
               </Box>
             </Box>
 
@@ -4208,6 +4280,35 @@ const IPD = () => {
                             <Typography variant="caption" color="text.secondary">
                               Last Logged: {v.createdAt ? new Date(v.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Continuous Feed'}
                             </Typography>
+                            <Button
+                              variant="outlined"
+                              size="small"
+                              color="success"
+                              startIcon={<MonitorHeart />}
+                              onClick={() => selectedAdm?.patient?.id && setIpdVitalsChartTarget({
+                                id: selectedAdm.patient.id,
+                                name: `${selectedAdm.patient.firstName || ''} ${selectedAdm.patient.lastName || ''}`.trim(),
+                                patientNumber: selectedAdm.patient.patientNumber,
+                                defaultTab: 'vitals',
+                              })}
+                              sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+                            >
+                              Clinical Charts
+                            </Button>
+                            <Button
+                              variant="outlined"
+                              size="small"
+                              color="warning"
+                              onClick={() => selectedAdm?.patient?.id && setIpdVitalsChartTarget({
+                                id: selectedAdm.patient.id,
+                                name: `${selectedAdm.patient.firstName || ''} ${selectedAdm.patient.lastName || ''}`.trim(),
+                                patientNumber: selectedAdm.patient.patientNumber,
+                                defaultTab: 'referral',
+                              })}
+                              sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+                            >
+                              Referral Letter
+                            </Button>
                             <Button
                               variant="contained"
                               size="small"
@@ -4810,7 +4911,22 @@ const IPD = () => {
                             </Tooltip>
                           </Box>
                           <Typography variant="caption" color="text.secondary" display="block" mb={1.5}>
-                            Calculated for ICD-10: <strong>{effectiveAssessments.join(', ')}</strong>. Click "Add & Edit Dosing" to prescribe.
+                            Calculated for ICD-10: <strong>{effectiveAssessments.join(', ')}</strong>
+                            {(() => {
+                              const aw = extractPatientAgeAndWeight({
+                                birthDate: selectedAdm?.patient?.birthDate || emrSummary?.patient?.birthDate,
+                                triageRecords: selectedAdm?.patient?.triageRecords || emrSummary?.triageRecords,
+                                vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+                              });
+                              return (
+                                <>
+                                  {' · '}
+                                  <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 18, fontSize: '0.63rem', fontWeight: 800, bgcolor: '#ede9fe', color: '#5b21b6', mx: 0.3 }} />
+                                  <Chip size="small" label={`Weight: ${aw.weightLabel}`} sx={{ height: 18, fontSize: '0.63rem', fontWeight: 800, bgcolor: aw.weightKg ? '#dcfce7' : '#fef3c7', color: aw.weightKg ? '#166534' : '#92400e', mx: 0.3 }} />
+                                </>
+                              );
+                            })()}
+                            {' — Click "Add & Edit Dosing" to prescribe.'}
                           </Typography>
 
                       {aiLoadingMeds ? (
@@ -4839,6 +4955,15 @@ const IPD = () => {
                                             label={rec.priority}
                                             size="small"
                                             color={rec.priority === 'FIRST-LINE' ? 'primary' : rec.priority === 'ADJUNCT' ? 'info' : 'default'}
+                                            sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
+                                          />
+                                        )}
+                                        {rec.dosingBasis && (
+                                          <Chip
+                                            label={rec.dosingBasis}
+                                            size="small"
+                                            color="secondary"
+                                            variant="outlined"
                                             sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
                                           />
                                         )}
@@ -5005,6 +5130,17 @@ const IPD = () => {
                         <TextField label="Route" select fullWidth size="small" value={medRoute} onChange={e => setMedRoute(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
                           {ROUTE_OPTIONS.map(r => <MenuItem key={r} value={r}>{r}</MenuItem>)}
                         </TextField>
+                      </Grid>
+                      <Grid item xs={12}>
+                        <TextField
+                          label="Brand Name (Optional — Display alongside Canonical Generic Name)"
+                          placeholder="e.g. Rocephin, Augmentin, Emzor Paracetamol (Data Dictionary generic name is still saved for FHIR interoperability)"
+                          fullWidth
+                          size="small"
+                          value={medBrandName}
+                          onChange={e => setMedBrandName(e.target.value)}
+                          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                        />
                       </Grid>
                     </Grid>
 
@@ -6371,6 +6507,26 @@ const IPD = () => {
                 onChange={(e) => setVitalsForm({ ...vitalsForm, respiratoryRate: e.target.value })}
               />
             </Grid>
+            <Grid item xs={6}>
+              <TextField
+                label="Urine Output / Status"
+                placeholder="e.g. Normal, 400ml"
+                fullWidth
+                size="small"
+                value={(vitalsForm as any).urineOutput || ''}
+                onChange={(e) => setVitalsForm({ ...vitalsForm, urineOutput: e.target.value } as any)}
+              />
+            </Grid>
+            <Grid item xs={6}>
+              <TextField
+                label="Stool Status"
+                placeholder="e.g. Normal, Passed"
+                fullWidth
+                size="small"
+                value={(vitalsForm as any).stoolStatus || ''}
+                onChange={(e) => setVitalsForm({ ...vitalsForm, stoolStatus: e.target.value } as any)}
+              />
+            </Grid>
             <Grid item xs={12}>
               <TextField
                 select
@@ -7342,6 +7498,17 @@ const IPD = () => {
             loadPatientLabOrders(selectedAdm).then((compiled) => setPatientLabOrders(compiled || []));
           }
         }}
+      />
+
+      {/* Unified Patient Clinical Charts & Referral Suite Dialog */}
+      <ClinicalChartsHubDialog
+        open={Boolean(ipdVitalsChartTarget)}
+        onClose={() => setIpdVitalsChartTarget(null)}
+        patientId={ipdVitalsChartTarget?.id || null}
+        patientName={ipdVitalsChartTarget?.name}
+        patientNumber={ipdVitalsChartTarget?.patientNumber}
+        defaultTab={ipdVitalsChartTarget?.defaultTab || 'vitals'}
+        defaultUnit="INPATIENT_TELEMETRY"
       />
     </Box>
   );

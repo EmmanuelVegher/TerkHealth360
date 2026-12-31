@@ -28,6 +28,14 @@ import { BulkImportExport } from '../components/BulkImportExport';
 import { QuickExternalRegisterModal } from '../components/QuickExternalRegisterModal';
 import { QuickAppointmentModal } from '../components/QuickAppointmentModal';
 import { LabReportPrintTemplate } from '../components/LabReportPrintTemplate';
+import {
+  LabPanelParameter,
+  getLabPanelTemplate,
+  evaluateParameterFlag,
+  serializePanelResult,
+  parsePanelParameters,
+  stripPanelMarker,
+} from '../utils/labPanelTemplates';
 import { TerminologyAutocomplete } from '../components/TerminologyAutocomplete';
 import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
 import { lookupLabTestMetadata, analyzeLabResultWithOpenMed, draftLabNarrativeReport, deriveLabInterpretation, LAB_DATA_DICTIONARY, LAB_INVENTORY_DICTIONARY, lookupLabInventoryItem, LAB_EQUIPMENT_DICTIONARY, lookupLabEquipmentItem, LAB_QC_CONTROL_DICTIONARY, LAB_STAFF_LIST, lookupLabQcControl } from '../utils/labDictionary';
@@ -1098,6 +1106,8 @@ const LIMS = () => {
   const [resultForm, setResultForm] = useState({
     resultValue: '', resultUnit: '', interpretation: '', resultText: '', referenceRange: '',
   });
+  const [multiParamMode, setMultiParamMode] = useState(false);
+  const [panelParams, setPanelParams] = useState<LabPanelParameter[]>([]);
   const [specimenForm, setSpecimenForm] = useState({
     specimenType: 'BLOOD', containerType: '', collectedBy: '', volume: '', condition: 'ACCEPTABLE',
   });
@@ -1641,7 +1651,25 @@ const LIMS = () => {
   const handleEnterResult = async () => {
     if (!selectedItem) return;
     const nowIso = new Date().toISOString();
-    const isCriticalVal = resultForm.interpretation.toUpperCase().includes('CRITICAL') || resultForm.interpretation.toUpperCase().includes('PANIC');
+
+    let finalForm = { ...resultForm };
+    if (multiParamMode && panelParams.some(p => p.name.trim() && String(p.value || '').trim() !== '')) {
+      const serialized = serializePanelResult(
+        selectedItem.test?.testName || 'Laboratory Panel',
+        panelParams,
+        stripPanelMarker(resultForm.resultText)
+      );
+      finalForm = {
+        ...resultForm,
+        resultValue: serialized.summaryValue,
+        resultUnit: resultForm.resultUnit || 'Panel',
+        referenceRange: resultForm.referenceRange || 'See individual parameter ranges',
+        interpretation: serialized.interpretation,
+        resultText: serialized.resultText,
+      };
+    }
+
+    const isCriticalVal = finalForm.interpretation.toUpperCase().includes('CRITICAL') || finalForm.interpretation.toUpperCase().includes('PANIC');
 
     // Optimistically update local orders state so latest result is immediately reflected & evaluated
     setOrders(prev => {
@@ -1652,11 +1680,11 @@ const LIMS = () => {
           status: 'COMPLETED',
           result: {
             id: item.result?.id || `res-${Date.now()}`,
-            resultValue: resultForm.resultValue,
-            resultUnit: resultForm.resultUnit,
-            referenceRange: resultForm.referenceRange,
-            interpretation: resultForm.interpretation,
-            resultText: resultForm.resultText,
+            resultValue: finalForm.resultValue,
+            resultUnit: finalForm.resultUnit,
+            referenceRange: finalForm.referenceRange,
+            interpretation: finalForm.interpretation,
+            resultText: finalForm.resultText,
             isCritical: isCriticalVal,
             isAmended: false,
             resultedAt: nowIso,
@@ -1669,9 +1697,11 @@ const LIMS = () => {
     });
 
     try {
-      await axios.post(`${API}/results`, { orderItemId: selectedItem.id, ...resultForm }, { headers: getHeaders() });
+      await axios.post(`${API}/results`, { orderItemId: selectedItem.id, ...finalForm }, { headers: getHeaders() });
       enqueueSnackbar('Result saved successfully', { variant: 'success' });
       setResultOpen(false);
+      setMultiParamMode(false);
+      setPanelParams([]);
       setResultForm({ resultValue: '', resultUnit: '', interpretation: '', resultText: '', referenceRange: '' });
       fetchOrders();
     } catch (err: any) {
@@ -1694,9 +1724,28 @@ const LIMS = () => {
       resultValue: initialVal,
       resultUnit: item.result?.resultUnit || defaultUnit,
       interpretation: initialInterp,
-      resultText: initialNarrative,
+      resultText: stripPanelMarker(initialNarrative),
       referenceRange: item.result?.referenceRange || defaultRef,
     });
+    const savedPanel = parsePanelParameters(item.result?.resultText);
+    const matchedTemplate = getLabPanelTemplate(item.test?.testName, item.test?.testCode);
+    if (savedPanel && savedPanel.length > 0) {
+      if (matchedTemplate) {
+        const savedMap = new Map(savedPanel.map(p => [p.name.toLowerCase(), p]));
+        const merged = matchedTemplate.map(t => savedMap.get(t.name.toLowerCase()) || t);
+        const extras = savedPanel.filter(s => !matchedTemplate.some(t => t.name.toLowerCase() === s.name.toLowerCase()));
+        setPanelParams([...merged, ...extras]);
+      } else {
+        setPanelParams(savedPanel);
+      }
+      setMultiParamMode(true);
+    } else if (matchedTemplate) {
+      setPanelParams(matchedTemplate);
+      setMultiParamMode(true);
+    } else {
+      setPanelParams([]);
+      setMultiParamMode(false);
+    }
     setResultOpen(true);
   };
 
@@ -2069,6 +2118,7 @@ const LIMS = () => {
       await axios.patch(`${API}/referrals/${selectedReferral.id}/result`, {
         resultSummary: combinedSummary,
         resultDate: referralResultForm.resultDate,
+        enteredFrom: 'LIMS',
       }, { headers: getHeaders() });
       enqueueSnackbar('External lab result recorded successfully & updated in EMR', { variant: 'success' });
       setResultDialogOpen(false);
@@ -2366,8 +2416,8 @@ const LIMS = () => {
                               Enter Result
                             </Button>
                           ) : (
-                            <Tooltip title={ref.resultSummary || 'Result recorded'}>
-                              <Chip label="✅ Completed" size="small" color="success" variant="outlined" sx={{ fontWeight: 700 }} />
+                            <Tooltip title={`${ref.resultSummary || 'Result recorded'}${ref.notes ? ` — ${ref.notes}` : ''}`}>
+                              <Chip label="🔒 Result Locked" size="small" color="success" variant="outlined" sx={{ fontWeight: 800 }} />
                             </Tooltip>
                           )}
                         </Box>
@@ -4949,14 +4999,144 @@ const LIMS = () => {
       </Dialog>
 
       {/* ── Enter Result Dialog ─────────────────────────────────────── */}
-      <Dialog open={resultOpen} onClose={() => setResultOpen(false)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 800 }}>
-          Enter Result: {selectedItem?.test.testName}
-          <Typography variant="caption" display="block" color="text.secondary">
-            Ref range: {selectedItem?.test.referenceRange || '—'} · Unit: {selectedItem?.test.unit || '—'}
-          </Typography>
+      <Dialog open={resultOpen} onClose={() => setResultOpen(false)} maxWidth={multiParamMode ? 'md' : 'sm'} fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+          <Box>
+            Enter Result: {selectedItem?.test.testName}
+            <Typography variant="caption" display="block" color="text.secondary">
+              Ref range: {selectedItem?.test.referenceRange || '—'} · Unit: {selectedItem?.test.unit || '—'}
+            </Typography>
+          </Box>
+          <Button
+            size="small"
+            variant={multiParamMode ? 'contained' : 'outlined'}
+            color="primary"
+            onClick={() => {
+              if (!multiParamMode) {
+                if (panelParams.length === 0) {
+                  const tpl = getLabPanelTemplate(selectedItem?.test?.testName, selectedItem?.test?.testCode);
+                  setPanelParams(
+                    tpl || [
+                      { name: selectedItem?.test?.testName || 'Parameter 1', value: resultForm.resultValue || '', referenceRange: selectedItem?.test?.referenceRange || '', unit: selectedItem?.test?.unit || '' },
+                    ]
+                  );
+                }
+                setMultiParamMode(true);
+              } else {
+                setMultiParamMode(false);
+              }
+            }}
+            sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+          >
+            {multiParamMode ? 'Multi-Parameter Grid: ON' : 'Switch to Multi-Parameter Grid'}
+          </Button>
         </DialogTitle>
         <DialogContent sx={{ pt: '8px !important' }}>
+          {multiParamMode ? (
+            <Box>
+              <Alert severity="info" sx={{ mb: 1.5, borderRadius: 2 }}>
+                Enter each sub-parameter value below (leave unused rows blank). <strong>↓ Low</strong> and <strong>↑ High</strong> flags calculate automatically against each parameter&apos;s reference range.
+              </Alert>
+              <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, maxHeight: 420, mb: 1.5 }}>
+                <Table size="small" stickyHeader>
+                  <TableHead>
+                    <TableRow sx={{ '& th': { bgcolor: '#f1f5f9', fontWeight: 800, fontSize: '0.74rem', py: 0.9 } }}>
+                      <TableCell sx={{ width: '24%' }}>Parameter</TableCell>
+                      <TableCell sx={{ width: '22%' }}>Result</TableCell>
+                      <TableCell sx={{ width: '12%' }}>Flag</TableCell>
+                      <TableCell sx={{ width: '22%' }}>Ref. Range</TableCell>
+                      <TableCell sx={{ width: '15%' }}>Unit</TableCell>
+                      <TableCell sx={{ width: '5%' }} />
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {panelParams.map((param, idx) => {
+                      const flag = evaluateParameterFlag(param.value, param.referenceRange);
+                      return (
+                        <TableRow key={idx} hover sx={{ '& td': { py: 0.5, px: 0.75 } }}>
+                          <TableCell>
+                            <TextField
+                              size="small"
+                              fullWidth
+                              variant="outlined"
+                              value={param.name}
+                              onChange={e => setPanelParams(prev => prev.map((p, i) => i === idx ? { ...p, name: e.target.value } : p))}
+                              inputProps={{ style: { fontWeight: 700, fontSize: '0.8rem', padding: '5px 8px' } }}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <TextField
+                              size="small"
+                              fullWidth
+                              placeholder="Type value…"
+                              value={param.value}
+                              onChange={e => setPanelParams(prev => prev.map((p, i) => i === idx ? { ...p, value: e.target.value } : p))}
+                              inputProps={{ style: { fontWeight: 800, fontSize: '0.82rem', padding: '5px 8px', color: flag === 'HIGH' ? '#dc2626' : flag === 'LOW' ? '#2563eb' : '#0f172a' } }}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            {flag === 'HIGH' && <Chip label="↑ High" size="small" color="error" sx={{ fontWeight: 800, height: 22, fontSize: '0.68rem' }} />}
+                            {flag === 'LOW' && <Chip label="↓ Low" size="small" color="info" sx={{ fontWeight: 800, height: 22, fontSize: '0.68rem' }} />}
+                            {flag === 'NORMAL' && <Chip label="Normal" size="small" color="success" variant="outlined" sx={{ fontWeight: 700, height: 22, fontSize: '0.68rem' }} />}
+                          </TableCell>
+                          <TableCell>
+                            <TextField
+                              size="small"
+                              fullWidth
+                              value={param.referenceRange}
+                              onChange={e => setPanelParams(prev => prev.map((p, i) => i === idx ? { ...p, referenceRange: e.target.value } : p))}
+                              inputProps={{ style: { fontSize: '0.78rem', padding: '5px 8px' } }}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <TextField
+                              size="small"
+                              fullWidth
+                              value={param.unit}
+                              onChange={e => setPanelParams(prev => prev.map((p, i) => i === idx ? { ...p, unit: e.target.value } : p))}
+                              inputProps={{ style: { fontSize: '0.76rem', padding: '5px 8px' } }}
+                            />
+                          </TableCell>
+                          <TableCell align="center">
+                            <IconButton
+                              size="small"
+                              color="error"
+                              onClick={() => setPanelParams(prev => prev.filter((_, i) => i !== idx))}
+                            >
+                              <Delete sx={{ fontSize: 15 }} />
+                            </IconButton>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1.5 }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<Add />}
+                  onClick={() => setPanelParams(prev => [...prev, { name: '', value: '', referenceRange: '', unit: '' }])}
+                  sx={{ textTransform: 'none', fontWeight: 700 }}
+                >
+                  Add Custom Parameter Row
+                </Button>
+                <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                  {panelParams.filter(p => String(p.value || '').trim() !== '').length} / {panelParams.length} parameters entered
+                </Typography>
+              </Stack>
+              <TextField
+                fullWidth
+                size="small"
+                multiline
+                rows={2}
+                label="Microscopic Description / Lab Scientist Remarks (Optional)"
+                value={resultForm.resultText}
+                onChange={e => setResultForm(p => ({ ...p, resultText: e.target.value }))}
+              />
+            </Box>
+          ) : (
           <Grid container spacing={2}>
             <Grid item xs={12} sm={8}>
               <TextField
@@ -5191,10 +5371,16 @@ const LIMS = () => {
               </Grid>
             )}
           </Grid>
+          )}
         </DialogContent>
         <DialogActions sx={{ p: 2.5, pt: 1 }}>
           <Button onClick={() => setResultOpen(false)} color="inherit">Cancel</Button>
-          <Button onClick={handleEnterResult} variant="contained" color="primary" disabled={!resultForm.resultValue}>
+          <Button
+            onClick={handleEnterResult}
+            variant="contained"
+            color="primary"
+            disabled={multiParamMode ? !panelParams.some(p => p.name.trim() && String(p.value || '').trim() !== '') : !resultForm.resultValue}
+          >
             Save Result
           </Button>
         </DialogActions>

@@ -4,7 +4,7 @@ import { api } from '../services/api';
 
 export interface ShiftAccessInfo {
   allowedToClockIn: boolean;
-  reason: 'ON_SHIFT_WINDOW' | 'OUTSIDE_SHIFT_WINDOW' | 'SHIFT_REASSIGNED' | 'NO_ASSIGNED_SHIFT' | 'NO_RESTRICTED_SHIFT';
+  reason: 'ON_SHIFT_WINDOW' | 'OUTSIDE_SHIFT_WINDOW' | 'SHIFT_REASSIGNED' | 'PENDING_MATRON_APPROVAL' | 'NO_ASSIGNED_SHIFT' | 'NO_RESTRICTED_SHIFT';
   assignedShift?: {
     id?: string;
     date?: string;

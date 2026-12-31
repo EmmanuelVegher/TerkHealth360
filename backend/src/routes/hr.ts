@@ -1396,18 +1396,54 @@ export const isClockInLate = (clockInStr?: string, shiftStr?: string): boolean =
 // ─────────────────────────────────────────────────────────────────────────────
 // PER-STAFF AUTO CLOCK-OUT (60-MIN GRACE) & BACK-TO-BACK SHIFT ROLLOVER ENGINE
 // ─────────────────────────────────────────────────────────────────────────────
-const AUTO_CLOCKOUT_GRACE_MS = 60 * 60 * 1000; // 60 minutes handover grace
+const AUTO_CLOCKOUT_GRACE_MS = 3 * 60 * 60 * 1000; // 3 hours (180 min) emergency & handover grace
 let lastAutoClockOutSweepMs = 0;
+
+function to24HourHHMM(hourStr: string, minStr?: string, meridiem?: string): string {
+  let h = Number(hourStr) || 0;
+  const min = Number(minStr || 0) || 0;
+  const mer = (meridiem || '').trim().toLowerCase();
+  if (mer === 'pm' && h < 12) h += 12;
+  if (mer === 'am' && h === 12) h = 0;
+  h = ((h % 24) + 24) % 24;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
 
 function parseShiftTimesFromText(text?: string): { start: string; end: string } | null {
   if (!text) return null;
-  const m = String(text).match(/(\d{1,2}:\d{2})\s*[–\-to]+\s*(\d{1,2}:\d{2})/i);
+  const raw = String(text);
+  // Matches 24h ("20:00–08:00") AND 12h ("8pm–8am", "8:00 pm - 8:00 am", "7am-2pm")
+  const m = raw.match(
+    /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:–|—|-|\bto\b)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i
+  );
   if (!m) return null;
-  const pad = (t: string) => {
-    const [h, min] = t.split(':');
-    return `${String(Number(h) || 0).padStart(2, '0')}:${String(Number(min) || 0).padStart(2, '0')}`;
+  // Require either ":MM" or "am/pm" on at least one side so plain numbers like "24-hour" don't false-match
+  if (!m[2] && !m[3] && !m[5] && !m[6]) return null;
+  return {
+    start: to24HourHHMM(m[1], m[2], m[3]),
+    end: to24HourHHMM(m[4], m[5], m[6]),
   };
-  return { start: pad(m[1]), end: pad(m[2]) };
+}
+
+function resolveLogClockInDate(log: any): Date | null {
+  if (typeof log?.clockInTimestamp === 'number' && !Number.isNaN(log.clockInTimestamp)) {
+    return new Date(log.clockInTimestamp);
+  }
+  if (log?.clockInIso) {
+    const isoDt = new Date(log.clockInIso);
+    if (!Number.isNaN(isoDt.getTime())) return isoDt;
+  }
+  if (log?.date && /^\d{4}-\d{2}-\d{2}$/.test(String(log.date)) && log?.clockIn) {
+    const m = String(log.clockIn).trim().match(/^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(am|pm)?/i);
+    if (m) {
+      const hhmm = to24HourHHMM(m[1], m[2], m[3]);
+      const [y, mo, d] = String(log.date).split('-').map(Number);
+      const [hh, mm] = hhmm.split(':').map(Number);
+      const dt = new Date(y, mo - 1, d, hh, mm, 0, 0);
+      if (!Number.isNaN(dt.getTime())) return dt;
+    }
+  }
+  return null;
 }
 
 function buildShiftDateBounds(dateIso: string, startHHMM: string, endHHMM: string): { startDt: Date; endDt: Date } | null {
@@ -1549,16 +1585,22 @@ export function enforcePerStaffAutoClockOutAndRollover(force = false): { autoClo
         shiftBounds = buildShiftDateBounds(log.date, parsed.start, parsed.end);
       }
     }
-    if (!shiftBounds && log.date && log.clockIn && /^\d{1,2}:\d{2}/.test(log.clockIn)) {
-      // Fallback for unparsed custom shifts: default 12h max before grace
-      const clockInStart = new Date(`${log.date}T${log.clockIn}:00`);
-      if (!Number.isNaN(clockInStart.getTime())) {
-        shiftBounds = { startDt: clockInStart, endDt: new Date(clockInStart.getTime() + 12 * 60 * 60 * 1000) };
+    if (!shiftBounds) {
+      const clockInStart = resolveLogClockInDate(log);
+      if (clockInStart) {
+        // Respect 24-hour call / 24h shifts explicitly (24h + 3h grace = 27h); default unparsed shifts to 12h + 3h grace
+        const shiftTextLower = String(log.shift || '').toLowerCase();
+        const is24hShift = /\b24\s*h|\b24-?hour|\bcall\s*duty\b/.test(shiftTextLower);
+        const fallbackHours = is24hShift ? 24 : 12;
+        shiftBounds = {
+          startDt: clockInStart,
+          endDt: new Date(clockInStart.getTime() + fallbackHours * 60 * 60 * 1000),
+        };
       }
     }
     if (!shiftBounds) continue;
 
-    // Wait until scheduled shift end + 60-minute handover grace window has elapsed
+    // Wait until scheduled shift end + 3-hour handover/emergency grace window has elapsed
     if (nowMs < shiftBounds.endDt.getTime() + AUTO_CLOCKOUT_GRACE_MS) {
       continue;
     }
@@ -1654,51 +1696,103 @@ export function enforcePerStaffAutoClockOutAndRollover(force = false): { autoClo
     log.notes = `${log.notes ? `${log.notes} · ` : ''}Auto-closed at scheduled shift end (${closeTimeStr}) after 60m handover grace window (missed manual clock-out)`;
     attendanceChanged = true;
 
-    if (matchedOpenShift) {
+    // Close ALL OPEN cashier tills belonging to this staff member (including manually opened Drawer tills)
+    const logNameLower = String(log.name || '').trim().toLowerCase();
+    const matchingOpenTills = cashierShifts.filter((s: any) => {
+      if (s.status !== 'OPEN') return false;
+      if (matchedOpenShift && s.id === matchedOpenShift.id) return true;
+      if (log.userId && (s.userId === log.userId || s.cashierId === log.userId)) return true;
+      if (log.empId && (s.cashierId === log.empId || s.employeeId === log.empId)) return true;
+      if (logNameLower && String(s.cashierName || '').trim().toLowerCase() === logNameLower) return true;
+      return false;
+    });
+    if (matchingOpenTills.length > 0) {
       syncShiftBalances();
-      matchedOpenShift.status = 'CLOSED';
-      matchedOpenShift.closedAt = closeIsoStr;
-      matchedOpenShift.actualClosingBalance = matchedOpenShift.expectedClosingBalance;
-      matchedOpenShift.autoClosed = true;
-      matchedOpenShift.pendingReconciliation = true;
-      matchedOpenShift.notes = `${matchedOpenShift.notes ? `${matchedOpenShift.notes} · ` : ''}Auto-closed at ${closeTimeStr} after 60m grace window — pending physical till reconciliation`;
+      for (const till of matchingOpenTills) {
+        till.status = 'CLOSED';
+        till.closedAt = closeIsoStr;
+        till.actualClosingBalance = till.expectedClosingBalance;
+        till.autoClosed = true;
+        till.pendingReconciliation = true;
+        till.notes = `${till.notes ? `${till.notes} · ` : ''}Auto-closed with staff auto clock-out at ${closeTimeStr} — pending physical till reconciliation`;
+      }
       shiftsChanged = true;
     }
     autoClosed++;
   }
 
-  // Also check any orphaned OPEN cashierShifts whose shift end + 60m grace has passed
+  // Also check any orphaned OPEN cashierShifts:
+  // 1) Scheduled shifts whose end + grace has passed
+  // 2) Manually opened Drawer tills whose cashier has already clocked out (or opened > 16h ago)
   for (const shift of cashierShifts) {
-    if (shift.status !== 'OPEN' || !shift.scheduledDate || !shift.startTime || !shift.endTime) continue;
-    const bounds = buildShiftDateBounds(shift.scheduledDate, shift.startTime, shift.endTime);
-    if (!bounds) continue;
-    if (nowMs < bounds.endDt.getTime() + AUTO_CLOCKOUT_GRACE_MS) continue;
+    if (shift.status !== 'OPEN') continue;
 
-    const closeIsoStr = bounds.endDt.toISOString();
-    const closeTimeStr = formatLocalHHMM(bounds.endDt);
-    const nextShift = findContiguousNextShiftForStaff(
-      { empId: shift.cashierId, userId: shift.userId, name: shift.cashierName },
-      bounds.endDt,
-      shift.id
-    );
+    if (shift.scheduledDate && shift.startTime && shift.endTime) {
+      const bounds = buildShiftDateBounds(shift.scheduledDate, shift.startTime, shift.endTime);
+      if (!bounds) continue;
+      if (nowMs < bounds.endDt.getTime() + AUTO_CLOCKOUT_GRACE_MS) continue;
 
-    syncShiftBalances();
-    shift.status = 'CLOSED';
-    shift.closedAt = closeIsoStr;
-    shift.actualClosingBalance = shift.expectedClosingBalance;
-    shift.pendingReconciliation = true;
+      const closeIsoStr = bounds.endDt.toISOString();
+      const closeTimeStr = formatLocalHHMM(bounds.endDt);
+      const nextShift = findContiguousNextShiftForStaff(
+        { empId: shift.cashierId, userId: shift.userId, name: shift.cashierName },
+        bounds.endDt,
+        shift.id
+      );
 
-    if (nextShift && nextShift.source === 'cashierShift') {
-      shift.autoRollover = true;
-      nextShift.record.status = 'OPEN';
-      nextShift.record.openedAt = closeIsoStr;
-      rolledOver++;
-    } else {
-      shift.autoClosed = true;
-      shift.notes = `${shift.notes ? `${shift.notes} · ` : ''}Auto-closed at ${closeTimeStr} after 60m grace window — pending till reconciliation`;
-      autoClosed++;
+      syncShiftBalances();
+      shift.status = 'CLOSED';
+      shift.closedAt = closeIsoStr;
+      shift.actualClosingBalance = shift.expectedClosingBalance;
+      shift.pendingReconciliation = true;
+
+      if (nextShift && nextShift.source === 'cashierShift') {
+        shift.autoRollover = true;
+        nextShift.record.status = 'OPEN';
+        nextShift.record.openedAt = closeIsoStr;
+        rolledOver++;
+      } else {
+        shift.autoClosed = true;
+        shift.notes = `${shift.notes ? `${shift.notes} · ` : ''}Auto-closed at ${closeTimeStr} after grace window — pending till reconciliation`;
+        autoClosed++;
+      }
+      shiftsChanged = true;
+      continue;
     }
-    shiftsChanged = true;
+
+    // Manually opened till (no scheduledDate/endTime): close automatically if the cashier's attendance was already closed/auto-clocked-out OR opened > 16h ago
+    const shiftNameLower = String(shift.cashierName || '').trim().toLowerCase();
+    const openedMs = shift.openedAt ? new Date(shift.openedAt).getTime() : 0;
+    const hasActiveAttendance = attendanceLogs.some((l: any) => {
+      if (l.clockOut && l.clockOut !== '—') return false;
+      if (shift.userId && l.userId === shift.userId) return true;
+      if (shift.cashierId && (l.empId === shift.cashierId || l.userId === shift.cashierId)) return true;
+      if (shiftNameLower && String(l.name || '').trim().toLowerCase() === shiftNameLower) return true;
+      return false;
+    });
+    const hasRecentAutoClockOut = attendanceLogs.some((l: any) => {
+      if (!l.clockOut || l.clockOut === '—') return false;
+      const outMs = l.clockOutTimestamp || (l.clockOutIso ? new Date(l.clockOutIso).getTime() : 0);
+      if (!outMs || (openedMs && outMs < openedMs)) return false;
+      if (shift.userId && l.userId === shift.userId) return true;
+      if (shift.cashierId && (l.empId === shift.cashierId || l.userId === shift.cashierId)) return true;
+      if (shiftNameLower && String(l.name || '').trim().toLowerCase() === shiftNameLower) return true;
+      return false;
+    });
+    const exceededMaxManualAge = openedMs > 0 && nowMs - openedMs > 16 * 60 * 60 * 1000;
+
+    if (!hasActiveAttendance && (hasRecentAutoClockOut || exceededMaxManualAge)) {
+      syncShiftBalances();
+      const closeIsoStr = new Date().toISOString();
+      shift.status = 'CLOSED';
+      shift.closedAt = closeIsoStr;
+      shift.actualClosingBalance = shift.expectedClosingBalance;
+      shift.autoClosed = true;
+      shift.pendingReconciliation = true;
+      shift.notes = `${shift.notes ? `${shift.notes} · ` : ''}Auto-closed because cashier shift ended / auto-clocked out — pending till reconciliation`;
+      autoClosed++;
+      shiftsChanged = true;
+    }
   }
 
   if (attendanceChanged) persistAttendanceLogs();
@@ -1945,9 +2039,14 @@ function evaluateStaffShiftWindow(params: {
     ({ sameDept: _s, ...rest }) => rest
   );
 
-  // Check if any assigned shift is active right now
+  // Check if any APPROVED assigned shift is active right now (exclude unapproved PENDING_MATRON_APPROVAL drafts)
   const activeAssigned = myRecentShifts.find(
-    s => !s.reassignedTo && !s.relievedBy && s.status !== 'REASSIGNED' && isShiftWindowActiveNow(s.date, s.start, s.end, 15)
+    s =>
+      !s.reassignedTo &&
+      !s.relievedBy &&
+      s.status !== 'REASSIGNED' &&
+      s.status !== 'PENDING_MATRON_APPROVAL' &&
+      isShiftWindowActiveNow(s.date, s.start, s.end, 15)
   );
   if (activeAssigned) {
     return {
@@ -1960,6 +2059,35 @@ function evaluateStaffShiftWindow(params: {
         start: activeAssigned.start,
         end: activeAssigned.end,
         label: `${activeAssigned.shiftType || 'Assigned Shift'} (${activeAssigned.start} – ${activeAssigned.end})`,
+      },
+      reassignedTo: null,
+      currentShiftColleagues,
+    };
+  }
+
+  // Hard-lock biometric clock-in if the staff's nursing shift is still awaiting Nursing Unit Lead approval
+  const pendingApprovalShift =
+    myRecentShifts.find(s => s.status === 'PENDING_MATRON_APPROVAL') ||
+    cashierShifts.find(cs => {
+      if (cs.status !== 'PENDING_MATRON_APPROVAL') return false;
+      if (cs.scheduledDate !== todayStr && cs.scheduledDate !== yesterdayStr) return false;
+      const csId = String(cs.cashierId || cs.userId || '').toLowerCase();
+      const csName = String(cs.cashierName || '').trim().toLowerCase();
+      return (csId && idSet.has(csId)) || (nameLower && csName && (csName === nameLower || csName.includes(nameLower)));
+    });
+  if (pendingApprovalShift) {
+    const pStart = pendingApprovalShift.start || pendingApprovalShift.startTime || '07:00';
+    const pEnd = pendingApprovalShift.end || pendingApprovalShift.endTime || '15:00';
+    return {
+      allowedToClockIn: false,
+      reason: 'PENDING_MATRON_APPROVAL' as const,
+      assignedShift: {
+        id: pendingApprovalShift.id,
+        date: pendingApprovalShift.date || pendingApprovalShift.scheduledDate || todayStr,
+        shiftType: pendingApprovalShift.shiftType,
+        start: pStart,
+        end: pEnd,
+        label: `${pendingApprovalShift.shiftName || pendingApprovalShift.shiftType || 'Nursing Shift'} (${pStart} – ${pEnd})`,
       },
       reassignedTo: null,
       currentShiftColleagues,
@@ -2359,7 +2487,9 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
           success: false,
           code: shiftCheck.reason,
           shiftAccess: shiftCheck,
-          message: shiftCheck.reason === 'SHIFT_REASSIGNED'
+          message: shiftCheck.reason === 'PENDING_MATRON_APPROVAL'
+            ? `Your nursing duty roster (${shiftCheck.assignedShift?.label}) is awaiting approval from the Nursing Unit Lead before clock-in is enabled.`
+            : shiftCheck.reason === 'SHIFT_REASSIGNED'
             ? `Your shift (${shiftCheck.assignedShift?.label}) has been reassigned to ${shiftCheck.reassignedTo}.${colleaguesText}`
             : shiftCheck.reason === 'NO_ASSIGNED_SHIFT'
             ? `No duty shift has been assigned to you yet. Please contact your Unit Lead or Hospital Administrator to assign your shift before clocking in.${colleaguesText}`
@@ -2514,10 +2644,546 @@ router.post('/attendance/clock-in', async (req: Request, res: Response) => {
   }
 });
 
+// ── Helper: Identify generic auto-generated clock notes vs real handover notes ──
+function isSubstantiveHandoverNote(note: any): boolean {
+  const s = String(note || '').trim();
+  if (s.length < 6) return false;
+  const genericPatterns = [
+    /^clocked in via biometric attendance portal$/i,
+    /^clocked in after shift scheduled start/i,
+    /^dashboard 1-click biometric punch$/i,
+    /^clock-out logged directly$/i,
+    /^biometric shift logged$/i,
+    /^handover completed successfully$/i,
+    /^auto-closed/i,
+    /^seamless rollover from previous shift/i,
+    /^shift updated in-place from/i,
+  ];
+  if (genericPatterns.some(rx => rx.test(s))) return false;
+  if (/auto-closed at scheduled shift end/i.test(s) && /seamless rollover|shift updated in-place/i.test(s)) return false;
+  return true;
+}
+
+function saveHandoverAudioFile(handoverId: string, dataUrl?: string | null): string | null {
+  try {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:audio/')) return null;
+    const match = dataUrl.match(/^data:audio\/([a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,(.+)$/);
+    if (!match) return null;
+    const rawExt = match[1].toLowerCase();
+    const ext = rawExt.includes('ogg') ? 'ogg' : rawExt.includes('wav') ? 'wav' : rawExt.includes('mp4') || rawExt.includes('m4a') ? 'm4a' : 'webm';
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length < 200 || buf.length > 15 * 1024 * 1024) return null;
+    const dir = path.join(process.cwd(), 'uploads', 'handovers');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const safeId = handoverId.replace(/[^A-Za-z0-9_-]/g, '');
+    const fileName = `${safeId}.${ext}`;
+    fs.writeFileSync(path.join(dir, fileName), buf);
+    return `/uploads/handovers/${fileName}`;
+  } catch {
+    return null;
+  }
+}
+
+// ── GET /api/hr/attendance/incoming-handovers ─────────────────────────────────
+// Returns outgoing handover notes from the previous shift(s) for the same role/unit
+router.get('/attendance/incoming-handovers', async (req: Request, res: Response) => {
+  try {
+    const reqUser: any = (req as any).user || {};
+    const qRole = String(req.query.role || reqUser.role || '').trim().toLowerCase();
+    const qDept = String(req.query.department || '').trim().toLowerCase();
+    const qEmpId = String(req.query.empId || reqUser.userId || '').trim().toLowerCase();
+    const qStaffName = String(req.query.staffName || '').trim().toLowerCase();
+
+    const cutoffMs = Date.now() - 28 * 60 * 60 * 1000; // Last 28 hours (covers 24h & overnight shifts)
+
+    const normalizeRoleKey = (r: string) => {
+      const s = r.toLowerCase();
+      if (/nurs|matron|midwi/.test(s)) return 'nurse';
+      if (/record|recept|front|him/.test(s)) return 'records';
+      if (/cashier|billing|revenue|bursar/.test(s)) return 'cashier';
+      if (/doctor|physician|consultant|medical|surgeon/.test(s)) return 'doctor';
+      if (/pharm/.test(s)) return 'pharmacy';
+      if (/lab|scientist|pathol/.test(s)) return 'lab';
+      if (/radio|scan|imag/.test(s)) return 'radiology';
+      if (/insur|hmo/.test(s)) return 'insurance';
+      if (/finance|account/.test(s)) return 'finance';
+      return s;
+    };
+
+    const targetRoleKey = normalizeRoleKey(qRole);
+
+    const seen = new Set<string>();
+    const handovers: any[] = [];
+
+    for (const log of attendanceLogs) {
+      if (!log.clockOut || log.clockOut === '—' || log.clockOut === '') continue;
+      const outMs = log.clockOutIso ? new Date(log.clockOutIso).getTime() : 0;
+      if (outMs && outMs < cutoffMs) continue;
+
+      const rawNote = String(log.handoverNote || log.notes || '').trim();
+      if (!isSubstantiveHandoverNote(rawNote)) continue;
+
+      // Exclude self
+      const logEmpId = String(log.empId || '').toLowerCase();
+      const logName = String(log.name || '').trim().toLowerCase();
+      if ((qEmpId && logEmpId === qEmpId) || (qStaffName && logName && logName === qStaffName)) continue;
+
+      // Match same role category strictly (never cross-show Lab handovers to Pharmacy, etc.)
+      const logRoleKey = normalizeRoleKey(String(log.role || ''));
+      const logDept = String(log.department || '').trim().toLowerCase();
+      const genericDepts = new Set(['clinical operations', 'hospital operations', 'general', 'hospital', 'all', 'staff']);
+      const knownRoleFamilies = new Set(['nurse', 'records', 'cashier', 'doctor', 'pharmacy', 'lab', 'radiology', 'insurance', 'finance']);
+
+      // If both incoming and outgoing belong to distinct known clinical/unit role families, NEVER mix them
+      if (knownRoleFamilies.has(targetRoleKey) && knownRoleFamilies.has(logRoleKey) && targetRoleKey !== logRoleKey) {
+        continue;
+      }
+
+      const roleMatch = Boolean(targetRoleKey && logRoleKey && targetRoleKey === logRoleKey);
+      const deptMatch = Boolean(
+        qDept &&
+        logDept &&
+        !genericDepts.has(qDept) &&
+        !genericDepts.has(logDept) &&
+        (logDept === qDept || logDept.includes(qDept) || qDept.includes(logDept))
+      );
+
+      if (!roleMatch && !deptMatch) continue;
+
+      const dedupKey = `${logName}_${log.date}_${log.clockOut}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      handovers.push({
+        id: log.id,
+        handoverId: log.handoverId || null,
+        staffName: log.name || 'Outgoing Staff',
+        role: log.role || 'Staff',
+        department: log.department || 'Hospital Operations',
+        shiftName: log.shift || 'Previous Shift',
+        date: log.date,
+        clockIn: log.clockIn || '—',
+        clockOut: log.clockOut || '—',
+        clockOutIso: log.clockOutIso || null,
+        handoverNote: rawNote,
+        handoverAudioUrl: log.handoverAudioUrl || null,
+      });
+    }
+
+    handovers.sort((a, b) => {
+      const ta = a.clockOutIso ? new Date(a.clockOutIso).getTime() : 0;
+      const tb = b.clockOutIso ? new Date(b.clockOutIso).getTime() : 0;
+      return tb - ta;
+    });
+
+    res.json({
+      success: true,
+      count: handovers.length,
+      data: handovers.slice(0, 6),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to load incoming handover notes' });
+  }
+});
+
+// ── GET /api/hr/attendance/handover-draft ─────────────────────────────────────
+// Generates a detailed draft shift handover report covering the staff's entire active shift (including overnight shifts)
+router.get('/attendance/handover-draft', async (req: Request, res: Response) => {
+  try {
+    const reqUser: any = (req as any).user || {};
+    const qEmpId = String(req.query.empId || reqUser.userId || '').trim();
+    const qStaffName = String(req.query.staffName || '').trim();
+    const qRole = String(req.query.role || reqUser.role || 'Staff').trim();
+    const qDept = String(req.query.department || '').trim();
+
+    const emp = employees.find(e => e.id === qEmpId || e.staffId === qEmpId || e.email === qEmpId);
+    const resolvedName = qStaffName || (emp ? `${emp.firstName} ${emp.lastName}` : (reqUser.name || 'Staff Officer'));
+    const resolvedRole = qRole || emp?.role || 'Staff';
+    const resolvedDept = qDept || emp?.department || 'Hospital Operations';
+
+    // Locate the staff member's currently active shift log (even if clocked in yesterday on a night shift)
+    const activeLog = attendanceLogs.find(a =>
+      (a.empId === qEmpId || (emp && a.empId === emp.id) || (resolvedName && a.name?.toLowerCase().includes(resolvedName.toLowerCase()))) &&
+      a.status !== 'ABSENT' && a.clockIn && a.clockIn !== '—' &&
+      (!a.clockOut || a.clockOut === '—' || a.clockOut === '')
+    );
+
+    const userId = String(reqUser.id || reqUser.userId || '');
+    const now = new Date();
+    const resolvedClockInDt = activeLog ? resolveLogClockInDate(activeLog) : null;
+    let shiftStartDate = resolvedClockInDt;
+    if (!shiftStartDate && userId) {
+      const lastLogin = await prisma.auditLog.findFirst({
+        where: { userId, action: { in: ['auth.login', 'auth.biometric_login', 'auth.quick_switch'] } },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
+      }).catch(() => null);
+      if (lastLogin?.createdAt) shiftStartDate = new Date(lastLogin.createdAt);
+    }
+    if (!shiftStartDate || Number.isNaN(shiftStartDate.getTime())) {
+      shiftStartDate = new Date(now.getTime() - 8 * 60 * 60 * 1000);
+    }
+
+    const forceRefresh = String(req.query.refresh || '').toLowerCase() === 'true';
+
+    // Preserve any custom staff remarks from an earlier saved handover on this active shift,
+    // while ALWAYS regenerating the live natural-language shift summary!
+    let preservedCustomRemarks = '';
+    if (!forceRefresh && activeLog?.handoverDraft && String(activeLog.handoverDraft).trim().length > 5) {
+      const prevText = String(activeLog.handoverDraft);
+      const markers = ['Pending / Remarks for Incoming Shift:', 'ADDITIONAL STAFF REMARKS / PENDING FOLLOW-UP:'];
+      const matchedMarker = markers.find((m) => prevText.includes(m));
+      if (matchedMarker) {
+        const tail = prevText.slice(prevText.indexOf(matchedMarker) + matchedMarker.length).trim();
+        const defaultRemarks = new Set([
+          '• All desk/unit responsibilities handed over cleanly to the incoming shift.',
+          'All desk and unit responsibilities have been handed over smoothly to the incoming team.',
+        ]);
+        if (tail && !defaultRemarks.has(tail)) {
+          preservedCustomRemarks = tail;
+        }
+      } else if (!prevText.startsWith('SHIFT HANDOVER REPORT') && !prevText.startsWith('Shift Handover —')) {
+        preservedCustomRemarks = prevText.trim();
+      }
+    }
+
+    const roleLower = `${resolvedRole} ${resolvedDept}`.toLowerCase();
+    const timeRange = { gte: shiftStartDate, lte: now };
+
+    const activityBullets: string[] = [];
+    const pendingNotes: string[] = [];
+    const metrics: Record<string, any> = {};
+
+    const startLabel = shiftStartDate.toLocaleString('en-GB', {
+      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+    });
+    const endLabel = now.toLocaleString('en-GB', {
+      day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+    });
+
+    const isRecords = /record|recept|front|him/.test(roleLower);
+    const isCashier = /cashier|billing|revenue|bursar|finance/.test(roleLower);
+    const isNurse = /nurs|matron|midwi/.test(roleLower);
+    const isDoctor = /doctor|physician|consultant|medical|surgeon/.test(roleLower) && !isRecords && !isNurse;
+    const isPharm = /pharm/.test(roleLower);
+    const isLab = !isPharm && /lab|scientist|pathol/.test(roleLower);
+
+    let defaultClosing = 'All desk and unit responsibilities have been handed over cleanly to the incoming shift.';
+
+    // 1. Records / Reception / Front Desk
+    if (isRecords) {
+      defaultClosing = 'The reception desk, patient folders, and registration logs are up to date and handed over cleanly.';
+      const [newPatients, recentVisits, waitingVisits, appointmentsCount, totalNewPats, totalVisits] = await Promise.all([
+        prisma.patient.findMany({
+          where: { createdAt: timeRange },
+          select: { firstName: true, lastName: true },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        }).catch(() => [] as any[]),
+        prisma.visit.findMany({
+          where: { createdAt: timeRange },
+          include: { patient: { select: { firstName: true, lastName: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        }).catch(() => [] as any[]),
+        prisma.visit.count({ where: { status: { in: ['WAITING', 'CHECKED_IN'] } } }).catch(() => 0),
+        prisma.appointment.count({ where: { createdAt: timeRange } }).catch(() => 0),
+        prisma.patient.count({ where: { createdAt: timeRange } }).catch(() => 0),
+        prisma.visit.count({ where: { createdAt: timeRange } }).catch(() => 0),
+      ]);
+      metrics.newPatients = totalNewPats;
+      metrics.visitsOpened = totalVisits;
+      metrics.waitingPatients = waitingVisits;
+      metrics.appointmentsLogged = appointmentsCount;
+
+      const names = newPatients.map((p: any) => `${p.firstName || ''} ${p.lastName || ''}`.trim()).filter(Boolean);
+      const vNames = Array.from(new Set(recentVisits.map((v: any) => `${v.patient?.firstName || ''} ${v.patient?.lastName || ''}`.trim()).filter(Boolean)));
+
+      activityBullets.push(
+        `Registered ${totalNewPats} new patient${totalNewPats === 1 ? '' : 's'} into the MPI${names.length > 0 ? ` (${names.join(', ')}${totalNewPats > names.length ? ', and others' : ''})` : ''}.`
+      );
+      activityBullets.push(
+        `Checked in ${totalVisits} patient visit${totalVisits === 1 ? '' : 's'}${vNames.length > 0 ? ` (${vNames.slice(0, 4).join(', ')}${totalVisits > 4 ? ', and others' : ''})` : ''}.`
+      );
+      activityBullets.push(`Scheduled / logged ${appointmentsCount} clinic appointment${appointmentsCount === 1 ? '' : 's'}.`);
+      if (waitingVisits > 0) {
+        pendingNotes.push(`${waitingVisits} patient${waitingVisits === 1 ? ' is' : 's are'} currently waiting in the queue for the next clinical unit.`);
+      }
+    }
+
+    // 2. Cashier / Billing / Revenue
+    if (isCashier) {
+      defaultClosing = 'Please verify physical cash in the drawer upon clock-in. All receipts and billing entries are reconciled.';
+      const [paidInvoices, invoicesCount] = await Promise.all([
+        prisma.invoice.findMany({
+          where: { createdAt: timeRange, status: { in: ['PAID', 'PARTIALLY_PAID', 'SETTLED'] } },
+          select: { amountPaid: true, total: true },
+        }).catch(() => [] as any[]),
+        prisma.invoice.count({ where: { createdAt: timeRange } }).catch(() => 0),
+      ]);
+      const totalCollected = paidInvoices.reduce((sum: number, inv: any) => sum + Number(inv.amountPaid || inv.total || 0), 0);
+      metrics.receiptsIssued = paidInvoices.length;
+      metrics.totalCollected = totalCollected;
+      metrics.invoicesCount = invoicesCount;
+
+      activityBullets.push(`Processed ${invoicesCount} patient bill${invoicesCount === 1 ? '' : 's'} during the shift.`);
+      activityBullets.push(`Issued ${paidInvoices.length} official payment receipt${paidInvoices.length === 1 ? '' : 's'} totaling ₦${totalCollected.toLocaleString()}.`);
+    }
+
+    // 3. Nursing / Midwifery
+    if (isNurse) {
+      defaultClosing = 'All vital signs charts, fluid sheets, and scheduled medication rounds are up to date. Ward left clean and orderly.';
+      const [triages, emarCount, newAdmissions, activeAdmissions] = await Promise.all([
+        prisma.triageRecord.count({ where: { createdAt: timeRange } }).catch(() => 0),
+        prisma.eMARRecord.count({ where: { administeredTime: timeRange } }).catch(() => 0),
+        prisma.admission.count({ where: { admittedAt: timeRange } }).catch(() => 0),
+        prisma.admission.count({ where: { status: 'ADMITTED' } }).catch(() => 0),
+      ]);
+      metrics.triages = triages;
+      metrics.emarAdministered = emarCount;
+      metrics.newAdmissions = newAdmissions;
+      metrics.activeInpatients = activeAdmissions;
+
+      activityBullets.push(`Recorded triage and vital signs assessments for ${triages} patient${triages === 1 ? '' : 's'}.`);
+      activityBullets.push(`Administered ${emarCount} scheduled ward medication dose${emarCount === 1 ? '' : 's'} on eMAR.`);
+      activityBullets.push(`Handled ${newAdmissions} new ward admission${newAdmissions === 1 ? '' : 's'} (current ward census: ${activeAdmissions} active inpatient${activeAdmissions === 1 ? '' : 's'}).`);
+      if (activeAdmissions > 0) {
+        pendingNotes.push(`Continue scheduled vital signs monitoring and due medication rounds for ${activeAdmissions} active inpatient${activeAdmissions === 1 ? '' : 's'}.`);
+      }
+    }
+
+    // 4. Doctors / Clinicians
+    if (isDoctor) {
+      defaultClosing = 'All consulted patients have documented clinical plans. Please review returning investigation results and continue inpatient follow-ups.';
+      const [encounters, prescriptions, labOrders, recentEncounters] = await Promise.all([
+        prisma.encounter.count({ where: { createdAt: timeRange } }).catch(() => 0),
+        prisma.pharmacyPrescription.count({ where: { createdAt: timeRange } }).catch(() => 0),
+        prisma.labOrder.count({ where: { createdAt: timeRange } }).catch(() => 0),
+        prisma.encounter.findMany({
+          where: { createdAt: timeRange },
+          include: { patient: { select: { firstName: true, lastName: true } } },
+          orderBy: { createdAt: 'desc' },
+          take: 4,
+        }).catch(() => [] as any[]),
+      ]);
+      metrics.encounters = encounters;
+      metrics.prescriptions = prescriptions;
+      metrics.labOrders = labOrders;
+
+      const pNames = Array.from(new Set(recentEncounters.map((e: any) => `${e.patient?.firstName || ''} ${e.patient?.lastName || ''}`.trim()).filter(Boolean)));
+      activityBullets.push(`Attended to ${encounters} clinical consultation${encounters === 1 ? '' : 's'}${pNames.length > 0 ? ` (${pNames.join(', ')})` : ''}.`);
+      activityBullets.push(`Wrote and dispatched ${prescriptions} medication prescription${prescriptions === 1 ? '' : 's'}.`);
+      activityBullets.push(`Requested ${labOrders} laboratory investigation${labOrders === 1 ? '' : 's'}.`);
+      if (labOrders > 0) {
+        pendingNotes.push('Follow up on pending laboratory results requested during this shift and adjust treatment plans accordingly.');
+      }
+    }
+
+    // 5. Pharmacy
+    if (isPharm) {
+      defaultClosing = 'Dispensary shelves, cold-chain storage, and controlled drug registers are in good order.';
+      const [dispensedRows, dispensedCount, pendingRx] = await Promise.all([
+        prisma.pharmacyPrescription.findMany({
+          where: { updatedAt: timeRange, status: 'DISPENSED' },
+          include: { patient: { select: { firstName: true, lastName: true } } },
+          orderBy: { updatedAt: 'desc' },
+          take: 5,
+        }).catch(() => [] as any[]),
+        prisma.pharmacyPrescription.count({ where: { updatedAt: timeRange, status: 'DISPENSED' } }).catch(() => 0),
+        prisma.pharmacyPrescription.count({ where: { status: { in: ['PENDING', 'PENDING_VERIFICATION', 'VERIFIED'] } } }).catch(() => 0),
+      ]);
+      metrics.dispensed = dispensedCount;
+      metrics.pendingRx = pendingRx;
+
+      const pNames = Array.from(new Set(dispensedRows.map((r: any) => `${r.patient?.firstName || ''} ${r.patient?.lastName || ''}`.trim()).filter(Boolean)));
+      activityBullets.push(`Verified and dispensed ${dispensedCount} prescription${dispensedCount === 1 ? '' : 's'}${pNames.length > 0 ? ` (${pNames.slice(0, 4).join(', ')}${dispensedCount > 4 ? ', and others' : ''})` : ''}.`);
+      if (pendingRx > 0) {
+        pendingNotes.push(`${pendingRx} pending prescription${pendingRx === 1 ? ' is' : 's are'} in the dispensary queue awaiting verification and dispensing.`);
+      }
+    }
+
+    // 6. Laboratory
+    if (isLab) {
+      defaultClosing = 'Workbenches, reagents, and analyzers have been left clean and ready for the incoming shift.';
+      const [completedRows, completedLabs, pendingLabs] = await Promise.all([
+        prisma.labOrder.findMany({
+          where: { updatedAt: timeRange, status: 'COMPLETED' },
+          include: { patient: { select: { firstName: true, lastName: true } } },
+          orderBy: { updatedAt: 'desc' },
+          take: 5,
+        }).catch(() => [] as any[]),
+        prisma.labOrder.count({ where: { updatedAt: timeRange, status: 'COMPLETED' } }).catch(() => 0),
+        prisma.labOrder.count({ where: { status: { in: ['PENDING', 'IN_PROGRESS', 'SAMPLE_COLLECTED', 'SPECIMEN_COLLECTED'] } } }).catch(() => 0),
+      ]);
+      metrics.completedLabs = completedLabs;
+      metrics.pendingLabs = pendingLabs;
+
+      const lNames = Array.from(new Set(completedRows.map((r: any) => `${r.patient?.firstName || ''} ${r.patient?.lastName || ''}`.trim()).filter(Boolean)));
+      activityBullets.push(`Completed and released verified results for ${completedLabs} lab test order${completedLabs === 1 ? '' : 's'}${lNames.length > 0 ? ` (${lNames.slice(0, 4).join(', ')})` : ''}.`);
+      if (pendingLabs > 0) {
+        pendingNotes.push(`${pendingLabs} pending sample${pendingLabs === 1 ? '/order is' : 's/orders are'} awaiting processing or result release.`);
+      }
+    }
+
+    // 7. Human-readable clinical/unit actions from AuditLog (strictly excluding internal/AI/system codes like openmed/auth/queue)
+    if (userId) {
+      const userAuditLogs = await prisma.auditLog.findMany({
+        where: { userId, createdAt: timeRange },
+        select: { action: true },
+        orderBy: { createdAt: 'desc' },
+        take: 250,
+      }).catch(() => [] as any[]);
+
+      const humanActionMap: Record<string, string> = {
+        'emr.finalize_note': 'Finalized patient clinical notes',
+        'emr.save_soap': 'Documented clinical SOAP notes',
+        'CREATE_INVENTORY_ITEM': 'Added new pharmacy stock items',
+        'UPDATE_INVENTORY_ITEM': 'Updated pharmacy stock records',
+        'CREATE_CHARGE_ITEM': 'Added hospital service tariffs',
+        'UPDATE_CHARGE_ITEM': 'Updated hospital service tariffs',
+      };
+
+      const humanCounts = new Map<string, number>();
+      for (const al of userAuditLogs) {
+        const act = String(al.action || '');
+        if (/^(openmed|auth|ai|sync|queue|notification|system)[._]/i.test(act)) continue;
+        const label = humanActionMap[act];
+        if (label) {
+          humanCounts.set(label, (humanCounts.get(label) || 0) + 1);
+        }
+      }
+      for (const [label, count] of Array.from(humanCounts.entries()).slice(0, 3)) {
+        activityBullets.push(`${label} (${count}).`);
+      }
+    }
+
+    if (activityBullets.length === 0) {
+      activityBullets.push('Completed routine unit duties smoothly during this shift with no major incidents.');
+    }
+
+    const lines: string[] = [
+      'SHIFT HANDOVER REPORT',
+      `Staff Name: ${resolvedName}`,
+      `Designation: ${resolvedRole}`,
+      `Shift: ${activeLog?.shift || 'Duty Shift'}`,
+      `Clock-In Time: ${startLabel} | Handover Time: ${endLabel}`,
+      '',
+      'Activities Completed During Shift:',
+      ...activityBullets.map((b) => `• ${b}`),
+      '',
+      'Pending / Remarks for Incoming Shift:',
+    ];
+
+    if (pendingNotes.length > 0) {
+      for (const pn of pendingNotes) {
+        lines.push(`• ${pn}`);
+      }
+    }
+    if (preservedCustomRemarks) {
+      lines.push(preservedCustomRemarks);
+    } else if (pendingNotes.length === 0) {
+      lines.push(`• ${defaultClosing}`);
+    }
+
+    const draft = lines.join('\n');
+
+    res.json({
+      success: true,
+      hasExistingDraft: Boolean(activeLog?.handoverDraft),
+      hasSavedHandover: Boolean(activeLog?.handoverId),
+      handoverId: activeLog?.handoverId || null,
+      handoverSavedAt: activeLog?.handoverSavedAt || null,
+      shiftId: activeLog?.shiftId || null,
+      shiftStartIso: shiftStartDate.toISOString(),
+      shiftName: activeLog?.shift || 'Duty Shift',
+      draft,
+      metrics,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to generate handover report draft' });
+  }
+});
+
+// ── POST /api/hr/attendance/handover-draft ────────────────────────────────────
+// Saves a handover note with a unique Handover ID (HO-YYYYMMDD-XXXX) tied to the active shift
+router.post('/attendance/handover-draft', async (req: Request, res: Response) => {
+  try {
+    const reqUser: any = (req as any).user || {};
+    const { empId, staffName, handoverNote, handoverAudioData } = req.body || {};
+    const cleanNote = String(handoverNote || '').trim();
+    if (!cleanNote) {
+      return res.status(400).json({ success: false, message: 'Please enter or dictate your handover note before saving.' });
+    }
+
+    const qEmpId = String(empId || reqUser.userId || '').trim();
+    const emp = employees.find(e => e.id === qEmpId || e.staffId === qEmpId || e.email === qEmpId);
+    const resolvedName = String(staffName || (emp ? `${emp.firstName} ${emp.lastName}` : (reqUser.name || ''))).trim();
+
+    const activeLog = attendanceLogs.find(a =>
+      (a.empId === qEmpId || (emp && a.empId === emp.id) || (resolvedName && a.name?.toLowerCase().includes(resolvedName.toLowerCase()))) &&
+      a.status !== 'ABSENT' && a.clockIn && a.clockIn !== '—' &&
+      (!a.clockOut || a.clockOut === '—' || a.clockOut === '')
+    );
+
+    if (!activeLog) {
+      return res.status(400).json({
+        success: false,
+        message: 'You must be clocked in on an active shift to attach a shift handover note.',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const ymd = nowIso.slice(0, 10).replace(/-/g, '');
+    const handoverId = activeLog.handoverId || `HO-${ymd}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+
+    activeLog.handoverId = handoverId;
+    activeLog.handoverDraft = cleanNote;
+    activeLog.handoverNote = cleanNote;
+    activeLog.handoverSavedAt = nowIso;
+    const savedAudioUrl = saveHandoverAudioFile(handoverId, handoverAudioData);
+    if (savedAudioUrl) activeLog.handoverAudioUrl = savedAudioUrl;
+
+    // Also link handoverId + note to any matching active OPEN shift in cashierShifts
+    const resolvedBaseName = resolvedName.replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+    for (const s of cashierShifts) {
+      if (s.status !== 'OPEN') continue;
+      const sName = String(s.cashierName || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+      if (
+        s.cashierId === qEmpId ||
+        s.userId === qEmpId ||
+        (emp && (s.cashierId === emp.id || s.userId === emp.id)) ||
+        (resolvedBaseName && sName && sName === resolvedBaseName)
+      ) {
+        s.handoverId = handoverId;
+        s.handoverDraft = cleanNote;
+        s.handoverNote = cleanNote;
+        s.handoverSavedAt = nowIso;
+        if (!activeLog.shiftId) activeLog.shiftId = s.id;
+      }
+    }
+
+    persistAttendanceLogs();
+    persistCashierShifts();
+
+    res.json({
+      success: true,
+      message: `Handover note saved and linked to your active shift (${handoverId}).`,
+      data: {
+        handoverId,
+        shiftId: activeLog.shiftId || null,
+        handoverNote: cleanNote,
+        handoverSavedAt: nowIso,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to save shift handover note' });
+  }
+});
+
 // POST /hr/attendance/clock-out — Direct Biometric / Web Clock-Out
 router.post('/attendance/clock-out', async (req: Request, res: Response) => {
   try {
-    const { empId, staffName, notes, autoCloseShift, location, clockOutLocation, gpsLat, gpsLng } = req.body;
+    const { empId, staffName, notes, handoverAudioData, autoCloseShift, location, clockOutLocation, gpsLat, gpsLng } = req.body;
     const todayStr = new Date().toISOString().slice(0, 10);
     const nowIso = new Date().toISOString();
     const nowTime = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -2551,7 +3217,18 @@ router.post('/attendance/clock-out', async (req: Request, res: Response) => {
         todayLog.clockOutGpsLat = gpsLat;
         todayLog.clockOutGpsLng = gpsLng;
       }
-      if (notes) todayLog.notes = (todayLog.notes ? `${todayLog.notes} · ` : '') + notes;
+      const finalHandoverText = String(notes || todayLog.handoverDraft || todayLog.handoverNote || '').trim();
+      if (finalHandoverText) {
+        if (!todayLog.handoverId) {
+          const ymd = nowIso.slice(0, 10).replace(/-/g, '');
+          todayLog.handoverId = `HO-${ymd}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+        }
+        todayLog.handoverNote = finalHandoverText;
+        todayLog.handoverDraft = finalHandoverText;
+        const savedOutAudioUrl = saveHandoverAudioFile(todayLog.handoverId, handoverAudioData);
+        if (savedOutAudioUrl) todayLog.handoverAudioUrl = savedOutAudioUrl;
+        todayLog.notes = (todayLog.notes ? `${todayLog.notes} · ` : '') + finalHandoverText;
+      }
       todayLog.hours = computeAttendanceHours(todayLog);
     } else {
       // Create completed log
@@ -2968,7 +3645,16 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
       String(emp?.department || '').toLowerCase().includes('nursing') ||
       String(emp?.department || '').toLowerCase().includes('maternity');
     const approverIsMatronOrAdmin = await isMatronOrNursingHead((req as any).user);
-    const requiresMatronApproval = isNursingRoster && !approverIsMatronOrAdmin;
+    const creatorRolesArr: string[] = [
+      String((req as any).user?.role || ''),
+      ...(Array.isArray((req as any).user?.roles) ? (req as any).user.roles.map((r: any) => String(r?.name || r || '')) : []),
+    ].map(r => r.toUpperCase());
+    const creatorIsExecutiveAdmin = creatorRolesArr.some(r =>
+      r.includes('SUPER_ADMIN') || r === 'ADMIN' || r.includes('HOSPITAL_ADMIN') || r.includes('BISHOP') || r.includes('DIRECTOR')
+    );
+    // Option A (Executive Auto-Approve): Super Admin / Hospital Admin & Nursing Unit Lead shifts activate immediately;
+    // Ward / Unit Head submissions require Nursing Unit Lead approval before clock-in unlocks.
+    const requiresMatronApproval = isNursingRoster && !approverIsMatronOrAdmin && !creatorIsExecutiveAdmin;
     const resolvedLocation = location || (isCashierRole ? 'Main Outpatient Cash Desk #01' : 'Clinical Ward / OPD');
     const resolvedCashDrawer = isCashierRole ? (cashDrawer || 'Drawer-01') : '—';
 
@@ -6283,6 +6969,250 @@ export function resetHRMemoryState(options?: { clearPersisted?: boolean }) {
 
 if (isHardResetActive()) {
   resetHRMemoryState({ clearPersisted: false });
+}
+
+/**
+ * Returns ONLY staff who are actively clocked in right now (clockOut is empty)
+ * and belong to the same department/unit as the caller (or all clocked-in staff for Super Admin/Admin).
+ * Used by the Shared-Workstation 1-Click User Switcher in the top header.
+ */
+export async function getActiveClockedInColleaguesForSwitch(params: {
+  currentUserId: string;
+  currentRole: string;
+  currentRoles: string[];
+  currentDeptNames: string[];
+  currentStaffDept?: string;
+}) {
+  await hydrateHRStateFromDb();
+
+  const currentRoleUpper = String(params.currentRole || '').toUpperCase();
+  const isAdmin =
+    currentRoleUpper === 'SUPER_ADMIN' ||
+    currentRoleUpper === 'ADMIN' ||
+    (params.currentRoles || []).some((r) => ['SUPER_ADMIN', 'ADMIN'].includes(String(r || '').toUpperCase()));
+
+  // Collect all active clock-ins from HR attendanceLogs
+  const activeLogs = attendanceLogs.filter(
+    (log) =>
+      log &&
+      log.status !== 'ABSENT' &&
+      log.clockIn &&
+      log.clockIn !== '—' &&
+      (!log.clockOut || log.clockOut === '—' || log.clockOut === '')
+  );
+
+  // Also check Prisma AttendanceRecord for any active clock-ins in the last 24h
+  const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const dbActiveAttendance = await prisma.attendanceRecord
+    .findMany({
+      where: {
+        clockOut: null,
+        clockIn: { gte: since24h },
+      },
+      orderBy: { clockIn: 'desc' },
+    })
+    .catch(() => [] as any[]);
+
+  // Load all active users with staff + department mappings once for fast, accurate resolution
+  const activeUsers = await prisma.user.findMany({
+    where: { isActive: true },
+    include: {
+      staff: true,
+      departments: { include: { department: true } },
+    },
+  });
+
+  const userById = new Map<string, any>();
+  const userByStaffId = new Map<string, any>();
+  const userByEmpId = new Map<string, any>();
+  const userByFullName = new Map<string, any>();
+
+  for (const u of activeUsers) {
+    userById.set(u.id, u);
+    if (u.staff?.id) userByStaffId.set(u.staff.id, u);
+    if (u.staff?.employeeId) userByEmpId.set(String(u.staff.employeeId).toLowerCase(), u);
+    const fullName = `${u.staff?.firstName || ''} ${u.staff?.lastName || ''}`.trim().toLowerCase();
+    if (fullName) userByFullName.set(fullName, u);
+    if (u.username) userByFullName.set(u.username.toLowerCase(), u);
+  }
+
+  const genericDeptSet = new Set([
+    'clinical operations',
+    'hospital operations',
+    'general',
+    'hospital',
+    'all',
+    'staff',
+    'assigned duty station',
+  ]);
+
+  const getRoleFamily = (roleVal?: string, desigVal?: string, deptVal?: string): string => {
+    const s = `${roleVal || ''} ${desigVal || ''}`.toLowerCase();
+    if (/record|recept|front\s*desk|\bhim\b/.test(s)) return 'records';
+    if (/nurs|matron|midwi/.test(s)) return 'nurse';
+    if (/pharm/.test(s)) return 'pharmacy';
+    if (/lab|scientist|pathol|cytotech|histotech/.test(s)) return 'lab';
+    if (/cashier|billing|revenue|bursar/.test(s)) return 'cashier';
+    if (/radio|scan|imag|sonograph/.test(s)) return 'radiology';
+    if (/insur|hmo/.test(s)) return 'insurance';
+    if (/finance|account|cfo/.test(s)) return 'finance';
+    if (/doctor|physician|consultant|surgeon|medical\s*officer/.test(s)) return 'doctor';
+    const d = (deptVal || '').toLowerCase();
+    if (/record|recept|\bhim\b/.test(d)) return 'records';
+    if (/pharm/.test(d)) return 'pharmacy';
+    if (/lab|pathol/.test(d)) return 'lab';
+    if (/nurs|ward|matern|icu/.test(d)) return 'nurse';
+    if (/cashier|billing/.test(d)) return 'cashier';
+    return '';
+  };
+
+  // Determine the caller's own department tokens (excluding generic catch-alls like "Clinical Operations")
+  const callerDeptTokens = new Set<string>();
+  const addRealDept = (val?: string) => {
+    const clean = String(val || '').trim().toLowerCase();
+    if (clean && !genericDeptSet.has(clean)) callerDeptTokens.add(clean);
+  };
+  for (const d of params.currentDeptNames || []) addRealDept(d);
+  addRealDept(params.currentStaffDept);
+
+  const callerUser = userById.get(params.currentUserId);
+  const callerFullName = `${callerUser?.staff?.firstName || ''} ${callerUser?.staff?.lastName || ''}`.trim().toLowerCase();
+  const callerLog = activeLogs.find(
+    (l) =>
+      String(l.empId || '') === params.currentUserId ||
+      (callerUser?.staff?.employeeId && String(l.empId || '').toLowerCase() === String(callerUser.staff.employeeId).toLowerCase()) ||
+      (callerFullName && String(l.name || '').trim().toLowerCase() === callerFullName)
+  );
+  addRealDept(callerLog?.department);
+
+  const callerRoleFamily = getRoleFamily(
+    params.currentRole,
+    callerUser?.staff?.designation || callerLog?.role,
+    params.currentStaffDept || callerLog?.department
+  );
+
+  const deptMatches = (candidateDepts: string[]): boolean => {
+    if (isAdmin) return true;
+    if (callerDeptTokens.size === 0) return false;
+    for (const cd of candidateDepts) {
+      const c = cd.trim().toLowerCase();
+      if (!c || genericDeptSet.has(c)) continue;
+      for (const my of callerDeptTokens) {
+        if (c === my || c.includes(my) || my.includes(c)) return true;
+      }
+    }
+    return false;
+  };
+
+  const resultsByUserId = new Map<
+    string,
+    {
+      userId: string;
+      staffId: string;
+      empId: string;
+      name: string;
+      username: string;
+      role: string;
+      designation: string;
+      department: string;
+      shift: string;
+      clockIn: string;
+      profilePicture: string | null;
+    }
+  >();
+
+  const considerCandidate = (
+    u: any,
+    clockInLabel: string,
+    shiftLabel: string,
+    logDept?: string,
+    logRole?: string
+  ) => {
+    if (!u || !u.isActive) return;
+    if (u.id === params.currentUserId) return; // Skip currently active user
+
+    // Never allow non-admin staff to escalate into SUPER_ADMIN / ADMIN accounts
+    const targetRoleUpper = String(u.role || '').toUpperCase();
+    if (!isAdmin && ['SUPER_ADMIN', 'ADMIN'].includes(targetRoleUpper)) return;
+
+    // Enforce strict role-family isolation for non-admins (e.g. Records only sees Records, never Doctors/Nurses/etc.)
+    const candidateRoleFamily = getRoleFamily(
+      u.role,
+      u.staff?.designation || logRole,
+      u.staff?.department || logDept
+    );
+    if (!isAdmin && callerRoleFamily) {
+      if (candidateRoleFamily !== callerRoleFamily) return;
+    }
+
+    const uDepts: string[] = [
+      ...(u.departments || []).map((ud: any) => ud.department?.name || '').filter(Boolean),
+      u.staff?.department || '',
+      logDept || '',
+    ].filter(Boolean);
+
+    // If caller has a specific role family (e.g. records, pharmacy, lab, nurse), same role family OR same real unit matches;
+    // otherwise require matching a non-generic department
+    const sameUnit = deptMatches(uDepts);
+    if (!isAdmin && !sameUnit && (!callerRoleFamily || candidateRoleFamily !== callerRoleFamily)) return;
+
+    if (!resultsByUserId.has(u.id)) {
+      const displayName =
+        `${u.staff?.firstName || ''} ${u.staff?.lastName || ''}`.trim() || u.username;
+      resultsByUserId.set(u.id, {
+        userId: u.id,
+        staffId: u.staff?.id || '',
+        empId: u.staff?.employeeId || '',
+        name: displayName,
+        username: u.username,
+        role: u.role,
+        designation: u.staff?.designation || logRole || u.role,
+        department: logDept || u.staff?.department || uDepts[0] || 'Hospital Unit',
+        shift: shiftLabel || 'Active Shift',
+        clockIn: clockInLabel || 'On Duty',
+        profilePicture: u.profilePicture || null,
+      });
+    }
+  };
+
+  for (const log of activeLogs) {
+    const rawEmp = String(log.empId || '').trim();
+    const rawName = String(log.name || '').trim().toLowerCase();
+    const matchedUser =
+      userById.get(rawEmp) ||
+      userByStaffId.get(rawEmp) ||
+      userByEmpId.get(rawEmp.toLowerCase()) ||
+      (rawName ? userByFullName.get(rawName) : null);
+
+    if (matchedUser) {
+      considerCandidate(
+        matchedUser,
+        String(log.clockIn || ''),
+        String(log.shift || 'Active Shift'),
+        String(log.department || ''),
+        String(log.role || '')
+      );
+    }
+  }
+
+  for (const rec of dbActiveAttendance) {
+    const matchedUser =
+      userByStaffId.get(rec.staffId) ||
+      userById.get(rec.staffId) ||
+      userByEmpId.get(String(rec.staffId || '').toLowerCase());
+    if (matchedUser) {
+      const clockInStr = rec.clockIn
+        ? new Date(rec.clockIn).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+        : 'On Duty';
+      considerCandidate(matchedUser, clockInStr, 'Active Shift');
+    }
+  }
+
+  return {
+    colleagues: Array.from(resultsByUserId.values()).sort((a, b) => a.name.localeCompare(b.name)),
+    currentDepartment: Array.from(callerDeptTokens)[0] || params.currentStaffDept || (isAdmin ? 'All Units (Admin)' : ''),
+    isAdmin,
+  };
 }
 
 export default router;

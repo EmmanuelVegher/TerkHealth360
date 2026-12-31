@@ -250,6 +250,7 @@ const Layout = () => {
   return (
     <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default', pb: offlineCount > 0 ? 8 : 0 }}>
       <Sidebar
+        key={`sidebar-${user?.id || 'guest'}`}
         mobileOpen={mobileOpen}
         onMobileClose={() => setMobileOpen(false)}
         collapsed={sidebarCollapsed}
@@ -482,7 +483,9 @@ const Layout = () => {
               </Paper>
             </Box>
           ) : (
-            <Outlet />
+            <Box key={`page-${user?.id || 'guest'}`}>
+              <Outlet />
+            </Box>
           )}
         </Box>
       </Box>
@@ -636,10 +639,10 @@ const Layout = () => {
       )}
 
       {/* Global Urgent Message Clinical Audio & Dialog Alert */}
-      <GlobalUrgentMessageAlert />
+      <GlobalUrgentMessageAlert key={`urgent-${user?.id || 'guest'}`} />
 
       {/* Global Incoming Direct Message Alert Dialog + Soft Chime */}
-      <DirectMessageAlertListener />
+      <DirectMessageAlertListener key={`dm-${user?.id || 'guest'}`} />
 
       {/* Global OpenMed Agentic RAG Floating Chat Widget (Commented out per user request) */}
       {/* <OpenMedFloatingChatWidget /> */}

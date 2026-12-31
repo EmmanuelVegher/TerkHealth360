@@ -29,6 +29,7 @@ import queuesRoutes from './routes/queues.js';
 import portalRoutes from './routes/portal.js';
 import nursingRoutes from './routes/nursing.js';
 import triageRoutes from './routes/triage.js';
+import clinicalChartsRoutes from './routes/clinicalCharts.js';
 import emarRoutes from './routes/emar.js';
 import maternityRoutes from './routes/maternity.js';
 import collaborationRoutes from './routes/collaboration.js';
@@ -294,6 +295,7 @@ app.use('/api/fhir', (req, res, next) => {
 app.use('/api/terminology', terminologyRoutes);
 app.use('/api/nursing', authMiddleware, nursingRoutes);
 app.use('/api/triage', authMiddleware, triageRoutes);
+app.use('/api/clinical-charts', authMiddleware, clinicalChartsRoutes);
 app.use('/api/emar', authMiddleware, emarRoutes);
 app.use('/api/maternity', authMiddleware, maternityRoutes);
 app.use('/api/collaboration', authMiddleware, collaborationRoutes);

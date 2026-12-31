@@ -253,34 +253,96 @@ const PatientRegistration = () => {
     }
   }, [formData.birthDate]);
 
-  // ── Real Webcam via getUserMedia ──────────────────────────────────────────
+  // ── Cross-OS Webcam via getUserMedia (Windows, macOS, Linux, Android, iOS) + File/Native Capture Fallback ──
   const [webcamOpen, setWebcamOpen] = useState(false);
   const [camError, setCamError] = useState('');
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const filePhotoInputRef = useRef<HTMLInputElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+
+  const handlePhotoFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFormData(prev => ({ ...prev, photoUrl: reader.result as string }));
+        stopCamera();
+        setWebcamOpen(false);
+        enqueueSnackbar('Patient photo loaded successfully!', { variant: 'success' });
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const startCamera = useCallback(async () => {
     setCamError('');
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
+
+    // Check browser secure-context requirement (browsers disable getUserMedia on plain http://<LAN-IP>)
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      setCamError(
+        `Live webcam is blocked by your browser on plain HTTP (${window.location.origin}). ` +
+        `Use "Upload / Native Camera" below right now, OR start the server with HTTPS (npm run dev:https) so all Windows/Mac LAN laptops can use live webcam & mic directly.`
+      );
+      return;
+    }
+
+    const attempts: MediaStreamConstraints[] = [
+      { video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+      { video: true, audio: false },
+    ];
+
+    let stream: MediaStream | null = null;
+    let lastErr: any = null;
+
+    for (const constraints of attempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        // Stop immediately if user explicitly denied permission
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') break;
+      }
+    }
+
+    // Final fallback: pick first enumerated videoinput device explicitly (helps some Windows DirectShow/USB cameras)
+    if (!stream && lastErr?.name !== 'NotAllowedError' && lastErr?.name !== 'PermissionDeniedError') {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const firstCam = devices.find(d => d.kind === 'videoinput');
+        if (firstCam?.deviceId) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: firstCam.deviceId } },
+            audio: false,
+          });
+        }
+      } catch (enumErr: any) {
+        lastErr = enumErr;
+      }
+    }
+
+    if (stream) {
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        videoRef.current.play();
+        try { await videoRef.current.play(); } catch {}
       }
-    } catch (err: any) {
-      setCamError(
-        err.name === 'NotAllowedError'
-          ? 'Camera access denied. Please allow camera permission in your browser.'
-          : err.name === 'NotFoundError'
-          ? 'No camera detected. Please connect a webcam and try again.'
-          : `Camera error: ${err.message}`
-      );
+      return;
     }
+
+    const errName = lastErr?.name || '';
+    setCamError(
+      errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
+        ? 'Camera access denied. Click the camera/lock icon in your browser address bar and select Allow, then click Retry.'
+        : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+        ? 'No webcam detected on this laptop. Connect a camera or use "Upload / Native Camera" below.'
+        : errName === 'NotReadableError' || errName === 'TrackStartError'
+        ? 'Camera is currently in use by another app (e.g. Zoom, Teams, or Windows Camera). Close that app and click Retry.'
+        : `Could not start live webcam (${lastErr?.message || 'Unknown error'}). You can use "Upload / Native Camera" below.`
+    );
   }, []);
 
   const stopCamera = useCallback(() => {
@@ -383,11 +445,31 @@ const PatientRegistration = () => {
     return match ? match.fee : 1500;
   };
 
+  const [submitErrors, setSubmitErrors] = useState<string[]>([]);
+
   const handleFinalSubmit = async () => {
     if (formData.registrationType === 'LABOUR_DELIVERY' && formData.gender !== 'FEMALE') {
       setMaleWarningOpen(true);
       return;
     }
+
+    // Explicit client-side pre-validation so staff immediately know which field(s) need attention
+    const missingIssues: string[] = [];
+    if (!formData.firstName?.trim()) missingIssues.push('First Name (Step 1 — Demographics): Required');
+    if (!formData.lastName?.trim()) missingIssues.push('Last Name (Step 1 — Demographics): Required');
+    if (!formData.gender) missingIssues.push('Gender / Sex (Step 1 — Demographics): Please select Male or Female');
+    if (!formData.phone?.trim() || formData.phone.trim().length < 5) missingIssues.push('Phone Number (Step 1 — Demographics): Enter at least 5 digits');
+    if (!formData.address?.trim() || formData.address.trim().length < 2) missingIssues.push('Street / Home Address (Step 1 — Demographics): Enter at least 2 characters');
+    if (!formData.city?.trim() || formData.city.trim().length < 2) missingIssues.push('City / Town (Step 1 — Demographics): Enter at least 2 characters');
+    if (!formData.registrationType) missingIssues.push('Registration Category (Step 3): Please select a category');
+
+    if (missingIssues.length > 0) {
+      setSubmitErrors(missingIssues);
+      enqueueSnackbar(`Please fix: ${missingIssues.join(' • ')}`, { variant: 'error' });
+      return;
+    }
+
+    setSubmitErrors([]);
     setLoading(true);
     try {
       const res = await api.post('/patients', {
@@ -409,7 +491,16 @@ const PatientRegistration = () => {
       await checkPatientInsurance(pat.id);
       setActiveStep(3);
     } catch (err: any) {
-      enqueueSnackbar(err.response?.data?.message || 'Registration failed', { variant: 'error' });
+      const fieldErrors = err.response?.data?.fieldErrors;
+      if (Array.isArray(fieldErrors) && fieldErrors.length > 0) {
+        const formatted = fieldErrors.map((fe: any) => `${fe.label || fe.field}: ${fe.message}`);
+        setSubmitErrors(formatted);
+        enqueueSnackbar(formatted.join(' • '), { variant: 'error' });
+      } else {
+        const msg = err.response?.data?.message || 'Registration failed. Please check all required fields.';
+        setSubmitErrors([msg]);
+        enqueueSnackbar(msg, { variant: 'error' });
+      }
     } finally {
       setLoading(false);
     }
@@ -440,6 +531,30 @@ const PatientRegistration = () => {
             </Step>
           ))}
         </Stepper>
+
+        {submitErrors.length > 0 && (
+          <Alert
+            severity="error"
+            onClose={() => setSubmitErrors([])}
+            action={
+              activeStep !== 0 ? (
+                <Button color="inherit" size="small" variant="outlined" onClick={() => setActiveStep(0)} sx={{ fontWeight: 700, textTransform: 'none' }}>
+                  Go to Step 1 (Demographics)
+                </Button>
+              ) : undefined
+            }
+            sx={{ mb: 3, borderRadius: 2 }}
+          >
+            <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 0.5 }}>
+              Please correct the following field(s) before completing registration:
+            </Typography>
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {submitErrors.map((msg, i) => (
+                <li key={i}><Typography variant="body2">{msg}</Typography></li>
+              ))}
+            </ul>
+          </Alert>
+        )}
 
         {activeStep === 0 && (
           <Grid container spacing={3}>
@@ -1010,19 +1125,35 @@ const PatientRegistration = () => {
           )}
           {/* Hidden canvas used to extract the still frame */}
           <canvas ref={canvasRef} style={{ display: 'none' }} />
+          {/* Hidden native OS camera / photo file picker (works on ALL OSes even over plain HTTP LAN) */}
+          <input
+            ref={filePhotoInputRef}
+            type="file"
+            accept="image/*"
+            capture="user"
+            style={{ display: 'none' }}
+            onChange={handlePhotoFileSelect}
+          />
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-            Position the patient's face in the frame, then click "Take Snapshot".
+            Position the patient's face in the frame, then click "Take Snapshot" — or use "Upload / Native Camera" on any device.
           </Typography>
         </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
+        <DialogActions sx={{ px: 3, pb: 2, flexWrap: 'wrap', gap: 1 }}>
           <Button
             onClick={() => { stopCamera(); setWebcamOpen(false); }}
             color="inherit"
           >
             Cancel
           </Button>
+          <Button
+            variant="outlined"
+            color="secondary"
+            onClick={() => filePhotoInputRef.current?.click()}
+          >
+            Upload / Native Camera
+          </Button>
           {camError ? (
-            <Button variant="outlined" onClick={startCamera}>
+            <Button variant="contained" onClick={startCamera}>
               Retry Camera
             </Button>
           ) : (

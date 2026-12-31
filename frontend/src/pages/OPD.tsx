@@ -21,8 +21,10 @@ import {
 } from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from 'react-query';
 import { api } from '../services/api';
+import { ClinicalChartsHubDialog, ClinicalChartTabKey } from '../components/ClinicalChartsHub';
 import { calculateRxQuantityAndCost } from '../utils/rxCalculator';
 import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
+import { extractPatientAgeAndWeight } from '../utils/patientDemographics';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { alpha } from '@mui/material/styles';
@@ -285,6 +287,8 @@ const OPD = () => {
 
   // Doctor Patient Transfer Modal state
   const [openTransferModal, setOpenTransferModal] = useState(false);
+  const [opdVitalsChartOpen, setOpdVitalsChartOpen] = useState(false);
+  const [opdChartTab, setOpdChartTab] = useState<ClinicalChartTabKey>('vitals');
   const [transferNotes, setTransferNotes] = useState('');
   const [targetDoctor, setTargetDoctor] = useState<any>(null);
   const [doctorsList, setDoctorsList] = useState<any[]>([]);
@@ -698,6 +702,7 @@ const OPD = () => {
   const [presCart, setPresCart]         = useState<any[]>([]);
   const [selectedMedId, setSelectedMedId] = useState('');
   const [medDose, setMedDose]           = useState('1 tab');
+  const [medBrandName, setMedBrandName] = useState('');
   const [medFreq, setMedFreq]           = useState('TDS');
   const [medDuration, setMedDuration]   = useState('5 Days');
   const [medRoute, setMedRoute]         = useState('Oral');
@@ -1202,8 +1207,20 @@ const OPD = () => {
     setAiLabRecs([]);
 
     try {
+      const patRef = selectedEncounter?.subject?.reference?.replace('Patient/', '') || (selectedEncounter as any)?.patientId;
+      const aw = extractPatientAgeAndWeight({
+        birthDate: emrSummary?.patient?.birthDate || (selectedEncounter as any)?.patient?.birthDate,
+        triageRecords: emrSummary?.triageRecords || (selectedEncounter as any)?.patient?.triageRecords,
+        vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+      });
       const [medRes, labRes] = await Promise.all([
-        api.post('/openmed/suggest-meds', { diagnosisCode: diagCode, chiefComplaint: complaintText }),
+        api.post('/openmed/suggest-meds', {
+          diagnosisCode: diagCode,
+          chiefComplaint: complaintText,
+          patientId: patRef,
+          ageYears: aw.ageYears,
+          weightKg: aw.weightKg,
+        }),
         api.post('/openmed/suggest-labs', { diagnosisCode: diagCode, chiefComplaint: complaintText }),
       ]);
 
@@ -1335,11 +1352,18 @@ const OPD = () => {
     const stockQty = liveStock > 0 ? liveStock : Number(med.stockQty || med.quantityInStock || med.stock || 0);
     const isExt = Boolean(med.isExternal || (!med.inStock && stockQty === 0));
     const calc = calculateRxQuantityAndCost(med, medDose, medFreq, medDuration);
+    const canonicalGeneric = med.genericName || med.name;
+    const customBrand = (medBrandName || med.brandName || '').trim();
+    const displayName = customBrand && customBrand.toLowerCase() !== String(canonicalGeneric || '').toLowerCase()
+      ? `${customBrand} (${canonicalGeneric})`
+      : (med.name || med.genericName);
     setPresCart(prev => [
       ...prev,
       {
         medId: isExt ? '' : med.id,
-        name: med.name || med.genericName,
+        name: displayName,
+        genericName: canonicalGeneric,
+        brandName: customBrand || undefined,
         type: isExt ? 'EXTERNAL' : 'CUSTOM',
         category: med.category || 'Outpatient Stock',
         dose: medDose,
@@ -1352,10 +1376,13 @@ const OPD = () => {
         quantityPrescribed: calc.quantityPrescribed,
         unitLabel: calc.unitLabel,
         unitPrice: isExt ? 0 : calc.estimatedCost,
-        rational: isExt ? 'External purchase / Pharmacy Data Dictionary' : `${calc.quantityPrescribed} ${calc.unitLabel}(s) · Est. ₦${calc.estimatedCost.toLocaleString()}`,
+        rational: isExt
+          ? `External purchase / Pharmacy Data Dictionary${customBrand ? ` · Generic: ${canonicalGeneric}` : ''}`
+          : `${calc.quantityPrescribed} ${calc.unitLabel}(s) · Est. ₦${calc.estimatedCost.toLocaleString()}`,
       }
     ]);
     setSelectedMedId('');
+    setMedBrandName('');
     enqueueSnackbar(
       isExt
         ? `Added ${med.name} to prescription cart (External Purchase)`
@@ -2709,6 +2736,19 @@ const OPD = () => {
                   <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.72)', display: 'block', mt: 0.3 }}>
                     OPD Case: {selectedEncounter?.id ? `OPD-${selectedEncounter.id.substring(0, 6).toUpperCase()}` : 'N/A'} · Type: {selectedEncounter?.class?.code || 'Ambulatory'}
                   </Typography>
+                  {(() => {
+                    const aw = extractPatientAgeAndWeight({
+                      birthDate: emrSummary?.patient?.birthDate || (selectedEncounter as any)?.patient?.birthDate,
+                      triageRecords: emrSummary?.triageRecords || (selectedEncounter as any)?.patient?.triageRecords,
+                      vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+                    });
+                    return (
+                      <Stack direction="row" spacing={0.8} sx={{ mt: 0.6 }} flexWrap="wrap">
+                        <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 20, fontSize: '0.67rem', fontWeight: 800, bgcolor: 'rgba(167,139,250,0.22)', color: '#ede9fe' }} />
+                        <Chip size="small" label={`Weight: ${aw.weightLabel}`} sx={{ height: 20, fontSize: '0.67rem', fontWeight: 800, bgcolor: aw.weightKg ? 'rgba(52,211,153,0.22)' : 'rgba(251,191,36,0.22)', color: aw.weightKg ? '#a7f3d0' : '#fde68a' }} />
+                      </Stack>
+                    );
+                  })()}
                 </Box>
               </Box>
 
@@ -2815,6 +2855,41 @@ const OPD = () => {
                 }}
               >
                 {completingConsultation ? 'Completing...' : '🏁 End Consultation'}
+              </Button>
+
+              {/* Clinical Charts & Referral Letter Buttons */}
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<MonitorHeart fontSize="small" />}
+                onClick={() => { setOpdChartTab('vitals'); setOpdVitalsChartOpen(true); }}
+                sx={{
+                  color: '#fff',
+                  borderColor: 'rgba(255,255,255,0.45)',
+                  fontWeight: 800,
+                  fontSize: '0.74rem',
+                  textTransform: 'none',
+                  borderRadius: 2,
+                  '&:hover': { bgcolor: 'rgba(255,255,255,0.14)', borderColor: '#fff' },
+                }}
+              >
+                Clinical Charts
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => { setOpdChartTab('referral'); setOpdVitalsChartOpen(true); }}
+                sx={{
+                  color: '#fef08a',
+                  borderColor: 'rgba(254,240,138,0.55)',
+                  fontWeight: 800,
+                  fontSize: '0.74rem',
+                  textTransform: 'none',
+                  borderRadius: 2,
+                  '&:hover': { bgcolor: 'rgba(254,240,138,0.15)', borderColor: '#fef08a' },
+                }}
+              >
+                Referral Letter
               </Button>
 
               {/* Doctor-to-Doctor Transfer Button */}
@@ -3222,9 +3297,14 @@ const OPD = () => {
 
                     <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <Typography variant="caption" color="text.secondary">Objective Findings & Physical Examination</Typography>
-                      <Button size="small" variant="text" onClick={handleImportVitals} sx={{ textTransform: 'none', py: 0, fontSize: '0.7rem' }}>
-                        Import Triage Vitals
-                      </Button>
+                      <Stack direction="row" spacing={1}>
+                        <Button size="small" variant="text" color="success" onClick={() => setOpdVitalsChartOpen(true)} sx={{ textTransform: 'none', py: 0, fontSize: '0.7rem', fontWeight: 700 }}>
+                          Full Vital Signs Chart
+                        </Button>
+                        <Button size="small" variant="text" onClick={handleImportVitals} sx={{ textTransform: 'none', py: 0, fontSize: '0.7rem' }}>
+                          Import Triage Vitals
+                        </Button>
+                      </Stack>
                     </Box>
 
                     <SmartFormattedTextArea
@@ -3348,7 +3428,22 @@ const OPD = () => {
                         </Tooltip>
                       </Box>
                       <Typography variant="caption" color="text.secondary" display="block" mb={1.5}>
-                        Calculated for ICD-10: <strong>{effectiveAssessments.join(', ')}</strong>. Click "Add & Edit Dosing" to prescribe.
+                        Calculated for ICD-10: <strong>{effectiveAssessments.join(', ')}</strong>
+                        {(() => {
+                          const aw = extractPatientAgeAndWeight({
+                            birthDate: emrSummary?.patient?.birthDate || (selectedEncounter as any)?.patient?.birthDate,
+                            triageRecords: emrSummary?.triageRecords || (selectedEncounter as any)?.patient?.triageRecords,
+                            vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+                          });
+                          return (
+                            <>
+                              {' · '}
+                              <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 18, fontSize: '0.63rem', fontWeight: 800, bgcolor: '#ede9fe', color: '#5b21b6', mx: 0.3 }} />
+                              <Chip size="small" label={`Weight: ${aw.weightLabel}`} sx={{ height: 18, fontSize: '0.63rem', fontWeight: 800, bgcolor: aw.weightKg ? '#dcfce7' : '#fef3c7', color: aw.weightKg ? '#166534' : '#92400e', mx: 0.3 }} />
+                            </>
+                          );
+                        })()}
+                        {' — Click "Add & Edit Dosing" to prescribe.'}
                       </Typography>
 
                       {aiLoadingMeds ? (
@@ -3377,6 +3472,15 @@ const OPD = () => {
                                             label={rec.priority}
                                             size="small"
                                             color={rec.priority === 'FIRST-LINE' ? 'primary' : rec.priority === 'ADJUNCT' ? 'info' : 'default'}
+                                            sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
+                                          />
+                                        )}
+                                        {rec.dosingBasis && (
+                                          <Chip
+                                            label={rec.dosingBasis}
+                                            size="small"
+                                            color="secondary"
+                                            variant="outlined"
                                             sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
                                           />
                                         )}
@@ -3543,6 +3647,17 @@ const OPD = () => {
                         <TextField label="Route" select fullWidth size="small" value={medRoute} onChange={e => setMedRoute(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
                           {ROUTE_OPTIONS.map(r => <MenuItem key={r} value={r}>{r}</MenuItem>)}
                         </TextField>
+                      </Grid>
+                      <Grid item xs={12}>
+                        <TextField
+                          label="Brand Name (Optional — Display alongside Canonical Generic Name)"
+                          placeholder="e.g. Rocephin, Augmentin, Emzor Paracetamol (Data Dictionary generic name is still saved for FHIR interoperability)"
+                          fullWidth
+                          size="small"
+                          value={medBrandName}
+                          onChange={e => setMedBrandName(e.target.value)}
+                          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                        />
                       </Grid>
                     </Grid>
 
@@ -4024,30 +4139,40 @@ const OPD = () => {
                                   )}
                                   <Chip label={o.status || 'PENDING'} size="small" color={o.status === 'COMPLETED' ? 'success' : 'warning'} sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
                                   {o.isExternalReferral && o.referralId && (
-                                    <Button
-                                      size="small"
-                                      variant="contained"
-                                      onClick={() => setExtResultTarget({
-                                        referralId: o.referralId,
-                                        orderNumber: o.orderNumber,
-                                        testName: o.items?.[0]?.testName || 'External Lab Test',
-                                        referredTo: o.referredTo,
-                                        patientName: selectedEncounter?.subject?.display || '',
-                                        existingResult: o.resultSummary || '',
-                                      })}
-                                      sx={{
-                                        bgcolor: o.status === 'COMPLETED' ? '#0284c7' : '#047857',
-                                        '&:hover': { bgcolor: o.status === 'COMPLETED' ? '#0369a1' : '#065f46' },
-                                        textTransform: 'none',
-                                        fontWeight: 800,
-                                        fontSize: '0.68rem',
-                                        py: 0.25,
-                                        px: 1.2,
-                                        borderRadius: 1.5,
-                                      }}
-                                    >
-                                      {o.status === 'COMPLETED' ? 'Update Result' : 'Enter External Result'}
-                                    </Button>
+                                    o.status === 'COMPLETED' ? (
+                                      <Chip
+                                        label="🔒 Result Locked"
+                                        size="small"
+                                        color="success"
+                                        variant="outlined"
+                                        sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }}
+                                      />
+                                    ) : (
+                                      <Button
+                                        size="small"
+                                        variant="contained"
+                                        onClick={() => setExtResultTarget({
+                                          referralId: o.referralId,
+                                          orderNumber: o.orderNumber,
+                                          testName: o.items?.[0]?.testName || 'External Lab Test',
+                                          referredTo: o.referredTo,
+                                          patientName: selectedEncounter?.subject?.display || '',
+                                          existingResult: o.resultSummary || '',
+                                        })}
+                                        sx={{
+                                          bgcolor: '#047857',
+                                          '&:hover': { bgcolor: '#065f46' },
+                                          textTransform: 'none',
+                                          fontWeight: 800,
+                                          fontSize: '0.68rem',
+                                          py: 0.25,
+                                          px: 1.2,
+                                          borderRadius: 1.5,
+                                        }}
+                                      >
+                                        Enter External Result
+                                      </Button>
+                                    )
                                   )}
                                 </Stack>
                               </Box>
@@ -5098,6 +5223,26 @@ const OPD = () => {
         onClose={() => setExtResultTarget(null)}
         onSaved={() => {
           const patId = selectedEncounter?.subject?.reference?.replace('Patient/', '');
+          if (patId) fetchEmrData(patId);
+        }}
+      />
+
+      {/* Unified Patient Clinical Charts & Referral Letter Suite Dialog */}
+      <ClinicalChartsHubDialog
+        open={opdVitalsChartOpen}
+        onClose={() => setOpdVitalsChartOpen(false)}
+        patientId={
+          selectedEncounter?.subject?.reference
+            ? selectedEncounter.subject.reference.replace('Patient/', '')
+            : ((selectedEncounter as any)?.patient?.id || null)
+        }
+        patientName={selectedEncounter?.subject?.display || ''}
+        defaultTab={opdChartTab}
+        defaultUnit="OUTPATIENT"
+        onRecordSaved={() => {
+          const patId = selectedEncounter?.subject?.reference
+            ? selectedEncounter.subject.reference.replace('Patient/', '')
+            : ((selectedEncounter as any)?.patient?.id || '');
           if (patId) fetchEmrData(patId);
         }}
       />

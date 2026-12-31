@@ -5,6 +5,24 @@ import { isHardResetActive } from '../utils/resetState.js';
 
 const router = Router();
 
+function isWardConfigAdmin(user: any): boolean {
+  if (!user) return false;
+  const roleStr = String(user.role || '').toUpperCase();
+  const rolesArr = Array.isArray(user.roles) ? user.roles.map((r: any) => String(r || '').toUpperCase()) : [];
+  const desig = String(user.designation || '').toLowerCase();
+  return (
+    roleStr === 'SUPER_ADMIN' ||
+    roleStr === 'ADMIN' ||
+    roleStr === 'HOSPITAL_ADMIN' ||
+    roleStr === 'HOSPITAL_ADMINISTRATOR' ||
+    rolesArr.some((r: string) => ['SUPER_ADMIN', 'ADMIN', 'HOSPITAL_ADMIN', 'HOSPITAL_ADMINISTRATOR'].includes(r)) ||
+    desig.includes('hospital administrator') ||
+    desig.includes('hospital admin') ||
+    desig === 'admin' ||
+    desig.includes('super admin')
+  );
+}
+
 // ── GET /wards — list all wards ────────────────────────────────────────────────
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
@@ -45,6 +63,7 @@ router.get('/', authMiddleware, async (req, res, next) => {
 
     const result = wards.map((w) => ({
       ...w,
+      capacity: w.beds.length > 0 ? w.beds.length : w.capacity,
       totalBeds: w.beds.length,
       occupiedBeds: w.beds.filter((b) => b.status === 'OCCUPIED').length,
     }));
@@ -55,9 +74,12 @@ router.get('/', authMiddleware, async (req, res, next) => {
   }
 });
 
-// ── POST /wards — create a ward ────────────────────────────────────────────────
+// ── POST /wards — create a ward (Admin / Hospital Administrator / Super Admin only) ──
 router.post('/', authMiddleware, async (req: any, res, next) => {
   try {
+    if (!isWardConfigAdmin(req.user)) {
+      return res.status(403).json({ message: 'Only Hospital Administrator, Admin, or Super Admin can configure wards.' });
+    }
     const { name, type, wardCategory, gender, capacity, description, color } = req.body;
 
     if (!name || !wardCategory) {
@@ -102,24 +124,83 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
   }
 });
 
-// ── PUT /wards/:id — update a ward ────────────────────────────────────────────
+// Helper: Ensure a ward's Bed records stay synchronized with its configured capacity
+async function syncWardBedsToCapacity(tx: any, ward: { id: string; name: string; wardCategory?: string | null; capacity: number }) {
+  const targetCap = Math.max(0, Number(ward.capacity) || 0);
+  const existingBeds = await tx.bed.findMany({
+    where: { wardId: ward.id },
+    orderBy: { number: 'asc' },
+  });
+
+  if (existingBeds.length < targetCap) {
+    const rawPrefix = (ward.wardCategory || ward.name || 'BED').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const prefix = (rawPrefix.substring(0, 3) || 'BED');
+    const existingNums = new Set(existingBeds.map((b: any) => String(b.number).toUpperCase()));
+    const toCreate: Array<{ number: string; wardId: string; status: string }> = [];
+    let seq = 1;
+    while (existingBeds.length + toCreate.length < targetCap) {
+      const candidate = `${prefix}-${String(seq).padStart(2, '0')}`;
+      seq++;
+      if (!existingNums.has(candidate.toUpperCase())) {
+        existingNums.add(candidate.toUpperCase());
+        toCreate.push({ number: candidate, wardId: ward.id, status: 'AVAILABLE' });
+      }
+      if (seq > targetCap + 500) break;
+    }
+    if (toCreate.length > 0) {
+      await tx.bed.createMany({ data: toCreate, skipDuplicates: true });
+    }
+  } else if (existingBeds.length > targetCap) {
+    // Only trim unoccupied excess beds (never delete occupied beds)
+    const excessCount = existingBeds.length - targetCap;
+    const removable = existingBeds
+      .filter((b: any) => b.status !== 'OCCUPIED')
+      .reverse()
+      .slice(0, excessCount);
+    if (removable.length > 0) {
+      await tx.bed.deleteMany({
+        where: { id: { in: removable.map((b: any) => b.id) } },
+      });
+    }
+  }
+}
+
+// ── PUT /wards/:id — update a ward (Admin / Hospital Administrator / Super Admin only) ──
 router.put('/:id', authMiddleware, async (req: any, res, next) => {
   try {
+    if (!isWardConfigAdmin(req.user)) {
+      return res.status(403).json({ message: 'Only Hospital Administrator, Admin, or Super Admin can configure wards.' });
+    }
     const { name, type, wardCategory, gender, capacity, description, color, isActive } = req.body;
+    const parsedCapacity = capacity !== undefined && capacity !== '' ? Math.max(0, Number(capacity) || 0) : undefined;
 
-    const ward = await prisma.ward.update({
-      where: { id: req.params.id },
-      data: {
-        name: name?.trim(),
-        type: type || wardCategory,
-        wardCategory,
-        gender: gender || null,
-        capacity: capacity !== undefined ? parseInt(capacity) : undefined,
-        description,
-        color,
-        isActive,
-      },
-      include: { beds: true },
+    const ward = await prisma.$transaction(async (tx) => {
+      const updated = await tx.ward.update({
+        where: { id: req.params.id },
+        data: {
+          ...(name !== undefined ? { name: String(name).trim() } : {}),
+          ...(type !== undefined || wardCategory !== undefined ? { type: type || wardCategory } : {}),
+          ...(wardCategory !== undefined ? { wardCategory } : {}),
+          ...(gender !== undefined ? { gender: gender || null } : {}),
+          ...(parsedCapacity !== undefined ? { capacity: parsedCapacity } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(color !== undefined ? { color } : {}),
+          ...(isActive !== undefined ? { isActive } : {}),
+        },
+      });
+
+      if (parsedCapacity !== undefined) {
+        await syncWardBedsToCapacity(tx, updated);
+      }
+
+      const fresh = await tx.ward.findUnique({
+        where: { id: updated.id },
+        include: { beds: { orderBy: { number: 'asc' } } },
+      });
+      if (fresh && fresh.beds.length !== fresh.capacity) {
+        await tx.ward.update({ where: { id: fresh.id }, data: { capacity: fresh.beds.length } });
+      }
+      return fresh ? { ...fresh, totalBeds: fresh.beds.length, capacity: fresh.beds.length } : fresh;
     });
 
     res.json(ward);
@@ -131,9 +212,12 @@ router.put('/:id', authMiddleware, async (req: any, res, next) => {
   }
 });
 
-// ── DELETE /wards/:id — delete or deactivate a ward ────────────────────────────
+// ── DELETE /wards/:id — delete or deactivate a ward (Admin / Hospital Administrator / Super Admin only) ──
 router.delete('/:id', authMiddleware, async (req: any, res, next) => {
   try {
+    if (!isWardConfigAdmin(req.user)) {
+      return res.status(403).json({ message: 'Only Hospital Administrator, Admin, or Super Admin can delete wards.' });
+    }
     const wardId = req.params.id;
 
     // Check if ward has occupied beds

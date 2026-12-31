@@ -24,6 +24,7 @@ interface AuthContextType {
   login: (usernameOrEmail: string, password: string, trustDevice?: boolean) => Promise<{ requires2FA?: boolean; twoFactorType?: string; tempToken?: string; requiresPasswordChange?: boolean; username?: string } | void>;
   verify2FA: (tempToken: string, code: string, trustDevice?: boolean) => Promise<void>;
   completeBiometricLogin: (newToken: string, newUser: User) => void;
+  switchUserSession: (newToken: string, newUser: User) => void;
   logout: () => void;
   isAuthenticated: boolean;
   isLoading: boolean;
@@ -141,6 +142,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     localStorage.setItem('cached_user', JSON.stringify(newUser));
   };
 
+  const switchUserSession = (newToken: string, newUser: User) => {
+    localStorage.setItem('token', newToken);
+    localStorage.setItem('cached_user', JSON.stringify(newUser));
+    api.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
+    setToken(newToken);
+    setUser(newUser);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hospital_user_switched', { detail: newUser }));
+    }
+  };
+
   const logout = () => {
     if (token) {
       api.post('/auth/logout', {}).catch(err => console.error(err));
@@ -191,7 +203,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, verify2FA, completeBiometricLogin, logout, isAuthenticated: !!user, isLoading, checkPermission, refreshUser }}>
+    <AuthContext.Provider value={{ user, token, login, verify2FA, completeBiometricLogin, switchUserSession, logout, isAuthenticated: !!user, isLoading, checkPermission, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

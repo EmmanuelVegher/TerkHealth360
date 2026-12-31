@@ -75,8 +75,8 @@ const Login = () => {
   const [step, setStep] = useState<'login' | 'mfa' | 'reset_temp' | 'forgot'>('login');
 
   // Login form state
-  const [usernameOrEmail, setUsernameOrEmail] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [usernameOrEmail, setUsernameOrEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [trustDevice, setTrustDevice] = useState(false);
   const [enrollFingerprint, setEnrollFingerprint] = useState(false);

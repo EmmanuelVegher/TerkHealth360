@@ -443,6 +443,20 @@ const MPI = () => {
                       <Typography variant="body2" sx={{ fontWeight: 700 }}>
                         {p.mrn}
                       </Typography>
+                      {(p.mrn?.startsWith('INS-') || p.createdBy === 'Insurance Department' || (p.insurance && p.insurance !== 'Self-Pay' && p.insurance !== 'None' && !p.mrn?.startsWith('FFH-') && !p.mrn?.startsWith('EXT-') && !p.mrn?.startsWith('ART-'))) && (
+                        <Chip
+                          label="Insurance Dept ID"
+                          size="small"
+                          sx={{
+                            bgcolor: 'rgba(124, 58, 237, 0.12)',
+                            color: '#6d28d9',
+                            fontWeight: 800,
+                            fontSize: '0.64rem',
+                            height: 18,
+                            mt: 0.3,
+                          }}
+                        />
+                      )}
                       {p.artNumber && (
                         <Chip
                           label={`ART: ${p.artNumber}`}
@@ -489,8 +503,20 @@ const MPI = () => {
                       </Typography>
                     </TableCell>
                     <TableCell>
-                      <Typography variant="caption" sx={{ fontWeight: 600, color: p.mrn.startsWith('EXT-') ? 'primary.main' : 'text.secondary' }}>
-                        {p.createdBy || (p.mrn.startsWith('EXT-') ? 'External / Walk-in' : 'Registration Desk')}
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          fontWeight: 600,
+                          color: p.mrn?.startsWith('INS-')
+                            ? '#6d28d9'
+                            : p.mrn?.startsWith('EXT-')
+                            ? 'primary.main'
+                            : 'text.secondary',
+                        }}
+                      >
+                        {p.mrn?.startsWith('INS-')
+                          ? 'Insurance Department'
+                          : p.createdBy || (p.mrn?.startsWith('EXT-') ? 'External / Walk-in' : 'Registration Desk')}
                       </Typography>
                     </TableCell>
                     <TableCell>

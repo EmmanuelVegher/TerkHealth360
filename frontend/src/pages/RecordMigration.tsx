@@ -106,6 +106,11 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import {
+  saveScannedPagesDraft,
+  loadScannedPagesDraft,
+  clearScannedPagesDraft,
+} from '../utils/scannedFolderStorage';
 import { useAuth } from '../contexts/AuthContext';
 
 type FormTypeOption =
@@ -625,6 +630,14 @@ export default function RecordMigration({
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [shutterFlash, setShutterFlash] = useState<boolean>(false);
+  const [autoSnapEnabled, setAutoSnapEnabled] = useState<boolean>(false);
+  const [autoSnapSeconds, setAutoSnapSeconds] = useState<number>(3);
+  const [autoSnapCountdown, setAutoSnapCountdown] = useState<number>(3);
+  const [draftHydrated, setDraftHydrated] = useState<boolean>(false);
+  const [isPortraitView, setIsPortraitView] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight >= window.innerWidth : true
+  );
 
   // Scanned Pages Batch & Next Snap Selector
   const [nextSnapFormType, setNextSnapFormType] = useState<FormTypeOption>('AUTO_DETECT');
@@ -638,6 +651,7 @@ export default function RecordMigration({
   const [isExtracting, setIsExtracting] = useState<boolean>(false);
   const [extractionStep, setExtractionStep] = useState<string>('');
   const [extractionError, setExtractionError] = useState<string | null>(null);
+  const [extractionErrorDialogOpen, setExtractionErrorDialogOpen] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<number>(0);
 
   // Extracted Data State
@@ -663,6 +677,12 @@ export default function RecordMigration({
   const [auditList, setAuditList] = useState<ExtractedAuditRecord[]>([]);
   const [operationNotesList, setOperationNotesList] = useState<ExtractedOperationNote[]>([]);
   const [surgicalConsentsList, setSurgicalConsentsList] = useState<ExtractedSurgicalConsent[]>([]);
+  const [fluidChartsList, setFluidChartsList] = useState<any[]>([]);
+  const [sugarChartsList, setSugarChartsList] = useState<any[]>([]);
+  const [insulinChartsList, setInsulinChartsList] = useState<any[]>([]);
+  const [oxygenChartsList, setOxygenChartsList] = useState<any[]>([]);
+  const [treatmentChartsList, setTreatmentChartsList] = useState<any[]>([]);
+  const [referralLettersList, setReferralLettersList] = useState<any[]>([]);
   const [pageAuditList, setPageAuditList] = useState<PageClassificationAudit[]>([]);
   const [confidenceScore, setConfidenceScore] = useState<number>(95);
   const [aiNotes, setAiNotes] = useState<string>('');
@@ -689,10 +709,78 @@ export default function RecordMigration({
   useEffect(() => {
     fetchStatsAndHistory();
     refreshCameraDevices();
+
+    // Restore any previously snapped pages saved in IndexedDB (e.g. if extraction failed or browser closed)
+    loadScannedPagesDraft<ScannedPage>().then(({ pages: savedPages }) => {
+      if (savedPages.length > 0) {
+        setPages(savedPages);
+        setSelectedPageIndex(0);
+        enqueueSnackbar(
+          `💾 Restored ${savedPages.length} scanned page(s) from local browser storage.`,
+          { variant: 'info' }
+        );
+      }
+      setDraftHydrated(true);
+    });
+
+    const handleOrientationResize = () => {
+      setIsPortraitView(window.innerHeight >= window.innerWidth);
+    };
+    window.addEventListener('resize', handleOrientationResize);
+    window.addEventListener('orientationchange', handleOrientationResize);
+
     return () => {
+      window.removeEventListener('resize', handleOrientationResize);
+      window.removeEventListener('orientationchange', handleOrientationResize);
       stopCamera();
     };
   }, []);
+
+  // Auto-persist snapped pages to IndexedDB (debounced 1.2s so rapid multi-page snapping stays instant < 50ms!)
+  useEffect(() => {
+    if (!draftHydrated) return;
+    const timer = window.setTimeout(() => {
+      if (pages.length > 0) {
+        saveScannedPagesDraft(pages);
+      } else {
+        clearScannedPagesDraft();
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [pages, draftHydrated]);
+
+  // Hands-Free Auto-Snap Rapid Flip-and-Scan Timer inside Full-Screen Scanner
+  useEffect(() => {
+    if (!cameraActive || !autoSnapEnabled) {
+      setAutoSnapCountdown(autoSnapSeconds);
+      return;
+    }
+    const tick = window.setInterval(() => {
+      setAutoSnapCountdown(prev => {
+        if (prev <= 1) {
+          handleCapturePhoto();
+          return autoSnapSeconds;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [cameraActive, autoSnapEnabled, autoSnapSeconds]);
+
+  // Space / Enter keyboard rapid shutter while full-screen camera is open
+  useEffect(() => {
+    if (!cameraActive) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        handleCapturePhoto();
+      } else if (e.code === 'Escape') {
+        stopCamera();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cameraActive]);
 
   useEffect(() => {
     if (cameraActive && stream && videoRef.current) {
@@ -747,21 +835,54 @@ export default function RecordMigration({
         stream.getTracks().forEach(track => track.stop());
       }
 
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Camera access API is not available in this browser context.');
+      const legacyGetUserMedia =
+        (navigator as any).getUserMedia ||
+        (navigator as any).webkitGetUserMedia ||
+        (navigator as any).mozGetUserMedia;
+
+      const getStream = (constraints: MediaStreamConstraints): Promise<MediaStream> => {
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          return navigator.mediaDevices.getUserMedia(constraints);
+        }
+        if (legacyGetUserMedia) {
+          return new Promise((resolve, reject) => legacyGetUserMedia.call(navigator, constraints, resolve, reject));
+        }
+        return Promise.reject(new Error('INSECURE_CONTEXT'));
+      };
+
+      if ((!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) && !legacyGetUserMedia) {
+        // Browsers hide live webcam API on non-HTTPS LAN IPs (e.g. http://192.168.x.x:5173).
+        // Automatically fall back to the device's native camera / image picker so scanning still works immediately.
+        setCameraActive(false);
+        if (nativeCameraInputRef.current) {
+          nativeCameraInputRef.current.click();
+          enqueueSnackbar(
+            'Live webcam requires HTTPS (npm run dev:https) on LAN laptops. Opened your device camera / photo capture instead.',
+            { variant: 'info' }
+          );
+          return;
+        }
+        throw new Error(
+          'Live webcam requires HTTPS on network IPs. Start the frontend with "npm run dev:https" or use Upload Files.'
+        );
       }
 
       let mediaStream: MediaStream | null = null;
       const targetDeviceId = deviceId || selectedDeviceId;
+      // Use native 4:3 photo-sensor aspect ratio (1200x1600 portrait / 1600x1200 landscape)
+      // instead of 16:9 video mode, which prevents Android/tablet Chrome from digitally cropping/zooming the camera!
+      const portrait = typeof window !== 'undefined' && window.innerHeight >= window.innerWidth;
+      const idealWidth = portrait ? 1200 : 1600;
+      const idealHeight = portrait ? 1600 : 1200;
 
       if (targetDeviceId) {
         try {
-          mediaStream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: { exact: targetDeviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+          mediaStream = await getStream({
+            video: { deviceId: { exact: targetDeviceId }, width: { ideal: idealWidth }, height: { ideal: idealHeight } }
           });
         } catch {
           try {
-            mediaStream = await navigator.mediaDevices.getUserMedia({
+            mediaStream = await getStream({
               video: { deviceId: targetDeviceId }
             });
           } catch {}
@@ -770,15 +891,32 @@ export default function RecordMigration({
 
       if (!mediaStream) {
         try {
-          mediaStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: mode }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+          mediaStream = await getStream({
+            video: { facingMode: { ideal: mode }, width: { ideal: idealWidth }, height: { ideal: idealHeight } }
           });
         } catch {}
       }
 
       if (!mediaStream) {
-        mediaStream = await navigator.mediaDevices.getUserMedia({ video: true });
+        try {
+          mediaStream = await getStream({
+            video: { facingMode: { ideal: mode } }
+          });
+        } catch {}
       }
+
+      if (!mediaStream) {
+        mediaStream = await getStream({ video: true });
+      }
+
+      // Reset optical/digital zoom to minimum (1.0x wide view) if supported by the camera track
+      try {
+        const videoTrack = mediaStream.getVideoTracks()?.[0];
+        const caps: any = videoTrack?.getCapabilities?.();
+        if (caps?.zoom && typeof caps.zoom.min === 'number') {
+          await videoTrack.applyConstraints({ advanced: [{ zoom: caps.zoom.min } as any] });
+        }
+      } catch {}
 
       setStream(mediaStream);
       setCameraActive(true);
@@ -786,12 +924,21 @@ export default function RecordMigration({
       enqueueSnackbar('📸 Camera scanner activated! Position folder page and capture.', { variant: 'success' });
     } catch (err: any) {
       console.warn('Camera error:', err);
-      enqueueSnackbar(err.message || 'Could not start camera scanner. Use File Upload.', { variant: 'warning' });
       setCameraActive(false);
+      if (nativeCameraInputRef.current) {
+        nativeCameraInputRef.current.click();
+        enqueueSnackbar(
+          'Live webcam unavailable in this browser context — opened device Camera / Photo Capture instead.',
+          { variant: 'info' }
+        );
+      } else {
+        enqueueSnackbar(err.message || 'Could not start camera scanner. Use Upload Files.', { variant: 'warning' });
+      }
     }
   };
 
   const stopCamera = () => {
+    setAutoSnapEnabled(false);
     if (stream) {
       stream.getTracks().forEach(track => track.stop());
       setStream(null);
@@ -799,7 +946,7 @@ export default function RecordMigration({
     setCameraActive(false);
   };
 
-  const optimizeImageForOCR = (dataUrl: string, maxDim = 1200, quality = 0.76): Promise<string> => {
+  const optimizeImageForOCR = (dataUrl: string, maxDim = 1024, quality = 0.72): Promise<string> => {
     return new Promise((resolve) => {
       const img = new Image();
       img.onload = () => {
@@ -848,29 +995,47 @@ export default function RecordMigration({
 
   const handleCapturePhoto = () => {
     if (!videoRef.current) return;
-    const rawW = videoRef.current.videoWidth || 1280;
-    const rawH = videoRef.current.videoHeight || 720;
+    const rawW = videoRef.current.videoWidth || 1080;
+    const rawH = videoRef.current.videoHeight || 1440;
+    // Compress immediately on snap to max 1024px @ 0.72 JPEG so snapping 50+ pages on a tablet stays fast & light on RAM
+    const maxDim = 1024;
+    let targetW = rawW;
+    let targetH = rawH;
+    if (targetW > maxDim || targetH > maxDim) {
+      if (targetW >= targetH) {
+        targetH = Math.round((targetH * maxDim) / targetW);
+        targetW = maxDim;
+      } else {
+        targetW = Math.round((targetW * maxDim) / targetH);
+        targetH = maxDim;
+      }
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = rawW;
-    canvas.height = rawH;
+    canvas.width = targetW;
+    canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    ctx.drawImage(videoRef.current, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
 
-    const { formType, label } = getDefaultFormTypeAndLabel(pages.length, nextSnapFormType);
+    // Visual shutter flash + subtle haptic feedback on mobile/tablet
+    setShutterFlash(true);
+    setTimeout(() => setShutterFlash(false), 140);
+    try { (navigator as any).vibrate?.(35); } catch {}
 
-    const newPage: ScannedPage = {
-      id: `page-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      dataUrl,
-      label,
-      formType,
-      rotation: 0
-    };
-
-    setPages(prev => [...prev, newPage]);
-    setSelectedPageIndex(pages.length);
-    enqueueSnackbar(`📸 ${newPage.label} captured! Form mapped to [${formType}].`, { variant: 'success' });
+    setPages(prev => {
+      const { formType, label } = getDefaultFormTypeAndLabel(prev.length, nextSnapFormType);
+      const newPage: ScannedPage = {
+        id: `page-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+        dataUrl,
+        label,
+        formType,
+        rotation: 0
+      };
+      setSelectedPageIndex(prev.length);
+      enqueueSnackbar(`📸 Page ${prev.length + 1} (${newPage.label}) saved!`, { variant: 'success', autoHideDuration: 1500 });
+      return [...prev, newPage];
+    });
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1030,73 +1195,148 @@ export default function RecordMigration({
     setExtractionStep(`Optimizing & transcribing ${pages.length} mapped folder page(s) with Medical Vision AI...`);
 
     try {
-      // Ensure all images are token-compressed before sending
-      const compressedImages: string[] = [];
-      for (let i = 0; i < pages.length; i++) {
-        const opt = await optimizeImageForOCR(pages[i].dataUrl, 1200, 0.76);
-        compressedImages.push(opt);
-      }
+      // Smart Chunked Extraction: split large folders (e.g. 52 pages) into 6-page batches
+      // so mobile/tablet RAM, Express payload limits, and Gemini Vision limits are never exceeded.
+      const BATCH_SIZE = 6;
+      const totalBatches = Math.ceil(pages.length / BATCH_SIZE);
+      const batchErrors: string[] = [];
 
-      const pageLabelsPayload = pages.map(p => p.label);
-      const pageFormMappingsPayload = pages.map((p, idx) => ({
-        pageIndex: idx,
-        formType: p.formType,
-        label: p.label
-      }));
+      let mergedPatient: any = null;
+      const merged: Record<string, any[]> = {
+        vitals: [], encounters: [], dischargeSummaries: [], billingRecords: [],
+        diagnoses: [], prescriptions: [], labInvestigations: [], allergies: [],
+        ancRecords: [], radiologyReports: [], mortuaryRecords: [], pathologyReports: [],
+        physiotherapyRecords: [], dentalRecords: [], eyeClinicRecords: [],
+        insuranceRecords: [], financeRecords: [], journalVouchers: [], auditRecords: [],
+        operationNotes: [], surgicalConsents: [],
+        fluidCharts: [], sugarCharts: [], insulinCharts: [], oxygenCharts: [],
+        treatmentCharts: [], referralLetters: [], pageClassificationAudit: [],
+      };
+      let firstExistingMatch: any = null;
+      let firstExistingFamily: any = null;
+      let lastConfidence = 95;
+      const aiNotesParts: string[] = [];
 
-      const res = await api.post(
-        '/records-migration/extract-folder',
-        {
-          images: compressedImages,
-          pageFormMappings: pageFormMappingsPayload,
-          hospitalPreset,
-          customHospitalName,
-          customMotto,
-          customInstructions,
-          expectedFields: fieldToggles,
-          pageLabels: pageLabelsPayload
-        },
-        {
-          timeout: 300000 // 5 minutes timeout for multi-page batch OCR
+      for (let b = 0; b < totalBatches; b++) {
+        const startIdx = b * BATCH_SIZE;
+        const endIdx = Math.min(startIdx + BATCH_SIZE, pages.length);
+        const batchPages = pages.slice(startIdx, endIdx);
+
+        setExtractionStep(
+          totalBatches > 1
+            ? `AI Vision extracting Batch ${b + 1} of ${totalBatches} (Pages ${startIdx + 1}–${endIdx} of ${pages.length})…`
+            : `AI Vision extracting ${pages.length} page(s)…`
+        );
+
+        const compressedImages: string[] = [];
+        for (let i = 0; i < batchPages.length; i++) {
+          const opt = await optimizeImageForOCR(batchPages[i].dataUrl, 1024, 0.72);
+          compressedImages.push(opt);
         }
-      );
 
-      if (!res.data?.success) {
-        throw new Error(res.data?.message || 'Failed to extract clinical records from folder.');
+        const pageLabelsPayload = batchPages.map(p => p.label);
+        const pageFormMappingsPayload = batchPages.map((p, idx) => ({
+          pageIndex: idx,
+          formType: p.formType,
+          label: p.label
+        }));
+
+        try {
+          const res = await api.post(
+            '/records-migration/extract-folder',
+            {
+              images: compressedImages,
+              pageFormMappings: pageFormMappingsPayload,
+              hospitalPreset,
+              customHospitalName,
+              customMotto,
+              customInstructions,
+              expectedFields: fieldToggles,
+              pageLabels: pageLabelsPayload
+            },
+            {
+              timeout: 180000 // 3 minutes per 6-page batch
+            }
+          );
+
+          if (!res.data?.success) {
+            throw new Error(res.data?.message || `Batch ${b + 1} failed to extract.`);
+          }
+
+          const extracted = res.data.data;
+          if (!mergedPatient && extracted.patient) {
+            mergedPatient = { ...extracted.patient };
+          } else if (mergedPatient && extracted.patient) {
+            // Fill any blank biodata fields discovered in later batches
+            for (const [k, v] of Object.entries(extracted.patient)) {
+              if ((!mergedPatient[k] || mergedPatient[k] === 'UNKNOWN') && v && v !== 'UNKNOWN') {
+                mergedPatient[k] = v;
+              }
+            }
+          }
+
+          if (!firstExistingMatch && res.data.existingMatch) firstExistingMatch = res.data.existingMatch;
+          if (!firstExistingFamily && res.data.existingFamilyAccount) firstExistingFamily = res.data.existingFamilyAccount;
+          if (extracted.overallConfidenceScore) lastConfidence = extracted.overallConfidenceScore;
+          if (extracted.aiNotes) aiNotesParts.push(extracted.aiNotes);
+
+          for (const key of Object.keys(merged)) {
+            if (key === 'pageClassificationAudit') {
+              const audits = Array.isArray(extracted.pageClassificationAudit) ? extracted.pageClassificationAudit : [];
+              merged.pageClassificationAudit.push(
+                ...audits.map((a: any) => ({ ...a, pageIndex: (a.pageIndex ?? 0) + startIdx }))
+              );
+            } else if (Array.isArray(extracted[key])) {
+              merged[key].push(...extracted[key]);
+            }
+          }
+        } catch (batchErr: any) {
+          const reason = batchErr?.response?.data?.message || batchErr?.message || 'Network or AI timeout';
+          batchErrors.push(`Batch ${b + 1} (Pages ${startIdx + 1}–${endIdx}): ${reason}`);
+        }
       }
 
-      const extracted = res.data.data;
-      setPatientData(extracted.patient);
-      setVitalsList(extracted.vitals || []);
-      setEncountersList(extracted.encounters || []);
-      setDischargeList(extracted.dischargeSummaries || []);
-      setBillingList(extracted.billingRecords || []);
-      setDiagnosesList(extracted.diagnoses || []);
-      setPrescriptionsList(extracted.prescriptions || []);
-      setLabList(extracted.labInvestigations || []);
-      setAllergiesList(extracted.allergies || []);
-      setAncList(extracted.ancRecords || []);
-      setRadiologyList(extracted.radiologyReports || []);
-      setMortuaryList(extracted.mortuaryRecords || []);
-      setPathologyList(extracted.pathologyReports || []);
-      setPhysioList(extracted.physiotherapyRecords || []);
-      setDentalList(extracted.dentalRecords || []);
-      setEyeList(extracted.eyeClinicRecords || []);
-      setInsuranceList(extracted.insuranceRecords || []);
-      setFinanceList(extracted.financeRecords || []);
-      setJournalList(extracted.journalVouchers || []);
-      setAuditList(extracted.auditRecords || []);
-      setOperationNotesList(extracted.operationNotes || []);
-      setSurgicalConsentsList(extracted.surgicalConsents || []);
-      setPageAuditList(extracted.pageClassificationAudit || []);
-      setConfidenceScore(extracted.overallConfidenceScore || 95);
-      setAiNotes(extracted.aiNotes || '');
+      if (batchErrors.length === totalBatches) {
+        throw new Error(batchErrors.join('\n'));
+      }
+
+      setPatientData(mergedPatient);
+      setVitalsList(merged.vitals);
+      setEncountersList(merged.encounters);
+      setDischargeList(merged.dischargeSummaries);
+      setBillingList(merged.billingRecords);
+      setDiagnosesList(merged.diagnoses);
+      setPrescriptionsList(merged.prescriptions);
+      setLabList(merged.labInvestigations);
+      setAllergiesList(merged.allergies);
+      setAncList(merged.ancRecords);
+      setRadiologyList(merged.radiologyReports);
+      setMortuaryList(merged.mortuaryRecords);
+      setPathologyList(merged.pathologyReports);
+      setPhysioList(merged.physiotherapyRecords);
+      setDentalList(merged.dentalRecords);
+      setEyeList(merged.eyeClinicRecords);
+      setInsuranceList(merged.insuranceRecords);
+      setFinanceList(merged.financeRecords);
+      setJournalList(merged.journalVouchers);
+      setAuditList(merged.auditRecords);
+      setOperationNotesList(merged.operationNotes);
+      setSurgicalConsentsList(merged.surgicalConsents);
+      setFluidChartsList(merged.fluidCharts);
+      setSugarChartsList(merged.sugarCharts);
+      setInsulinChartsList(merged.insulinCharts);
+      setOxygenChartsList(merged.oxygenCharts);
+      setTreatmentChartsList(merged.treatmentCharts);
+      setReferralLettersList(merged.referralLetters);
+      setPageAuditList(merged.pageClassificationAudit);
+      setConfidenceScore(lastConfidence);
+      setAiNotes(aiNotesParts.join('\n'));
 
       // Auto-update pages and filmstrip with AI-detected forms
-      if (Array.isArray(extracted.pageClassificationAudit) && extracted.pageClassificationAudit.length > 0) {
+      if (merged.pageClassificationAudit.length > 0) {
         setPages(prevPages => {
           return prevPages.map((p, idx) => {
-            const audit = extracted.pageClassificationAudit.find((a: any) => a.pageIndex === idx);
+            const audit = merged.pageClassificationAudit.find((a: any) => a.pageIndex === idx);
             if (audit && audit.aiDetectedForm && audit.aiDetectedForm !== 'AUTO_DETECT') {
               const detectedForm = audit.aiDetectedForm as FormTypeOption;
               const formConfig = ALL_FOLDER_FORMS.find(f => f.id === detectedForm);
@@ -1111,19 +1351,28 @@ export default function RecordMigration({
         });
       }
 
-      setExistingMatch(res.data.existingMatch || null);
-      setExistingFamilyAccount(res.data.existingFamilyAccount || null);
-      if (res.data.existingMatch) {
+      setExistingMatch(firstExistingMatch);
+      setExistingFamilyAccount(firstExistingFamily);
+      if (firstExistingMatch) {
         setMergeOption('MERGE_APPEND');
       }
 
-      setActiveTab(0);
-      enqueueSnackbar(`✨ Successfully extracted mapped records with ${extracted.overallConfidenceScore || 95}% confidence!`, { variant: 'success' });
+      if (batchErrors.length > 0) {
+        setExtractionError(`Extracted ${totalBatches - batchErrors.length}/${totalBatches} batches. Some batches failed (your scanned pages remain safely saved in browser storage):\n${batchErrors.join('\n')}`);
+        setExtractionErrorDialogOpen(true);
+        enqueueSnackbar(`Extracted ${totalBatches - batchErrors.length}/${totalBatches} batches — tap report to view failed pages.`, { variant: 'warning' });
+      } else {
+        // Clear local IndexedDB draft once extraction succeeds cleanly
+        clearScannedPagesDraft();
+        setActiveTab(0);
+        enqueueSnackbar(`✨ Successfully extracted all ${pages.length} pages across ${totalBatches} batch(es) with ${lastConfidence}% confidence! Local draft cleared.`, { variant: 'success' });
+      }
     } catch (err: any) {
       console.error('Extraction error:', err);
       const errMsg = err.response?.data?.message || err.message || 'Vision OCR extraction encountered an error.';
       setExtractionError(errMsg);
-      enqueueSnackbar('AI extraction failed. See detailed error report below.', { variant: 'error' });
+      setExtractionErrorDialogOpen(true);
+      enqueueSnackbar('AI extraction failed — error report opened on screen.', { variant: 'error' });
     } finally {
       setIsExtracting(false);
       setExtractionStep('');
@@ -1302,6 +1551,12 @@ export default function RecordMigration({
       if (extracted.surgicalConsents && extracted.surgicalConsents.length > 0) {
         setSurgicalConsentsList(extracted.surgicalConsents);
       }
+      if (extracted.fluidCharts && extracted.fluidCharts.length > 0) setFluidChartsList(extracted.fluidCharts);
+      if (extracted.sugarCharts && extracted.sugarCharts.length > 0) setSugarChartsList(extracted.sugarCharts);
+      if (extracted.insulinCharts && extracted.insulinCharts.length > 0) setInsulinChartsList(extracted.insulinCharts);
+      if (extracted.oxygenCharts && extracted.oxygenCharts.length > 0) setOxygenChartsList(extracted.oxygenCharts);
+      if (extracted.treatmentCharts && extracted.treatmentCharts.length > 0) setTreatmentChartsList(extracted.treatmentCharts);
+      if (extracted.referralLetters && extracted.referralLetters.length > 0) setReferralLettersList(extracted.referralLetters);
 
       // Auto-update the targeted page's form type if AI detected a specific form
       if (Array.isArray(extracted.pageClassificationAudit) && extracted.pageClassificationAudit.length > 0) {
@@ -1394,6 +1649,12 @@ export default function RecordMigration({
         journalVouchers: journalList,
         operationNotes: operationNotesList,
         surgicalConsents: surgicalConsentsList,
+        fluidCharts: fluidChartsList,
+        sugarCharts: sugarChartsList,
+        insulinCharts: insulinChartsList,
+        oxygenCharts: oxygenChartsList,
+        treatmentCharts: treatmentChartsList,
+        referralLetters: referralLettersList,
         scannedPages: pages.map((p, idx) => ({ pageIndex: idx, dataUrl: p.dataUrl, label: p.label })),
         mergeOption,
         existingPatientId: existingMatch?.patientId || null,
@@ -1443,6 +1704,12 @@ export default function RecordMigration({
     setJournalList([]);
     setOperationNotesList([]);
     setSurgicalConsentsList([]);
+    setFluidChartsList([]);
+    setSugarChartsList([]);
+    setInsulinChartsList([]);
+    setOxygenChartsList([]);
+    setTreatmentChartsList([]);
+    setReferralLettersList([]);
     setPageAuditList([]);
     setExistingMatch(null);
     setExistingFamilyAccount(null);
@@ -1775,6 +2042,311 @@ export default function RecordMigration({
         </Grid>
       </Paper>
 
+      {/* ── FULL-SCREEN MULTI-PAGE DOCUMENT SCANNER OVERLAY (WITH A4 ALIGNMENT BORDER) ── */}
+      {cameraActive && (
+        <Box
+          sx={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1500,
+            bgcolor: '#000',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+          }}
+        >
+          {/* Live Full-Screen Camera Video */}
+          <video
+            ref={(el) => {
+              videoRef.current = el;
+              if (el && stream && el.srcObject !== stream) {
+                el.srcObject = stream;
+                el.play().catch(() => {});
+              }
+            }}
+            autoPlay
+            playsInline
+            muted
+            style={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              backgroundColor: '#000',
+            }}
+          />
+
+          {/* Shutter Flash Feedback */}
+          {shutterFlash && (
+            <Box
+              sx={{
+                position: 'absolute',
+                inset: 0,
+                bgcolor: 'rgba(255,255,255,0.75)',
+                zIndex: 5,
+                pointerEvents: 'none',
+              }}
+            />
+          )}
+
+          {/* Top Controls HUD */}
+          <Box
+            sx={{
+              position: 'relative',
+              zIndex: 4,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              px: 2,
+              py: 1.5,
+              background: 'linear-gradient(180deg, rgba(0,0,0,0.78) 0%, rgba(0,0,0,0) 100%)',
+            }}
+          >
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Chip
+                label={`${pages.length} Page${pages.length === 1 ? '' : 's'} Snapped`}
+                sx={{ bgcolor: '#16a34a', color: '#fff', fontWeight: 800, fontSize: '0.82rem' }}
+              />
+              <Chip
+                label={isPortraitView ? 'Portrait' : 'Landscape'}
+                size="small"
+                sx={{ bgcolor: 'rgba(255,255,255,0.2)', color: '#fff', fontWeight: 700 }}
+              />
+            </Stack>
+
+            <Stack direction="row" spacing={1} alignItems="center">
+              <Button
+                size="small"
+                variant={autoSnapEnabled ? 'contained' : 'outlined'}
+                onClick={() => {
+                  setAutoSnapCountdown(autoSnapSeconds);
+                  setAutoSnapEnabled(v => !v);
+                }}
+                sx={{
+                  color: '#fff',
+                  bgcolor: autoSnapEnabled ? '#d97706' : 'transparent',
+                  borderColor: autoSnapEnabled ? '#f59e0b' : 'rgba(255,255,255,0.5)',
+                  textTransform: 'none',
+                  fontWeight: 800,
+                }}
+              >
+                {autoSnapEnabled ? `Auto-Snap (${autoSnapCountdown}s)` : 'Auto-Snap: OFF'}
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => {
+                  const next = facingMode === 'environment' ? 'user' : 'environment';
+                  setFacingMode(next);
+                  startCamera(next);
+                }}
+                sx={{ color: '#fff', borderColor: 'rgba(255,255,255,0.5)', textTransform: 'none', fontWeight: 700 }}
+              >
+                Flip
+              </Button>
+              <Button
+                size="small"
+                variant="contained"
+                onClick={stopCamera}
+                sx={{ bgcolor: '#1e3a8a', color: '#fff', textTransform: 'none', fontWeight: 800 }}
+              >
+                Done ({pages.length})
+              </Button>
+            </Stack>
+          </Box>
+
+          {/* Center Document Alignment Border Frame (Tap anywhere inside frame to snap fast!) */}
+          <Box
+            onClick={handleCapturePhoto}
+            sx={{
+              position: 'relative',
+              zIndex: 3,
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              p: { xs: 2, sm: 3 },
+              cursor: 'pointer',
+            }}
+          >
+            <Box
+              sx={{
+                position: 'relative',
+                width: isPortraitView ? '88%' : '62%',
+                maxWidth: isPortraitView ? 520 : 760,
+                height: isPortraitView ? '82%' : '88%',
+                border: '2px dashed rgba(52, 211, 153, 0.85)',
+                borderRadius: 2,
+                boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.42)',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              {/* 4 Glowing Corner Brackets */}
+              <Box sx={{ position: 'absolute', top: -3, left: -3, width: 32, height: 32, borderTop: '5px solid #34d399', borderLeft: '5px solid #34d399', borderTopLeftRadius: 6 }} />
+              <Box sx={{ position: 'absolute', top: -3, right: -3, width: 32, height: 32, borderTop: '5px solid #34d399', borderRight: '5px solid #34d399', borderTopRightRadius: 6 }} />
+              <Box sx={{ position: 'absolute', bottom: -3, left: -3, width: 32, height: 32, borderBottom: '5px solid #34d399', borderLeft: '5px solid #34d399', borderBottomLeftRadius: 6 }} />
+              <Box sx={{ position: 'absolute', bottom: -3, right: -3, width: 32, height: 32, borderBottom: '5px solid #34d399', borderRight: '5px solid #34d399', borderBottomRightRadius: 6 }} />
+
+              <Box sx={{ textAlign: 'center', mt: 1.5 }}>
+                <Chip
+                  label={autoSnapEnabled ? `Hands-Free Auto-Snap in ${autoSnapCountdown}s · Flip Page` : 'Align Sheet Inside Border · Tap Anywhere to Snap'}
+                  size="small"
+                  sx={{ bgcolor: 'rgba(15,23,42,0.82)', color: autoSnapEnabled ? '#fde68a' : '#a7f3d0', fontWeight: 700, fontSize: '0.75rem' }}
+                />
+              </Box>
+            </Box>
+          </Box>
+
+          {/* Bottom Shutter HUD */}
+          <Box
+            sx={{
+              position: 'relative',
+              zIndex: 4,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              px: 3,
+              py: 2.2,
+              background: 'linear-gradient(0deg, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0) 100%)',
+            }}
+          >
+            {/* Last Snapped Page Preview + Quick Undo */}
+            <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 110 }}>
+              {pages.length > 0 ? (
+                <>
+                  <Box
+                    onClick={stopCamera}
+                    sx={{
+                      width: 52,
+                      height: 52,
+                      borderRadius: 1.5,
+                      overflow: 'hidden',
+                      border: '2px solid #34d399',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <img
+                      src={pages[pages.length - 1].dataUrl}
+                      alt="Last snapped"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    onClick={() => {
+                      setPages(prev => prev.slice(0, -1));
+                      enqueueSnackbar('Removed last snapped page.', { variant: 'info', autoHideDuration: 1200 });
+                    }}
+                    sx={{ color: '#fca5a5', borderColor: 'rgba(252,165,165,0.5)', textTransform: 'none', fontWeight: 700, minWidth: 0, px: 1, fontSize: '0.72rem' }}
+                  >
+                    Undo
+                  </Button>
+                </>
+              ) : (
+                <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.65)' }}>
+                  Ready
+                </Typography>
+              )}
+            </Stack>
+
+            {/* Large Tactile Multi-Page Shutter Button */}
+            <IconButton
+              onClick={handleCapturePhoto}
+              sx={{
+                width: 76,
+                height: 76,
+                bgcolor: '#fff',
+                border: '5px solid rgba(52, 211, 153, 0.9)',
+                '&:hover': { bgcolor: '#e2e8f0' },
+                '&:active': { transform: 'scale(0.93)' },
+                boxShadow: '0 0 24px rgba(52,211,153,0.45)',
+              }}
+            >
+              <PhotoCamera sx={{ fontSize: 34, color: '#0f172a' }} />
+            </IconButton>
+
+            {/* Close / Exit Full-Screen */}
+            <Box sx={{ width: 64, display: 'flex', justifyContent: 'flex-end' }}>
+              <IconButton
+                onClick={stopCamera}
+                sx={{ bgcolor: 'rgba(255,255,255,0.18)', color: '#fff', '&:hover': { bgcolor: 'rgba(255,255,255,0.3)' } }}
+              >
+                <Close />
+              </IconButton>
+            </Box>
+          </Box>
+        </Box>
+      )}
+
+      {/* ── MOBILE-VISIBLE EXTRACTION ERROR REPORT DIALOG ── */}
+      <Dialog
+        open={extractionErrorDialogOpen && Boolean(extractionError)}
+        onClose={() => setExtractionErrorDialogOpen(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800, color: '#b91c1c', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>AI Extraction Error Report</span>
+          <IconButton size="small" onClick={() => setExtractionErrorDialogOpen(false)}>
+            <Close fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="error" sx={{ mb: 1.5, borderRadius: 2 }}>
+            Review the exact server / AI reason below:
+          </Alert>
+          <Typography
+            component="pre"
+            sx={{
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              fontFamily: 'monospace',
+              fontSize: '0.8rem',
+              bgcolor: '#fef2f2',
+              border: '1px solid #fecaca',
+              borderRadius: 2,
+              p: 1.5,
+              color: '#7f1d1d',
+              maxHeight: 280,
+              overflowY: 'auto',
+            }}
+          >
+            {extractionError}
+          </Typography>
+        </DialogContent>
+        <DialogActions sx={{ p: 1.5 }}>
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => {
+              if (extractionError) navigator.clipboard?.writeText(extractionError).catch(() => {});
+              enqueueSnackbar('Error report copied to clipboard.', { variant: 'info' });
+            }}
+            sx={{ textTransform: 'none', fontWeight: 700 }}
+          >
+            Copy Report
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            onClick={() => {
+              setExtractionErrorDialogOpen(false);
+              handleExtractFolder();
+            }}
+            sx={{ textTransform: 'none', fontWeight: 700, bgcolor: '#1e3a8a' }}
+          >
+            Retry Extraction
+          </Button>
+          <Button size="small" onClick={() => setExtractionErrorDialogOpen(false)} sx={{ textTransform: 'none' }}>
+            Close
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       {/* ── AI EXTRACTION ERROR ALERT BANNER ── */}
       {extractionError && (
         <Alert
@@ -1910,7 +2482,6 @@ export default function RecordMigration({
                 >
                   <Box sx={{ width: '100%', height: 240, bgcolor: '#000', borderRadius: 2, overflow: 'hidden', position: 'relative' }}>
                     <video
-                      ref={videoRef}
                       autoPlay
                       playsInline
                       muted

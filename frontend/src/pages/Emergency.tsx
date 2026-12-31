@@ -17,13 +17,16 @@ import {
   Medication, ArrowForward, Shield, Mic, MicOff, AutoAwesome, ElectricBolt,
   Delete, ShoppingBag, Science, Inventory, Cancel, MedicalServices,
   PersonalVideo, Notes, CameraAlt, Sensors, History, ExpandMore, Assignment, PostAdd,
-  AccessibilityNew,
+  AccessibilityNew, Lock,
 } from '@mui/icons-material';
 import { alpha, useTheme } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import axios from 'axios';
 import { API_BASE_URL } from '../services/api';
 import { PhysioReferralModal } from '../components/PhysioReferralModal';
+import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
+import TerminologyAutocomplete from '../components/TerminologyAutocomplete';
+import { extractPatientAgeAndWeight } from '../utils/patientDemographics';
 import { startOfflineVoiceSession, OfflineVoiceSession } from '../utils/offlineVoiceDictation';
 
 const API = `${API_BASE_URL}/emergency`;
@@ -102,6 +105,10 @@ const BED_TYPE_LABELS: Record<string, string> = {
 interface StatMedItem {
   id: string;
   name: string;
+  genericName?: string;
+  brandName?: string;
+  medicationId?: string;
+  isPharmacyItem?: boolean;
   dose: string;
   inStock: boolean;
   dispensaryStock?: number;
@@ -110,6 +117,8 @@ interface StatMedItem {
 
 interface StatLabItem {
   id: string;
+  testId?: string;
+  code?: string;
   name: string;
   category?: string;
   inStock: boolean;
@@ -338,6 +347,9 @@ export default function Emergency() {
   const [statMedDose, setStatMedDose] = useState('500mg IV');
   const [statLabName, setStatLabName] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [bedsideLabOrders, setBedsideLabOrders] = useState<any[]>([]);
+  const [bedsideLabReferrals, setBedsideLabReferrals] = useState<any[]>([]);
+  const [externalResultTarget, setExternalResultTarget] = useState<ExternalLabReferralTarget | null>(null);
 
   // Emergency SOAP Note State
   const [emergencySoapSubj, setEmergencySoapSubj] = useState('');
@@ -382,7 +394,9 @@ export default function Emergency() {
 
   // Parent Ward Transfer Modal State
   const [transferWardOpen, setTransferWardOpen] = useState(false);
-  const [targetWard, setTargetWard] = useState('Male Surgical Ward');
+  const [configuredWards, setConfiguredWards] = useState<any[]>([]);
+  const [targetWardId, setTargetWardId] = useState('');
+  const [targetWard, setTargetWard] = useState('');
   const [transferDiagnosis, setTransferDiagnosis] = useState('');
   const [transferHandoverNotes, setTransferHandoverNotes] = useState('');
   const [submittingTransfer, setSubmittingTransfer] = useState(false);
@@ -393,6 +407,97 @@ export default function Emergency() {
   const [theatreUrgency, setTheatreUrgency] = useState('EMERGENCY');
   const [theatreNotes, setTheatreNotes] = useState('');
   const [submittingTheatreTransfer, setSubmittingTheatreTransfer] = useState(false);
+
+  // Handover Notes Mic Dictation & Clinical Rewrite state (Ward & Theatre Transfer Modals)
+  const [handoverMicTarget, setHandoverMicTarget] = useState<'WARD' | 'THEATRE' | null>(null);
+  const [rewritingHandoverTarget, setRewritingHandoverTarget] = useState<'WARD' | 'THEATRE' | null>(null);
+  const handoverVoiceRef = useRef<OfflineVoiceSession | null>(null);
+  const handoverTranscriptRef = useRef('');
+
+  const handleClinicalRewriteTransferNote = async (target: 'WARD' | 'THEATRE', textOverride?: string) => {
+    const raw = (textOverride ?? (target === 'WARD' ? transferHandoverNotes : theatreNotes)).trim();
+    if (!raw) return;
+    setRewritingHandoverTarget(target);
+    try {
+      const patName = selectedArrival?.patient
+        ? `${selectedArrival.patient.firstName || ''} ${selectedArrival.patient.lastName || ''}`.trim()
+        : (selectedArrival?.tempPatientName || 'Emergency Patient');
+      const res = await axios.post(
+        `${API_BASE_URL}/openmed/voice-summarize`,
+        {
+          rawTranscript: raw,
+          patientName: target === 'THEATRE' ? `${patName} — Pre-Op Theatre Handover` : `${patName} — Ward Transfer Handover`,
+        },
+        { headers: getHeaders() }
+      );
+      const polished = res?.data?.data?.clinicalSummary || res?.data?.data?.refinedText || res?.data?.data?.summary;
+      if (polished && typeof polished === 'string' && polished.trim().length > 4) {
+        if (target === 'WARD') setTransferHandoverNotes(polished.trim());
+        else setTheatreNotes(polished.trim());
+        enqueueSnackbar('✨ Handover notes clinically rewritten!', { variant: 'success' });
+      }
+    } catch {
+      enqueueSnackbar('Could not rewrite handover note right now; your original text is preserved.', { variant: 'warning' });
+    } finally {
+      setRewritingHandoverTarget(null);
+    }
+  };
+
+  const handleToggleTransferHandoverMic = async (target: 'WARD' | 'THEATRE') => {
+    if (handoverMicTarget === target && handoverVoiceRef.current) {
+      const session = handoverVoiceRef.current;
+      handoverVoiceRef.current = null;
+      setHandoverMicTarget(null);
+      try {
+        const finalText = await session.stop();
+        const combined = (finalText || handoverTranscriptRef.current || '').trim();
+        if (combined) {
+          const existing = (target === 'WARD' ? transferHandoverNotes : theatreNotes).trim();
+          const merged = existing && !combined.startsWith(existing) ? `${existing}\n${combined}` : combined;
+          if (target === 'WARD') setTransferHandoverNotes(merged);
+          else setTheatreNotes(merged);
+          await handleClinicalRewriteTransferNote(target, merged);
+        }
+      } catch {
+        // non-fatal
+      }
+      return;
+    }
+
+    // Stop any other active transfer mic first
+    if (handoverVoiceRef.current) {
+      handoverVoiceRef.current.stop().catch(() => {});
+      handoverVoiceRef.current = null;
+    }
+
+    handoverTranscriptRef.current = '';
+    setHandoverMicTarget(target);
+    try {
+      const session = await startOfflineVoiceSession({
+        lang: 'en-NG',
+        onInterimText: (text: string) => {
+          const preview = [handoverTranscriptRef.current, text].filter(Boolean).join(' ').trim();
+          if (target === 'WARD') setTransferHandoverNotes(preview);
+          else setTheatreNotes(preview);
+        },
+        onFinalText: (text: string) => {
+          handoverTranscriptRef.current = [handoverTranscriptRef.current, text].filter(Boolean).join(' ').trim();
+          if (target === 'WARD') setTransferHandoverNotes(handoverTranscriptRef.current);
+          else setTheatreNotes(handoverTranscriptRef.current);
+        },
+        onError: (err: any) => {
+          enqueueSnackbar(typeof err === 'string' ? err : (err?.message || 'Microphone error during handover dictation.'), { variant: 'error' });
+          setHandoverMicTarget(null);
+          handoverVoiceRef.current = null;
+        },
+      });
+      handoverVoiceRef.current = session;
+      enqueueSnackbar('🎙️ Listening... Speak handover instructions, then tap Stop to auto-rewrite clinically.', { variant: 'info' });
+    } catch {
+      setHandoverMicTarget(null);
+      enqueueSnackbar('🎙️ Could not start microphone. Please allow mic permissions.', { variant: 'error' });
+    }
+  };
 
   // Voice Dictation Review Modal States
   const [activeVoiceTarget, setActiveVoiceTarget] = useState<'COMPLAINT' | 'TAG' | null>(null);
@@ -559,23 +664,69 @@ export default function Emergency() {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [arrRes, bedsRes, patRes, rxRes, labRes, radRes] = await Promise.all([
+      const [arrRes, bedsRes, patRes, rxRes, labRes, radRes, wardsRes] = await Promise.all([
         axios.get(`${API}/arrivals`, { headers: getHeaders() }),
         axios.get(`${API}/beds`, { headers: getHeaders() }),
         axios.get(`${API_BASE_URL}/patients`, { headers: getHeaders() }).catch(() => ({ data: [] })),
-        axios.get(`${API_BASE_URL}/pharmacy/inventory`, { headers: getHeaders() }).catch(() => ({ data: [] })),
+        axios.get(`${API_BASE_URL}/pharmacy/ward-medications?ward=emergency`, { headers: getHeaders() }).catch(() => ({ data: [] })),
         axios.get(`${API_BASE_URL}/lims/catalog`, { headers: getHeaders() }).catch(() => ({ data: [] })),
-        axios.get(`${API_BASE_URL}/radiology/catalog`, { headers: getHeaders() }).catch(() => ({ data: [] }))
+        axios.get(`${API_BASE_URL}/radiology/catalog`, { headers: getHeaders() }).catch(() => ({ data: [] })),
+        axios.get(`${API_BASE_URL}/wards`, { headers: getHeaders() }).catch(() => ({ data: [] })),
       ]);
+
+      const rawWards = Array.isArray(wardsRes.data) ? wardsRes.data : (wardsRes.data?.data || []);
+      const inpatientWards = rawWards.filter((w: any) => {
+        if (w?.isActive === false) return false;
+        const cat = String(w?.wardCategory || w?.type || '').toUpperCase();
+        const nm = String(w?.name || '').toLowerCase();
+        return cat !== 'EMERGENCY' && cat !== 'THEATRE' && !nm.includes('emergency') && !nm.includes('operating theatre');
+      });
+      setConfiguredWards(inpatientWards);
+      if (inpatientWards.length > 0 && !targetWardId) {
+        setTargetWardId(inpatientWards[0].id);
+        setTargetWard(inpatientWards[0].name);
+      }
 
       setArrivals(arrRes.data || []);
       setBeds(bedsRes.data || []);
       setPatients(patRes.data?.patients || patRes.data || []);
-      if (rxRes.data && Array.isArray(rxRes.data) && rxRes.data.length > 0) {
-        setPharmacyCatalog(rxRes.data);
+      const rxRows = Array.isArray(rxRes.data) ? rxRes.data : (rxRes.data?.data || []);
+      if (rxRows.length > 0) {
+        const normalizedRx = rxRows.map((m: any) => ({
+          ...m,
+          name: m.brandName || m.name || m.genericName || 'Unnamed Medication',
+          genericName: m.genericName || m.name || '',
+          brandName: m.brandName || '',
+          isPharmacyItem: m.isPharmacyItem !== false,
+          dispensaryStock: Number(m.dispensaryStock ?? m.stockQty ?? 0),
+          centralStoreStock: Number(m.centralStoreStock ?? 0),
+        }));
+        setPharmacyCatalog(normalizedRx);
       }
-      if (labRes.data && Array.isArray(labRes.data) && labRes.data.length > 0) {
-        setLabCatalog(labRes.data);
+      const labRows = Array.isArray(labRes.data) ? labRes.data : (labRes.data?.data || []);
+      if (labRows.length > 0) {
+        const inHouseLabs = labRows
+          .filter((t: any) => t && (t.testName || t.name))
+          .map((t: any) => ({
+            ...t,
+            id: t.id || t.testCode || t.testName,
+            testId: t.id,
+            name: t.testName || t.name,
+            code: t.testCode || t.code || '',
+            category: t.category || 'Laboratory',
+            tatMinutes: t.tatMinutes || 30,
+            inStock: true,
+            isInHouse: true,
+          }));
+        const inHouseNames = new Set(inHouseLabs.map((l: any) => String(l.name || '').toLowerCase()));
+        const dictExternalLabs = DEFAULT_EMERGENCY_LABS
+          .filter((d) => !inHouseNames.has(d.name.toLowerCase()))
+          .map((d) => ({
+            ...d,
+            inStock: false,
+            isInHouse: false,
+          }));
+        setLabCatalog([...inHouseLabs, ...dictExternalLabs]);
       }
       if (radRes.data && Array.isArray(radRes.data) && radRes.data.length > 0) {
         setEmergencyRadCatalog(radRes.data);
@@ -592,6 +743,34 @@ export default function Emergency() {
     const interval = setInterval(fetchData, 15000); // 15s auto-refresh
     return () => clearInterval(interval);
   }, [fetchData]);
+
+  // Load Radiology + Lab Orders & External Referrals for Active Emergency Patient
+  const loadBedsideLabOrders = useCallback(async (arrival: any) => {
+    if (!arrival) {
+      setBedsideLabOrders([]);
+      setBedsideLabReferrals([]);
+      return;
+    }
+    const patId = arrival.patientId || arrival.patient?.id;
+    const mrn = arrival.patient?.patientNumber || patId;
+    try {
+      const [ordRes, refRes] = await Promise.all([
+        patId ? axios.get(`${API_BASE_URL}/lims/orders?patientId=${encodeURIComponent(patId)}`, { headers: getHeaders() }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+        mrn ? axios.get(`${API_BASE_URL}/lims/referrals?mrn=${encodeURIComponent(mrn)}`, { headers: getHeaders() }).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+      ]);
+      const ordList = Array.isArray(ordRes.data) ? ordRes.data : (ordRes.data?.orders || ordRes.data?.data || []);
+      const refList = Array.isArray(refRes.data) ? refRes.data : (refRes.data?.data || []);
+      setBedsideLabOrders(ordList);
+      setBedsideLabReferrals(refList);
+    } catch {
+      setBedsideLabOrders([]);
+      setBedsideLabReferrals([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadBedsideLabOrders(selectedArrival);
+  }, [selectedArrival, loadBedsideLabOrders]);
 
   // Load Radiology Orders for Active Emergency Patient
   useEffect(() => {
@@ -1195,7 +1374,8 @@ export default function Emergency() {
   };
 
   // Helper to add a medication to the multi-select basket
-  const handleAddStatMedItem = (medName: string, dose?: string) => {
+  const handleAddStatMedItem = (medInput: any, dose?: string) => {
+    const medName = typeof medInput === 'string' ? medInput : (medInput?.brandName || medInput?.name || medInput?.genericName || '');
     if (!medName) return;
     const existing = statMedsList.find(m => m.name.toLowerCase() === medName.toLowerCase());
     if (existing) {
@@ -1203,18 +1383,24 @@ export default function Emergency() {
       return;
     }
 
-    const catalogMatch = pharmacyCatalog.find((m: any) =>
+    const catalogMatch = (typeof medInput === 'object' ? medInput : null) || pharmacyCatalog.find((m: any) =>
       (m.name && m.name.toLowerCase().includes(medName.toLowerCase())) ||
+      (m.brandName && m.brandName.toLowerCase().includes(medName.toLowerCase())) ||
       (m.genericName && m.genericName.toLowerCase().includes(medName.toLowerCase()))
     ) || DEFAULT_EMERGENCY_MEDS.find(m => m.name.toLowerCase().includes(medName.toLowerCase()));
 
-    const dispStock = catalogMatch?.dispensaryStock ?? catalogMatch?.dispensaryQuantity ?? 100;
-    const storeStock = catalogMatch?.centralStoreStock ?? catalogMatch?.storeQuantity ?? 250;
-    const inStock = dispStock > 0 || storeStock > 0;
+    const dispStock = Number(catalogMatch?.dispensaryStock ?? catalogMatch?.dispensaryQuantity ?? 0);
+    const storeStock = Number(catalogMatch?.centralStoreStock ?? catalogMatch?.storeQuantity ?? 0);
+    const isPharmacyItem = Boolean(catalogMatch?.isPharmacyItem);
+    const inStock = isPharmacyItem && (dispStock > 0 || storeStock > 0 || Number(catalogMatch?.totalStock || 0) > 0);
 
     const newItem: StatMedItem = {
       id: `${Date.now()}-${Math.random()}`,
       name: medName,
+      genericName: catalogMatch?.genericName || medName,
+      brandName: catalogMatch?.brandName || '',
+      medicationId: isPharmacyItem ? catalogMatch?.id : undefined,
+      isPharmacyItem,
       dose: dose || catalogMatch?.defaultDose || '500mg IV STAT',
       inStock,
       dispensaryStock: dispStock,
@@ -1226,7 +1412,8 @@ export default function Emergency() {
   };
 
   // Helper to add a lab test to the multi-select basket
-  const handleAddStatLabItem = (labName: string) => {
+  const handleAddStatLabItem = (labInput: any) => {
+    const labName = typeof labInput === 'string' ? labInput : (labInput?.name || labInput?.testName || '');
     if (!labName) return;
     const existing = statLabsList.find(l => l.name.toLowerCase() === labName.toLowerCase());
     if (existing) {
@@ -1234,14 +1421,16 @@ export default function Emergency() {
       return;
     }
 
-    const catalogMatch = labCatalog.find((l: any) =>
-      l.name && l.name.toLowerCase().includes(labName.toLowerCase())
+    const catalogMatch = (typeof labInput === 'object' ? labInput : null) || labCatalog.find((l: any) =>
+      (l.name || l.testName || '').toLowerCase().includes(labName.toLowerCase())
     ) || DEFAULT_EMERGENCY_LABS.find(l => l.name.toLowerCase().includes(labName.toLowerCase()));
 
-    const inStock = catalogMatch?.inStock ?? true;
+    const inStock = catalogMatch?.inStock ?? false;
 
     const newItem: StatLabItem = {
       id: `${Date.now()}-${Math.random()}`,
+      testId: catalogMatch?.testId || (inStock ? catalogMatch?.id : undefined),
+      code: catalogMatch?.code || catalogMatch?.testCode || '',
       name: labName,
       category: catalogMatch?.category || 'STAT Lab',
       inStock,
@@ -1260,16 +1449,27 @@ export default function Emergency() {
       if (patId) {
         await axios.post(`${API_BASE_URL}/pharmacy/prescriptions`, {
           patientId: patId,
-          items: statMedsList.map(item => ({
-            name: item.name,
-            dose: item.dose || '500mg IV STAT',
-            frequency: 'STAT Immediate',
-            duration: '1 Dose',
-            route: 'IV / STAT',
-            inStock: item.inStock,
-            quantityPrescribed: 1,
-            instructions: `EMERGENCY STAT DOSE: ${item.dose}`,
-          })),
+          items: statMedsList.map(item => {
+            const canonicalGeneric = item.genericName || item.name;
+            const customBrand = (item.brandName || '').trim();
+            const displayName = customBrand && customBrand.toLowerCase() !== canonicalGeneric.toLowerCase()
+              ? `${customBrand} (${canonicalGeneric})`
+              : item.name;
+            return {
+              medicationId: item.medicationId,
+              name: displayName,
+              brandName: customBrand || undefined,
+              genericName: canonicalGeneric,
+              dose: item.dose || '500mg IV STAT',
+              frequency: 'STAT Immediate',
+              duration: '1 Dose',
+              route: 'IV / STAT',
+              inStock: item.inStock,
+              isExternalPurchase: !item.inStock,
+              quantityPrescribed: 1,
+              instructions: `EMERGENCY STAT DOSE: ${item.dose}${customBrand ? ` | Brand: ${customBrand} (Generic: ${canonicalGeneric})` : ''}`,
+            };
+          }),
           notes: 'EMERGENCY A&E STAT MULTI-MEDICATION ORDER (UNBLOCKED)',
         }, { headers: getHeaders() });
       }
@@ -1282,22 +1482,50 @@ export default function Emergency() {
     }
   };
 
-  // Submit Multiple STAT Lab Orders
+  // Submit Multiple STAT Lab Orders (In-House → LIMS Orders, External → LabReferrals)
   const handleOrderStatLabsBulk = async () => {
     if (!selectedArrival || statLabsList.length === 0) return;
     setSubmittingOrder(true);
     try {
       const patId = selectedArrival.patientId;
-      if (patId) {
+      const patName = selectedArrival.patient
+        ? `${selectedArrival.patient.firstName || ''} ${selectedArrival.patient.lastName || ''}`.trim()
+        : ((selectedArrival as any).anonymousTag || (selectedArrival as any).temporaryName || 'Emergency Patient');
+      const mrn = selectedArrival.patient?.patientNumber || patId || 'EMERG';
+
+      const inHouseItems = statLabsList.filter(i => i.inStock);
+      const externalItems = statLabsList.filter(i => !i.inStock);
+
+      if (patId && inHouseItems.length > 0) {
         await axios.post(`${API_BASE_URL}/lims/orders`, {
           patientId: patId,
-          testNames: statLabsList.map(item => item.name),
+          testIds: inHouseItems.map(i => i.testId).filter(Boolean),
+          testNames: inHouseItems.map(i => i.name),
           priority: 'STAT',
           clinicalNotes: 'EMERGENCY STAT MULTI-LAB INVESTIGATION ORDER',
         }, { headers: getHeaders() });
       }
-      enqueueSnackbar(`🧪 Dispatched ${statLabsList.length} STAT Laboratory Orders to LIMS!`, { variant: 'success' });
+
+      for (const ext of externalItems) {
+        await axios.post(`${API_BASE_URL}/lims/referrals`, {
+          patientName: patName,
+          mrn,
+          testRequested: ext.name,
+          referredTo: 'External Accredited Laboratory',
+          notes: `Ordered STAT from A&E Bedside (${(selectedArrival as any).arrivalNumber || selectedArrival.id || 'ED'})`,
+        }, { headers: getHeaders() });
+      }
+
+      enqueueSnackbar(
+        externalItems.length > 0 && inHouseItems.length > 0
+          ? `🧪 Dispatched ${inHouseItems.length} in-house STAT lab(s) to LIMS & ${externalItems.length} external lab referral(s)!`
+          : externalItems.length > 0
+          ? `🟠 Created ${externalItems.length} External Lab Referral(s) — enter results once patient returns!`
+          : `🧪 Dispatched ${inHouseItems.length} STAT Laboratory Orders to LIMS!`,
+        { variant: 'success' }
+      );
       setStatLabsList([]);
+      loadBedsideLabOrders(selectedArrival);
     } catch {
       enqueueSnackbar('Failed to dispatch STAT lab orders', { variant: 'error' });
     } finally {
@@ -1310,14 +1538,18 @@ export default function Emergency() {
     if (!selectedArrival) return;
     setSubmittingTransfer(true);
     try {
-      await axios.post(`${API}/arrivals/${selectedArrival.id}/handover`, {
-        targetWard,
+      const selectedW = configuredWards.find((w) => w.id === targetWardId);
+      const destName = selectedW?.name || targetWard || 'Inpatient Ward';
+      const res = await axios.post(`${API}/arrivals/${selectedArrival.id}/handover`, {
+        targetWardId: targetWardId || undefined,
+        targetWard: destName,
         currentDiagnosis: transferDiagnosis || selectedArrival.presentingComplaint,
         medicationsActive: 'Emergency IV Fluids & Analgesia',
-        outstandingCare: transferHandoverNotes || 'Stabilized in A&E. Awaiting main ward bed allocation.',
+        outstandingCare: transferHandoverNotes || 'Stabilized in A&E. Transferred to inpatient ward.',
       }, { headers: getHeaders() });
 
-      enqueueSnackbar(`✈️ Handover submitted! Patient transferred to ${targetWard} roster. A&E Trolley released.`, { variant: 'success' });
+      const bedNote = res.data?.assignedBedNumber ? ` (Bed ${res.data.assignedBedNumber})` : '';
+      enqueueSnackbar(`✈️ Patient transferred to ${res.data?.destinationWard || destName}${bedNote}. A&E Trolley released.`, { variant: 'success' });
       setTransferWardOpen(false);
       setDrawerOpen(false);
       fetchData();
@@ -1373,9 +1605,9 @@ export default function Emergency() {
                           a.arrivalCode.toLowerCase().includes(searchQuery.toLowerCase()) ||
                           a.presentingComplaint.toLowerCase().includes(searchQuery.toLowerCase());
     
-    if (roleMode === 'TRIAGE') return matchesSearch && (a.status === 'ARRIVED' || a.status === 'TRIAGE');
-    if (roleMode === 'DOCTOR') return matchesSearch && (a.status === 'TREATMENT' || a.status === 'OBSERVATION');
-    if (roleMode === 'RECORDS') return matchesSearch && (!a.patientId || a.tempPatientName);
+    if (roleMode === 'TRIAGE') return matchesSearch && (a.status === 'ARRIVED' || a.status === 'TRIAGE' || !a.triages || a.triages.length === 0);
+    if (roleMode === 'DOCTOR') return matchesSearch && (a.status === 'TREATMENT' || a.status === 'OBSERVATION' || a.status === 'TRIAGE' || a.status === 'ARRIVED');
+    if (roleMode === 'RECORDS') return matchesSearch && (!a.patientId || Boolean(a.tempPatientName));
     return matchesSearch;
   });
 
@@ -1577,6 +1809,116 @@ export default function Emergency() {
           sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
         />
       </Card>
+
+      {/* ── 2b. Role-Focused Action Desk Panel (Updates immediately when clicking Triage / Doctor / Matron / Records) ── */}
+      {roleMode !== 'ALL' && (
+        <Paper
+          variant="outlined"
+          sx={{
+            p: 2.25,
+            mb: 3,
+            borderRadius: 3,
+            borderWidth: 1.5,
+            borderColor:
+              roleMode === 'TRIAGE' ? '#0284c7' :
+              roleMode === 'DOCTOR' ? '#7c3aed' :
+              roleMode === 'RECORDS' ? '#d97706' : '#059669',
+            bgcolor:
+              roleMode === 'TRIAGE' ? alpha('#0284c7', 0.04) :
+              roleMode === 'DOCTOR' ? alpha('#7c3aed', 0.04) :
+              roleMode === 'RECORDS' ? alpha('#d97706', 0.04) : alpha('#059669', 0.04),
+          }}
+        >
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 1.5 }}>
+            <Box>
+              <Typography variant="subtitle1" fontWeight={900} color="text.primary">
+                {roleMode === 'TRIAGE' && `🩺 Triage Nurse Desk Queue (${filteredArrivals.length} Patient${filteredArrivals.length === 1 ? '' : 's'})`}
+                {roleMode === 'DOCTOR' && `👨‍⚕️ Emergency Doctor Clinical Queue (${filteredArrivals.length} Patient${filteredArrivals.length === 1 ? '' : 's'})`}
+                {roleMode === 'MATRON' && `👩‍⚕️ A&E Matron Floor Oversight (${occupiedBedsCount}/${beds.length} Spots Occupied · ${arrivals.length} Active)`}
+                {roleMode === 'RECORDS' && `📋 Retrospective Registration Queue (${filteredArrivals.length} Incomplete Bio-Data)`}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                {roleMode === 'TRIAGE' && 'Assess acuity (ESI), record emergency vitals, and assign Resus/Trolley spots.'}
+                {roleMode === 'DOCTOR' && 'Open bedside clinical workspace for STAT orders, SOAP notes, and ward/theatre transfers.'}
+                {roleMode === 'MATRON' && 'Monitor Resus capacity, trolley turnover, and ward transfer bottlenecks across the entire A&E floor.'}
+                {roleMode === 'RECORDS' && 'Complete full MPI bio-data registration for unregistered emergency arrivals.'}
+              </Typography>
+            </Box>
+            <Stack direction="row" spacing={1}>
+              {roleMode === 'TRIAGE' && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="primary"
+                  startIcon={<Add />}
+                  onClick={() => setQuickRegOpen(true)}
+                  sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+                >
+                  New Emergency Triage Arrival
+                </Button>
+              )}
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => setRoleMode('ALL')}
+                sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+              >
+                Show Entire Floor
+              </Button>
+            </Stack>
+          </Box>
+
+          {roleMode !== 'MATRON' && (
+            filteredArrivals.length === 0 ? (
+              <Alert severity="success" sx={{ borderRadius: 2 }}>
+                No patients currently pending in this desk queue.
+              </Alert>
+            ) : (
+              <Grid container spacing={1.5}>
+                {filteredArrivals.map((arr) => {
+                  const patName = arr.patient ? `${arr.patient.firstName} ${arr.patient.lastName}` : (arr.tempPatientName || 'Unknown Patient');
+                  const acuity = arr.triages?.[0]?.triageCategory || 'YELLOW';
+                  const badgeColor = ACUITY_COLORS[acuity] || '#f59e0b';
+                  return (
+                    <Grid item xs={12} sm={6} md={4} key={arr.id}>
+                      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#fff', borderLeft: `4px solid ${badgeColor}` }}>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1, mb: 0.75 }}>
+                          <Box sx={{ minWidth: 0 }}>
+                            <Typography variant="subtitle2" fontWeight={800} noWrap>{patName}</Typography>
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              {arr.arrivalCode} · Spot: {arr.bed?.bedCode || 'Unassigned'}
+                            </Typography>
+                          </Box>
+                          <Chip size="small" label={acuity} sx={{ bgcolor: badgeColor, color: '#fff', fontWeight: 800, height: 20, fontSize: '0.62rem' }} />
+                        </Box>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontStyle: 'italic', mb: 1 }} noWrap>
+                          "{arr.presentingComplaint || 'Emergency arrival'}"
+                        </Typography>
+                        <Button
+                          fullWidth
+                          size="small"
+                          variant="contained"
+                          color={roleMode === 'RECORDS' ? 'warning' : roleMode === 'DOCTOR' ? 'secondary' : 'primary'}
+                          onClick={() => {
+                            setSelectedArrival(arr);
+                            setDrawerTab(roleMode === 'RECORDS' ? 4 : roleMode === 'DOCTOR' ? 1 : 0);
+                            setDrawerOpen(true);
+                          }}
+                          sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 1.5, fontSize: '0.74rem' }}
+                        >
+                          {roleMode === 'TRIAGE' && '🩺 Open Triage & Vitals'}
+                          {roleMode === 'DOCTOR' && '👨‍⚕️ Open STAT Orders & SOAP'}
+                          {roleMode === 'RECORDS' && '📋 Complete Bio-Data Bedside'}
+                        </Button>
+                      </Paper>
+                    </Grid>
+                  );
+                })}
+              </Grid>
+            )
+          )}
+        </Paper>
+      )}
 
       {/* ── 3. PRIMARY VIEW: VIRTUAL FLOOR MAP GRID ─────────────────────────── */}
       {viewMode === 'FLOOR_MAP' ? (
@@ -2182,9 +2524,22 @@ export default function Emergency() {
                 <Typography variant="h6" fontWeight={900}>
                   {selectedArrival.patient ? `${selectedArrival.patient.firstName} ${selectedArrival.patient.lastName}` : (selectedArrival.tempPatientName || 'Unknown Emergency Patient')}
                 </Typography>
-                <Typography variant="caption" sx={{ opacity: 0.85 }}>
+                <Typography variant="caption" sx={{ opacity: 0.85, display: 'block' }}>
                   Arrival: {selectedArrival.arrivalCode} · Spot: {selectedArrival.bed?.bedCode || 'Unassigned Trolley'}
                 </Typography>
+                {(() => {
+                  const aw = extractPatientAgeAndWeight({
+                    birthDate: (selectedArrival.patient as any)?.birthDate,
+                    weight: (selectedArrival as any)?.triage?.weight || (selectedArrival.patient as any)?.triageRecords?.[0]?.weight,
+                    triageRecords: (selectedArrival.patient as any)?.triageRecords,
+                  });
+                  return (
+                    <Stack direction="row" spacing={0.8} sx={{ mt: 0.75 }} flexWrap="wrap">
+                      <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 21, fontSize: '0.68rem', fontWeight: 800, bgcolor: 'rgba(167,139,250,0.22)', color: '#ede9fe' }} />
+                      <Chip size="small" label={`Weight: ${aw.weightLabel}`} sx={{ height: 21, fontSize: '0.68rem', fontWeight: 800, bgcolor: aw.weightKg ? 'rgba(52,211,153,0.22)' : 'rgba(251,191,36,0.22)', color: aw.weightKg ? '#a7f3d0' : '#fde68a' }} />
+                    </Stack>
+                  );
+                })()}
               </Box>
               <IconButton onClick={() => setDrawerOpen(false)} sx={{ color: '#fff' }}><Close /></IconButton>
             </Box>
@@ -2489,10 +2844,11 @@ export default function Emergency() {
                           fullWidth
                           size="small"
                           options={pharmacyCatalog}
-                          getOptionLabel={(option: any) => typeof option === 'string' ? option : `${option.name} (${option.category || option.route || 'Emergency Stock'})`}
+                          groupBy={(opt: any) => opt?.isPharmacyItem ? '🏥 Hospital Pharmacy Dispensary (Brand First)' : '📚 Clinical Data Dictionary (Generic)'}
+                          getOptionLabel={(option: any) => typeof option === 'string' ? option : `${option.brandName || option.name || option.genericName} (${option.category || option.route || 'Emergency Stock'})`}
                           onChange={(_, newValue: any) => {
                             if (newValue && typeof newValue === 'object') {
-                              handleAddStatMedItem(newValue.name, newValue.defaultDose);
+                              handleAddStatMedItem(newValue, newValue.defaultDose);
                             }
                           }}
                           renderInput={(params) => (
@@ -2585,17 +2941,30 @@ export default function Emergency() {
                                     </IconButton>
                                   </Box>
 
-                                  <TextField
-                                    label="Dose, Route & Frequency"
-                                    size="small"
-                                    fullWidth
-                                    value={item.dose}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setStatMedsList(prev => prev.map(m => m.id === item.id ? { ...m, dose: val } : m));
-                                    }}
-                                    placeholder="e.g. 1g IV STAT"
-                                  />
+                                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                                    <TextField
+                                      label="Brand Name (Optional Display)"
+                                      size="small"
+                                      fullWidth
+                                      value={item.brandName || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setStatMedsList(prev => prev.map(m => m.id === item.id ? { ...m, brandName: val } : m));
+                                      }}
+                                      placeholder="e.g. Rocephin (saves with Generic for FHIR)"
+                                    />
+                                    <TextField
+                                      label="Dose, Route & Frequency"
+                                      size="small"
+                                      fullWidth
+                                      value={item.dose}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setStatMedsList(prev => prev.map(m => m.id === item.id ? { ...m, dose: val } : m));
+                                      }}
+                                      placeholder="e.g. 1g IV STAT"
+                                    />
+                                  </Stack>
                                 </Paper>
                               ))}
                             </Stack>
@@ -2632,28 +3001,30 @@ export default function Emergency() {
                           fullWidth
                           size="small"
                           options={labCatalog}
-                          getOptionLabel={(option: any) => typeof option === 'string' ? option : `${option.name} (${option.category || 'STAT Lab'})`}
+                          groupBy={(opt: any) => opt?.inStock !== false ? '🟢 Hospital Laboratory Catalog (In-House)' : '🟠 Data Dictionary / External Lab Referral'}
+                          getOptionLabel={(option: any) => typeof option === 'string' ? option : `${option.name || option.testName || 'Lab Test'} (${option.category || 'STAT Lab'})`}
                           onChange={(_, newValue: any) => {
                             if (newValue && typeof newValue === 'object') {
-                              handleAddStatLabItem(newValue.name);
+                              handleAddStatLabItem(newValue);
                             }
                           }}
                           renderInput={(params) => (
                             <TextField
                               {...params}
-                              label="Select Lab Investigation from LIMS Data Dictionary"
+                              label="Select Lab Investigation (Hospital Lab First, then Data Dictionary)"
                               placeholder="Search FBC, Troponin, ABG, Crossmatch, X-Ray, CT..."
                               sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
                             />
                           )}
                           renderOption={(props, option: any) => {
                             const isAvail = option.inStock !== false;
+                            const displayTitle = option.name || option.testName || 'Unnamed Lab Test';
                             return (
-                              <Box component="li" {...props} key={option.id || option.name} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 1, px: 1.5, borderBottom: '1px dotted rgba(0,0,0,0.06)' }}>
+                              <Box component="li" {...props} key={option.id || displayTitle} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 1, px: 1.5, borderBottom: '1px dotted rgba(0,0,0,0.06)' }}>
                                 <Box sx={{ pr: 1 }}>
-                                  <Typography variant="body2" fontWeight={700}>{option.name}</Typography>
+                                  <Typography variant="body2" fontWeight={700}>{displayTitle}</Typography>
                                   <Typography variant="caption" color="text.secondary">
-                                    {option.code ? `Code: ${option.code} · ` : ''}{option.category || 'Lab Test'} · STAT TAT: {option.tatMinutes || 30} mins
+                                    {(option.code || option.testCode) ? `Code: ${option.code || option.testCode} · ` : ''}{option.category || 'Lab Test'} · STAT TAT: {option.tatMinutes || 30} mins
                                   </Typography>
                                 </Box>
                                 {isAvail ? (
@@ -2723,6 +3094,91 @@ export default function Emergency() {
                         >
                           {submittingOrder ? 'Dispatching...' : `🧪 Dispatch ${statLabsList.length} STAT Laboratory Orders to LIMS`}
                         </Button>
+
+                        {/* Live Patient Lab Orders & External Lab Referrals (Two-Way Synced with LIMS & Double-Entry Lock) */}
+                        {(bedsideLabOrders.length > 0 || bedsideLabReferrals.length > 0) && (
+                          <Box sx={{ mt: 1.5, pt: 1.5, borderTop: '1px dashed rgba(12,166,120,0.35)' }}>
+                            <Typography variant="caption" fontWeight={800} color="#0f766e" sx={{ display: 'block', mb: 1 }}>
+                              🔬 Active Lab Orders &amp; External Referrals (Synced with LIMS)
+                            </Typography>
+                            <Stack spacing={1}>
+                              {bedsideLabReferrals.map((ref: any) => {
+                                const isLocked = Boolean(ref.resultReceived || ref.status === 'RESULT_RECEIVED');
+                                return (
+                                  <Paper key={ref.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: isLocked ? '#f0fdf4' : '#fffbeb', borderColor: isLocked ? '#86efac' : '#fde68a' }}>
+                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                      <Box>
+                                        <Typography variant="body2" fontWeight={800} color="#0f172a">
+                                          {ref.testRequested} <Chip size="small" label={ref.referralNumber || 'EXTERNAL'} sx={{ ml: 0.5, height: 18, fontSize: '0.62rem', fontWeight: 700 }} />
+                                        </Typography>
+                                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                                          External Lab: {ref.referredTo || 'External Laboratory'}
+                                        </Typography>
+                                      </Box>
+                                      {isLocked ? (
+                                        <Chip
+                                          size="small"
+                                          icon={<Lock sx={{ fontSize: 13 }} />}
+                                          label="Result Entered & Locked"
+                                          color="success"
+                                          sx={{ fontWeight: 800, fontSize: '0.65rem' }}
+                                        />
+                                      ) : (
+                                        <Button
+                                          size="small"
+                                          variant="contained"
+                                          color="warning"
+                                          onClick={() =>
+                                            setExternalResultTarget({
+                                              referralId: ref.id,
+                                              orderNumber: ref.referralNumber,
+                                              testName: ref.testRequested,
+                                              referredTo: ref.referredTo,
+                                              patientName: ref.patientName,
+                                              existingResult: ref.resultSummary || '',
+                                            })
+                                          }
+                                          sx={{ textTransform: 'none', fontWeight: 800, fontSize: '0.72rem', borderRadius: 1.5 }}
+                                        >
+                                          Enter External Result
+                                        </Button>
+                                      )}
+                                    </Box>
+                                    {isLocked && ref.resultSummary && (
+                                      <Alert severity="success" sx={{ mt: 1, py: 0.25, borderRadius: 1.5, '& .MuiAlert-message': { fontSize: '0.75rem' } }}>
+                                        <strong>Result:</strong> {ref.resultSummary}
+                                      </Alert>
+                                    )}
+                                  </Paper>
+                                );
+                              })}
+                              {bedsideLabOrders.slice(0, 5).map((ord: any) => (
+                                <Paper key={ord.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: '#f8fafc' }}>
+                                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <Typography variant="body2" fontWeight={700}>
+                                      {ord.orderNumber || 'LAB ORDER'} — {(ord.items || []).map((i: any) => i.test?.testName || 'Lab Test').join(', ')}
+                                    </Typography>
+                                    <Chip
+                                      size="small"
+                                      label={ord.status || 'ORDERED'}
+                                      color={ord.status === 'COMPLETED' ? 'success' : 'info'}
+                                      sx={{ height: 19, fontSize: '0.62rem', fontWeight: 700 }}
+                                    />
+                                  </Box>
+                                  {(ord.items || []).some((i: any) => i.result?.resultValue || i.result?.resultText) && (
+                                    <Box sx={{ mt: 0.6 }}>
+                                      {(ord.items || []).filter((i: any) => i.result).map((i: any) => (
+                                        <Typography key={i.id} variant="caption" sx={{ display: 'block', color: '#166534', fontWeight: 700 }}>
+                                          ✓ {i.test?.testName}: {i.result.resultValue || i.result.resultText} {i.result.resultUnit || ''}
+                                        </Typography>
+                                      ))}
+                                    </Box>
+                                  )}
+                                </Paper>
+                              ))}
+                            </Stack>
+                          </Box>
+                        )}
                       </Stack>
                     </Paper>
                   </Stack>
@@ -3410,32 +3866,83 @@ export default function Emergency() {
               label="Destination Inpatient Ward *"
               select
               fullWidth
-              value={targetWard}
-              onChange={(e) => setTargetWard(e.target.value)}
+              value={targetWardId}
+              onChange={(e) => {
+                const wId = e.target.value;
+                setTargetWardId(wId);
+                const found = configuredWards.find((w) => w.id === wId);
+                setTargetWard(found?.name || '');
+              }}
+              helperText={configuredWards.length === 0 ? 'No inpatient wards configured yet — configure wards in Ward Beds Map.' : 'Pulled live from hospital configured wards.'}
             >
-              <MenuItem value="Male Surgical Ward">Male Surgical Ward</MenuItem>
-              <MenuItem value="Female Medical Ward">Female Medical Ward</MenuItem>
-              <MenuItem value="Pediatrics & Adolescent Ward">Pediatrics & Adolescent Ward</MenuItem>
-              <MenuItem value="Intensive Care Unit (ICU)">Intensive Care Unit (ICU)</MenuItem>
-              <MenuItem value="Maternity & Postnatal Ward">Maternity & Postnatal Ward</MenuItem>
+              {configuredWards.map((w) => {
+                const totalB = w.totalBeds ?? w.beds?.length ?? w.capacity ?? 0;
+                const occB = w.occupiedBeds ?? (w.beds ? w.beds.filter((b: any) => b.status === 'OCCUPIED').length : 0);
+                const freeB = Math.max(0, totalB - occB);
+                return (
+                  <MenuItem key={w.id} value={w.id}>
+                    {w.name} — {freeB}/{totalB} bed{totalB === 1 ? '' : 's'} available
+                  </MenuItem>
+                );
+              })}
             </TextField>
 
-            <TextField
-              label="Working Diagnosis"
+            <TerminologyAutocomplete
+              system="ICD10"
+              label="Working Diagnosis (ICD-10 / ICD-11 Data Dictionary)"
+              placeholder="Search ICD-10 / ICD-11 diagnosis (e.g. Acute Appendicitis, Malaria, Pre-eclampsia)..."
               value={transferDiagnosis}
-              onChange={(e) => setTransferDiagnosis(e.target.value)}
-              placeholder="e.g. Acute Appendicitis post-resuscitation"
+              onChange={(code, display, concept) => {
+                const cleanCode = concept?.code || (typeof code === 'string' && !code.includes('—') ? code : '');
+                const cleanDisplay = concept?.display || display || code || '';
+                if (cleanCode && cleanDisplay && !cleanDisplay.includes(cleanCode)) {
+                  setTransferDiagnosis(`${cleanDisplay} [${cleanCode}]`);
+                } else {
+                  setTransferDiagnosis(cleanDisplay);
+                }
+              }}
               fullWidth
             />
 
-            <TextField
-              label="Ward Handover & Care Instructions Notes"
-              multiline
-              rows={3}
-              value={transferHandoverNotes}
-              onChange={(e) => setTransferHandoverNotes(e.target.value)}
-              placeholder="e.g. Vitals Q1H, IV Fluids ongoing, prepared for surgery..."
-            />
+            <Box>
+              <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mb: 0.75 }} flexWrap="wrap">
+                <Typography variant="caption" fontWeight={700} color="text.secondary">
+                  Ward Handover &amp; Care Instructions
+                </Typography>
+                <Stack direction="row" spacing={0.75}>
+                  <Button
+                    size="small"
+                    variant={handoverMicTarget === 'WARD' ? 'contained' : 'outlined'}
+                    color={handoverMicTarget === 'WARD' ? 'error' : 'primary'}
+                    startIcon={handoverMicTarget === 'WARD' ? <MicOff sx={{ fontSize: 15 }} /> : <Mic sx={{ fontSize: 15 }} />}
+                    onClick={() => handleToggleTransferHandoverMic('WARD')}
+                    sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', py: 0.25, borderRadius: 1.5 }}
+                  >
+                    {handoverMicTarget === 'WARD' ? 'Stop & Rewrite' : 'Dictate (Mic)'}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="secondary"
+                    startIcon={rewritingHandoverTarget === 'WARD' ? <CircularProgress size={13} /> : <AutoAwesome sx={{ fontSize: 15 }} />}
+                    disabled={!transferHandoverNotes.trim() || rewritingHandoverTarget === 'WARD'}
+                    onClick={() => handleClinicalRewriteTransferNote('WARD')}
+                    sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', py: 0.25, borderRadius: 1.5 }}
+                  >
+                    {rewritingHandoverTarget === 'WARD' ? 'Rewriting...' : 'Clinical Rewrite'}
+                  </Button>
+                </Stack>
+              </Stack>
+              <TextField
+                label="Ward Handover & Care Instructions Notes"
+                multiline
+                rows={3}
+                fullWidth
+                value={transferHandoverNotes}
+                onChange={(e) => setTransferHandoverNotes(e.target.value)}
+                placeholder="Dictate with mic or type: e.g. Vitals Q1H, IV Fluids ongoing, prepared for surgery..."
+              />
+            </Box>
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 2.5 }}>
@@ -3463,11 +3970,20 @@ export default function Emergency() {
               Submitting this transfer releases the A&E Trolley/Resus spot, creates a STAT Emergency Surgical Request in Theatre, and redirects directly to <strong>http://localhost:5173/theatre</strong>.
             </Alert>
 
-            <TextField
-              label="Working Diagnosis"
+            <TerminologyAutocomplete
+              system="ICD10"
+              label="Working Diagnosis (ICD-10 / ICD-11 Data Dictionary)"
+              placeholder="Search ICD-10 / ICD-11 diagnosis (e.g. Acute Abdomen, Ruptured Ectopic Pregnancy)..."
               value={transferDiagnosis}
-              onChange={(e) => setTransferDiagnosis(e.target.value)}
-              placeholder="e.g. Acute Abdomen / Ruptured Ectopic Pregnancy / Penetrating Trauma"
+              onChange={(code, display, concept) => {
+                const cleanCode = concept?.code || (typeof code === 'string' && !code.includes('—') ? code : '');
+                const cleanDisplay = concept?.display || display || code || '';
+                if (cleanCode && cleanDisplay && !cleanDisplay.includes(cleanCode)) {
+                  setTransferDiagnosis(`${cleanDisplay} [${cleanCode}]`);
+                } else {
+                  setTransferDiagnosis(cleanDisplay);
+                }
+              }}
               fullWidth
             />
 
@@ -3491,14 +4007,45 @@ export default function Emergency() {
               <MenuItem value="URGENT">URGENT (Priority Case within 2-4 Hours)</MenuItem>
             </TextField>
 
-            <TextField
-              label="Handover Notes & Pre-Op Prep Instructions"
-              multiline
-              rows={3}
-              value={theatreNotes}
-              onChange={(e) => setTheatreNotes(e.target.value)}
-              placeholder="e.g. Patient cross-matched 2 units O negative blood, NPO since admission, IV lines secured..."
-            />
+            <Box>
+              <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ mb: 0.75 }} flexWrap="wrap">
+                <Typography variant="caption" fontWeight={700} color="text.secondary">
+                  Handover Notes &amp; Pre-Op Prep Instructions
+                </Typography>
+                <Stack direction="row" spacing={0.75}>
+                  <Button
+                    size="small"
+                    variant={handoverMicTarget === 'THEATRE' ? 'contained' : 'outlined'}
+                    color={handoverMicTarget === 'THEATRE' ? 'error' : 'primary'}
+                    startIcon={handoverMicTarget === 'THEATRE' ? <MicOff sx={{ fontSize: 15 }} /> : <Mic sx={{ fontSize: 15 }} />}
+                    onClick={() => handleToggleTransferHandoverMic('THEATRE')}
+                    sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', py: 0.25, borderRadius: 1.5 }}
+                  >
+                    {handoverMicTarget === 'THEATRE' ? 'Stop & Rewrite' : 'Dictate (Mic)'}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="secondary"
+                    startIcon={rewritingHandoverTarget === 'THEATRE' ? <CircularProgress size={13} /> : <AutoAwesome sx={{ fontSize: 15 }} />}
+                    disabled={!theatreNotes.trim() || rewritingHandoverTarget === 'THEATRE'}
+                    onClick={() => handleClinicalRewriteTransferNote('THEATRE')}
+                    sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', py: 0.25, borderRadius: 1.5 }}
+                  >
+                    {rewritingHandoverTarget === 'THEATRE' ? 'Rewriting...' : 'Clinical Rewrite'}
+                  </Button>
+                </Stack>
+              </Stack>
+              <TextField
+                label="Handover Notes & Pre-Op Prep Instructions"
+                multiline
+                rows={3}
+                fullWidth
+                value={theatreNotes}
+                onChange={(e) => setTheatreNotes(e.target.value)}
+                placeholder="Dictate with mic or type: e.g. Patient cross-matched 2 units O negative blood, NPO since admission, IV lines secured..."
+              />
+            </Box>
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 2.5 }}>
@@ -3619,6 +4166,16 @@ export default function Emergency() {
         open={physioReferralOpen}
         onClose={() => setPhysioReferralOpen(false)}
         patient={physioReferralPatient}
+      />
+
+      {/* ── 13. SHARED EXTERNAL LAB RESULT ENTRY DIALOG (TWO-WAY SYNCED WITH LIMS) ── */}
+      <ExternalLabResultDialog
+        open={Boolean(externalResultTarget)}
+        referral={externalResultTarget}
+        onClose={() => setExternalResultTarget(null)}
+        onSaved={() => {
+          loadBedsideLabOrders(selectedArrival);
+        }}
       />
     </Box>
   );

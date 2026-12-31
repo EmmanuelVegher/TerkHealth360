@@ -78,6 +78,7 @@ export const ExternalLabResultDialog: React.FC<ExternalLabResultDialogProps> = (
       await api.patch(`/lims/referrals/${referral.referralId}/result`, {
         resultSummary: parts.join(' | '),
         resultDate,
+        enteredFrom: 'CLINICAL_WORKSPACE',
       });
 
       enqueueSnackbar(

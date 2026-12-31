@@ -62,6 +62,10 @@ const QueueManagement = () => {
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
   const { user } = useAuth();
+  const roleHaystack = `${user?.role || ''} ${(user as any)?.designation || ''}`.toLowerCase();
+  const isDoctorRole = /(doctor|physician|consultant|surgeon|registrar|medical_officer)/.test(roleHaystack);
+  const isNurseRole = !isDoctorRole && /(nurse|matron|midwi)/.test(roleHaystack);
+  const canStartConsultation = isDoctorRole || isNurseRole;
   const userDesignation = user?.designation || '';
 
   const [selectedDept, setSelectedDept] = useState(() => getInitialDept(userDesignation));
@@ -607,27 +611,36 @@ const QueueManagement = () => {
                             </Button>
                           )}
 
-                          {(q.status === 'CALLED' || q.status === 'WAITING' || q.status === 'IN_SERVICE') && (
-                            <Button 
-                              size="medium" 
-                              startIcon={<AccessTime />} 
-                              variant="contained" 
-                              color="warning" 
-                              onClick={() => handleAction(q.id, 'IN_SERVICE', q)}
-                              sx={{ 
-                                textTransform: 'none', 
-                                fontWeight: 700, 
-                                borderRadius: '10px',
-                                color: '#fff',
-                                bgcolor: '#f59e0b',
-                                '&:hover': { bgcolor: '#d97706' }
-                              }}
+                          {canStartConsultation && (q.status === 'CALLED' || q.status === 'WAITING' || q.status === 'IN_SERVICE') && (
+                            <Tooltip
+                              title={
+                                isNurseRole
+                                  ? 'Emergency / Standing-Order Nurse Consultation — start consultation and prescribe emergency drugs via Cashier → Pharmacy when Doctor is unavailable'
+                                  : 'Begin clinical consultation in OPD Workspace'
+                              }
+                              arrow
                             >
-                              Start Consultation
-                            </Button>
+                              <Button 
+                                size="medium" 
+                                startIcon={<AccessTime />} 
+                                variant="contained" 
+                                color="warning" 
+                                onClick={() => handleAction(q.id, 'IN_SERVICE', q)}
+                                sx={{ 
+                                  textTransform: 'none', 
+                                  fontWeight: 700, 
+                                  borderRadius: '10px',
+                                  color: '#fff',
+                                  bgcolor: '#f59e0b',
+                                  '&:hover': { bgcolor: '#d97706' }
+                                }}
+                              >
+                                {isNurseRole ? 'Start Consultation (Emergency)' : 'Start Consultation'}
+                              </Button>
+                            </Tooltip>
                           )}
 
-                          {q.status === 'IN_SERVICE' && (
+                          {canStartConsultation && q.status === 'IN_SERVICE' && (
                             <Button 
                               size="medium" 
                               startIcon={<CheckCircle />} 

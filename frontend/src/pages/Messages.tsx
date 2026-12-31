@@ -895,12 +895,18 @@ export const Messages: React.FC = () => {
 
   const totalUnreadCount = sortedStaff.reduce((sum, s) => sum + s.unreadCount, 0);
 
-  // ── Exact Time & Date Format Helpers ──────────────────────────────────────
+  // ── Exact Time & Date Format Helpers (Always includes Day, Month & Year) ──
   const formatMessageTime = (ts?: string) => {
     if (!ts) return '';
     try {
       const d = new Date(ts);
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      const dateStr = d.toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+      return `${dateStr}, ${timeStr}`;
     } catch {
       return '';
     }
@@ -917,7 +923,7 @@ export const Messages: React.FC = () => {
       const yesterday = new Date(today);
       yesterday.setDate(yesterday.getDate() - 1);
       if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
-      return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     } catch {
       return '';
     }
@@ -950,12 +956,29 @@ export const Messages: React.FC = () => {
     isAdmin
   );
   const isTargetInactive = isDirectChat && !activeChat.isActive;
+  // Message Date Filter State (Filter conversation by Day, Month, or Year)
+  const [msgFilterMode, setMsgFilterMode] = useState<'ALL' | 'DAY' | 'MONTH' | 'YEAR'>('ALL');
+  const [msgFilterDay, setMsgFilterDay] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [msgFilterMonth, setMsgFilterMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [msgFilterYear, setMsgFilterYear] = useState<string>(() => String(new Date().getFullYear()));
+
   const currentMessages =
     activeChat === 'GENERAL_GROUP'
       ? groupMessages
       : isCustomGroupChat
       ? customGroupMessages
       : directMessages;
+
+  const displayedMessages = currentMessages.filter((msg) => {
+    if (msgFilterMode === 'ALL' || !msg.timestamp) return true;
+    const d = new Date(msg.timestamp);
+    if (isNaN(d.getTime())) return true;
+    const isoDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (msgFilterMode === 'DAY') return isoDay === msgFilterDay;
+    if (msgFilterMode === 'MONTH') return isoDay.slice(0, 7) === msgFilterMonth;
+    if (msgFilterMode === 'YEAR') return String(d.getFullYear()) === msgFilterYear;
+    return true;
+  });
 
   return (
     <Box
@@ -1595,6 +1618,81 @@ export const Messages: React.FC = () => {
             </Stack>
           </Box>
 
+          {/* ── Compact Date Filter Bar (Filter Messages by Day / Month / Year) ── */}
+          <Box
+            sx={{
+              px: 2,
+              py: 0.9,
+              bgcolor: '#f8fafc',
+              borderBottom: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 1,
+            }}
+          >
+            <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Typography variant="caption" fontWeight={800} color="text.secondary">
+                Filter Messages:
+              </Typography>
+              {(['ALL', 'DAY', 'MONTH', 'YEAR'] as const).map((mode) => (
+                <Chip
+                  key={mode}
+                  size="small"
+                  clickable
+                  label={mode === 'ALL' ? 'All Dates' : mode === 'DAY' ? 'By Day' : mode === 'MONTH' ? 'By Month' : 'By Year'}
+                  color={msgFilterMode === mode ? 'primary' : 'default'}
+                  variant={msgFilterMode === mode ? 'filled' : 'outlined'}
+                  onClick={() => setMsgFilterMode(mode)}
+                  sx={{ height: 22, fontSize: '0.68rem', fontWeight: 700 }}
+                />
+              ))}
+              {msgFilterMode === 'DAY' && (
+                <TextField
+                  type="date"
+                  size="small"
+                  value={msgFilterDay}
+                  onChange={(e) => setMsgFilterDay(e.target.value)}
+                  sx={{ '& input': { py: 0.35, px: 1, fontSize: '0.74rem' }, bgcolor: '#fff' }}
+                />
+              )}
+              {msgFilterMode === 'MONTH' && (
+                <TextField
+                  type="month"
+                  size="small"
+                  value={msgFilterMonth}
+                  onChange={(e) => setMsgFilterMonth(e.target.value)}
+                  sx={{ '& input': { py: 0.35, px: 1, fontSize: '0.74rem' }, bgcolor: '#fff' }}
+                />
+              )}
+              {msgFilterMode === 'YEAR' && (
+                <TextField
+                  select
+                  size="small"
+                  value={msgFilterYear}
+                  onChange={(e) => setMsgFilterYear(e.target.value)}
+                  SelectProps={{ native: true }}
+                  sx={{ '& select': { py: 0.35, px: 1, fontSize: '0.74rem' }, bgcolor: '#fff', minWidth: 85 }}
+                >
+                  {Array.from(new Set([
+                    String(new Date().getFullYear()),
+                    String(new Date().getFullYear() - 1),
+                    String(new Date().getFullYear() + 1),
+                    ...currentMessages.map((m) => (m.timestamp ? String(new Date(m.timestamp).getFullYear()) : '')).filter(Boolean),
+                  ])).sort().reverse().map((yr) => (
+                    <option key={yr} value={yr}>{yr}</option>
+                  ))}
+                </TextField>
+              )}
+            </Stack>
+            {msgFilterMode !== 'ALL' && (
+              <Button size="small" onClick={() => setMsgFilterMode('ALL')} sx={{ textTransform: 'none', fontSize: '0.7rem', fontWeight: 700, py: 0 }}>
+                Clear Filter ({displayedMessages.length}/{currentMessages.length})
+              </Button>
+            )}
+          </Box>
+
           {/* ── Scrollable Chat Messages Body ── */}
           <Box
             sx={{
@@ -1626,24 +1724,28 @@ export const Messages: React.FC = () => {
               />
             </Box>
 
-            {currentMessages.length === 0 ? (
+            {displayedMessages.length === 0 ? (
               <Box sx={{ my: 'auto', textAlign: 'center', color: '#64748b' }}>
                 <ChatBubbleOutline sx={{ fontSize: 56, opacity: 0.35, mb: 1 }} />
                 <Typography variant="subtitle1" fontWeight={750} color="#334155">
-                  {activeChat === 'GENERAL_GROUP'
+                  {msgFilterMode !== 'ALL'
+                    ? 'No messages found for the selected date filter'
+                    : activeChat === 'GENERAL_GROUP'
                     ? 'No messages yet in General Group'
                     : isCustomGroupChat
                     ? `No messages yet in ${activeChat.name}`
                     : `No private messages with ${activeChat.fullName}`}
                 </Typography>
                 <Typography variant="body2" sx={{ fontSize: '0.82rem', color: '#64748b', mt: 0.5 }}>
-                  {activeChat === 'GENERAL_GROUP' || isCustomGroupChat
+                  {msgFilterMode !== 'ALL'
+                    ? 'Try another day, month, or year — or click Clear Filter above.'
+                    : activeChat === 'GENERAL_GROUP' || isCustomGroupChat
                     ? 'Start the discussion by posting an update or media file for group members.'
                     : 'Send a private clinical message or media attachment below.'}
                 </Typography>
               </Box>
             ) : (
-              currentMessages.map((msg, index) => {
+              displayedMessages.map((msg, index) => {
                 const isMe = msg.senderId === user?.id || msg.senderName === user?.username || msg.senderName === 'You';
                 const isGroupThread = activeChat === 'GENERAL_GROUP' || isCustomGroupChat;
                 const showSenderName = isGroupThread && !isMe;

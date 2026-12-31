@@ -2,10 +2,11 @@ import { useState, useEffect } from 'react';
 import {
   AppBar, Toolbar, Typography, IconButton, Avatar, Box,
   Badge, Menu, MenuItem, Divider, InputBase, Tooltip, Chip, Button,
+  CircularProgress, Snackbar, Alert,
 } from '@mui/material';
 import {
   Notifications, Search, Logout, Person, Settings,
-  HealthAndSafety, Menu as MenuIcon, GraphicEq,
+  HealthAndSafety, Menu as MenuIcon, GraphicEq, SwapHoriz, KeyboardArrowDown, CheckCircle,
 } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { alpha } from '@mui/material/styles';
@@ -22,11 +23,63 @@ interface HeaderProps {
 }
 
 const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: HeaderProps) => {
-  const { user, logout } = useAuth();
+  const { user, switchUserSession } = useAuth();
   const navigate = useNavigate();
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   const [notifAnchor, setNotifAnchor] = useState<null | HTMLElement>(null);
   const [voiceboxOpen, setVoiceboxOpen] = useState(false);
+
+  // ── Shared-Workstation 1-Click User Switcher State ──
+  const [switchAnchor, setSwitchAnchor] = useState<null | HTMLElement>(null);
+  const [shiftColleagues, setShiftColleagues] = useState<any[]>([]);
+  const [loadingColleagues, setLoadingColleagues] = useState(false);
+  const [switchingToId, setSwitchingToId] = useState<string | null>(null);
+  const [switchUnitLabel, setSwitchUnitLabel] = useState<string>('');
+  const [switchToast, setSwitchToast] = useState<{ open: boolean; message: string; severity: 'success' | 'error' }>({
+    open: false,
+    message: '',
+    severity: 'success',
+  });
+
+  const handleOpenSwitchMenu = async (e: React.MouseEvent<HTMLElement>) => {
+    setSwitchAnchor(e.currentTarget);
+    setLoadingColleagues(true);
+    try {
+      const res = await api.get('/auth/shift-colleagues');
+      if (res.data?.success) {
+        setShiftColleagues(res.data.data || []);
+        setSwitchUnitLabel(res.data.currentDepartment || '');
+      }
+    } catch {
+      setShiftColleagues([]);
+    } finally {
+      setLoadingColleagues(false);
+    }
+  };
+
+  const handleQuickSwitch = async (colleague: any) => {
+    setSwitchingToId(colleague.userId);
+    try {
+      const res = await api.post('/auth/quick-switch', { targetUserId: colleague.userId });
+      if (res.data?.token && res.data?.user) {
+        switchUserSession(res.data.token, res.data.user);
+        setSwitchAnchor(null);
+        setSwitchToast({
+          open: true,
+          message: `Switched active profile to ${colleague.name} (${colleague.designation}).`,
+          severity: 'success',
+        });
+      }
+    } catch (err: any) {
+      setSwitchToast({
+        open: true,
+        message: err?.response?.data?.message || 'Unable to switch user profile.',
+        severity: 'error',
+      });
+    } finally {
+      setSwitchingToId(null);
+    }
+  };
   const initials = user
     ? `${user.firstName?.[0] ?? ''}${user.lastName?.[0] ?? ''}`.toUpperCase()
     : 'A';
@@ -272,6 +325,150 @@ const Header = ({ onMobileToggle, onToggleCollapse, sidebarCollapsed = false }: 
             View all notifications
           </MenuItem>
         </Menu>
+        {/* 1-Click Shared-Workstation Switch User Button (Clocked-In Same-Unit Staff) */}
+        <Tooltip title="Switch to another clocked-in staff member in your unit">
+          <Button
+            variant="outlined"
+            size="small"
+            onClick={handleOpenSwitchMenu}
+            startIcon={<SwapHoriz sx={{ fontSize: 16 }} />}
+            endIcon={<KeyboardArrowDown sx={{ fontSize: 15 }} />}
+            sx={{
+              mr: 1,
+              borderRadius: '10px',
+              textTransform: 'none',
+              fontWeight: 700,
+              fontSize: '0.76rem',
+              px: { xs: 1, sm: 1.3 },
+              py: 0.45,
+              minWidth: 'auto',
+              borderColor: alpha('#0f766e', 0.35),
+              backgroundColor: alpha('#0f766e', 0.06),
+              color: '#0f766e',
+              '&:hover': {
+                borderColor: '#0f766e',
+                backgroundColor: alpha('#0f766e', 0.14),
+              },
+            }}
+          >
+            <Box component="span" sx={{ display: { xs: 'none', md: 'inline' } }}>
+              Switch User ({user?.firstName || user?.username})
+            </Box>
+            <Box component="span" sx={{ display: { xs: 'inline', md: 'none' } }}>
+              Switch
+            </Box>
+          </Button>
+        </Tooltip>
+        <Menu
+          anchorEl={switchAnchor}
+          open={Boolean(switchAnchor)}
+          onClose={() => setSwitchAnchor(null)}
+          PaperProps={{
+            sx: { width: 310, mt: 1.5, borderRadius: 2.5, boxShadow: '0 10px 36px rgba(0,0,0,0.14)' },
+          }}
+          transformOrigin={{ horizontal: 'right', vertical: 'top' }}
+          anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
+        >
+          <Box sx={{ px: 2, py: 1.25, bgcolor: '#f0fdfa', borderBottom: '1px solid #ccfbf1' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+              <Typography variant="caption" fontWeight={800} sx={{ color: '#0f766e', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Clocked-In Unit Staff
+              </Typography>
+              {switchUnitLabel && (
+                <Chip
+                  size="small"
+                  label={switchUnitLabel}
+                  sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700, bgcolor: '#ccfbf1', color: '#115e59', textTransform: 'capitalize' }}
+                />
+              )}
+            </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 0.6 }}>
+              <CheckCircle sx={{ fontSize: 15, color: '#16a34a' }} />
+              <Typography variant="body2" fontWeight={700} color="#0f172a">
+                Active: {user?.firstName} {user?.lastName}
+              </Typography>
+            </Box>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.68rem', mt: 0.2 }}>
+              Tap a colleague below to switch immediately without clocking anyone out.
+            </Typography>
+          </Box>
+
+          {loadingColleagues ? (
+            <Box sx={{ py: 3, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 1 }}>
+              <CircularProgress size={18} />
+              <Typography variant="caption" color="text.secondary">Loading clocked-in staff…</Typography>
+            </Box>
+          ) : shiftColleagues.length === 0 ? (
+            <Box sx={{ px: 2, py: 2.5, textAlign: 'center' }}>
+              <Typography variant="body2" fontWeight={600} color="text.secondary" sx={{ fontSize: '0.8rem' }}>
+                No other clocked-in staff in your unit
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.4, fontSize: '0.7rem' }}>
+                Only colleagues who have clocked in on this shift appear here.
+              </Typography>
+            </Box>
+          ) : (
+            shiftColleagues.map((col) => {
+              const colInitials = (col.name || 'S')
+                .split(' ')
+                .map((p: string) => p[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase();
+              const isSwitching = switchingToId === col.userId;
+              return (
+                <MenuItem
+                  key={col.userId}
+                  disabled={Boolean(switchingToId)}
+                  onClick={() => handleQuickSwitch(col)}
+                  sx={{ py: 1.1, px: 1.75, gap: 1.25, borderBottom: '1px solid #f1f5f9' }}
+                >
+                  <Avatar
+                    src={col.profilePicture || undefined}
+                    sx={{ width: 32, height: 32, fontSize: '0.75rem', fontWeight: 700, bgcolor: '#0f766e' }}
+                  >
+                    {colInitials}
+                  </Avatar>
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography variant="body2" fontWeight={700} noWrap sx={{ color: '#0f172a', lineHeight: 1.25 }}>
+                      {col.name}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>
+                      {col.designation} · {col.department}
+                    </Typography>
+                  </Box>
+                  {isSwitching ? (
+                    <CircularProgress size={16} />
+                  ) : (
+                    <Chip
+                      size="small"
+                      label={col.clockIn ? `In ${col.clockIn}` : 'On Duty'}
+                      color="success"
+                      variant="outlined"
+                      sx={{ height: 20, fontSize: '0.62rem', fontWeight: 700 }}
+                    />
+                  )}
+                </MenuItem>
+              );
+            })
+          )}
+        </Menu>
+        <Snackbar
+          open={switchToast.open}
+          autoHideDuration={4000}
+          onClose={() => setSwitchToast((prev) => ({ ...prev, open: false }))}
+          anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+        >
+          <Alert
+            severity={switchToast.severity}
+            variant="filled"
+            onClose={() => setSwitchToast((prev) => ({ ...prev, open: false }))}
+            sx={{ fontWeight: 700, borderRadius: 2 }}
+          >
+            {switchToast.message}
+          </Alert>
+        </Snackbar>
+
         {/* User Avatar */}
         <Tooltip title="Account">
           <IconButton

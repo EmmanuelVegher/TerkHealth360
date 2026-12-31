@@ -50,7 +50,8 @@ const POOL_CONFIG: pg.PoolConfig = {
 const pools: Record<Exclude<DbLayer, 'OFFLINE'>, pg.Pool> = {
   PRIMARY: new Pool({ ...POOL_CONFIG, connectionString: process.env.DATABASE_URL }),
   STANDBY: new Pool({ ...POOL_CONFIG, connectionString: process.env.STANDBY_DATABASE_URL }),
-  CLOUD:   new Pool({ ...POOL_CONFIG, connectionString: process.env.NEON_DATABASE_URL }),
+  // Neon serverless compute takes 5–12s to wake from auto-suspend, so give CLOUD a 15s connect timeout
+  CLOUD:   new Pool({ ...POOL_CONFIG, connectionTimeoutMillis: 15_000, connectionString: process.env.NEON_DATABASE_URL }),
 };
 
 pools.PRIMARY.on('error', (err) => console.error('[ConnectionManager] Idle PRIMARY pool error:', err.message || err));

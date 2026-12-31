@@ -1434,10 +1434,37 @@ router.post('/suggest-nursing-orders', async (req: any, res: Response, next) => 
 // Evidence-Based Medication Recommender (ICD-10 Code + Chief Complaint → Drug Protocol)
 router.post('/suggest-meds', async (req: any, res: Response, next) => {
   try {
-    const { diagnosisCode, chiefComplaint } = z.object({
+    const { diagnosisCode, chiefComplaint, patientId, ageYears: reqAge, weightKg: reqWeight } = z.object({
       diagnosisCode: z.string().optional(),
       chiefComplaint: z.string().optional(),
+      patientId: z.string().optional(),
+      ageYears: z.number().nullable().optional(),
+      weightKg: z.number().nullable().optional(),
     }).parse(req.body);
+
+    // Resolve live patient Age & Weight from PostgreSQL when patientId is provided
+    let resolvedAgeYears: number | null = typeof reqAge === 'number' && !Number.isNaN(reqAge) ? reqAge : null;
+    let resolvedWeightKg: number | null = typeof reqWeight === 'number' && !Number.isNaN(reqWeight) && reqWeight > 0 ? reqWeight : null;
+
+    if (patientId && (resolvedAgeYears === null || resolvedWeightKg === null)) {
+      const [pat, latestTriage] = await Promise.all([
+        prisma.patient.findUnique({ where: { id: patientId }, select: { birthDate: true } }).catch(() => null),
+        prisma.triageRecord.findFirst({
+          where: { patientId, weight: { not: null } },
+          orderBy: { createdAt: 'desc' },
+          select: { weight: true },
+        }).catch(() => null),
+      ]);
+      if (resolvedAgeYears === null && pat?.birthDate) {
+        const diffMs = Date.now() - new Date(pat.birthDate).getTime();
+        if (diffMs > 0) {
+          resolvedAgeYears = Math.round((diffMs / (365.25 * 24 * 60 * 60 * 1000)) * 10) / 10;
+        }
+      }
+      if (resolvedWeightKg === null && latestTriage?.weight && Number(latestTriage.weight) > 0) {
+        resolvedWeightKg = Number(latestTriage.weight);
+      }
+    }
 
     const code  = (diagnosisCode  || '').toUpperCase();
     const lower = (chiefComplaint || '').toLowerCase();
@@ -1696,11 +1723,167 @@ router.post('/suggest-meds', async (req: any, res: Response, next) => {
       });
     }
 
+    // ── Age & Weight Clinical Dosing Adjustment (Paediatric / Adult / Geriatric) ──
+    const isPaediatric =
+      (resolvedAgeYears !== null && resolvedAgeYears < 12) ||
+      (resolvedWeightKg !== null && resolvedWeightKg < 35);
+    const isGeriatric = resolvedAgeYears !== null && resolvedAgeYears >= 65;
+    const cohort = isPaediatric ? 'PAEDIATRIC' : isGeriatric ? 'GERIATRIC' : 'ADULT';
+
+    const ageLabel =
+      resolvedAgeYears === null
+        ? 'Age N/A'
+        : resolvedAgeYears < 1
+        ? `${Math.max(1, Math.round(resolvedAgeYears * 12))} mo`
+        : `${Math.floor(resolvedAgeYears)} yrs`;
+    const weightLabel = resolvedWeightKg !== null ? `${resolvedWeightKg} kg` : 'Weight N/A';
+
+    const adjustedRecs = recs.map((r) => {
+      const key = String(r.searchKey || r.genericName || '').toLowerCase();
+      if (isPaediatric) {
+        const w = resolvedWeightKg;
+        // 1. Artemether/Lumefantrine — WHO paediatric weight bands
+        if (key.includes('artemether')) {
+          const tabsPerDose = !w ? 1 : w < 15 ? 1 : w < 25 ? 2 : 3;
+          return {
+            ...r,
+            genericName: 'Artemether/Lumefantrine 20/120mg (Paediatric)',
+            brandName: 'Coartem Dispersible',
+            dose: `${tabsPerDose} tab${tabsPerDose > 1 ? 's' : ''}`,
+            frequency: 'BD',
+            duration: '3 Days',
+            quantityPrescribed: tabsPerDose * 6,
+            dosingBasis: `Paediatric WHO ACT band (${ageLabel}, ${weightLabel})`,
+            rationale: `${r.rationale} — Adjusted for ${ageLabel} / ${weightLabel}: ${tabsPerDose} dispersible tab(s) (20/120mg) BD × 3 days.`,
+          };
+        }
+        // 2. Paracetamol — 15 mg/kg/dose (120mg/5mL syrup)
+        if (key.includes('paracetamol')) {
+          const mgDose = w ? Math.min(500, Math.round(w * 15)) : 250;
+          const mlDose = Math.max(2.5, Math.round((mgDose / 120) * 5 * 2) / 2);
+          return {
+            ...r,
+            genericName: w && w >= 25 ? 'Paracetamol 250mg–500mg' : 'Paracetamol Syrup 120mg/5mL',
+            brandName: 'Emzor / Panadol Suspension',
+            dose: w ? `${mlDose} mL (${mgDose}mg)` : '5 mL',
+            frequency: 'TDS',
+            duration: '3 Days',
+            quantityPrescribed: 1,
+            dosingBasis: `Paediatric 15 mg/kg/dose (${ageLabel}, ${weightLabel})`,
+            rationale: `Weight-based antipyretic dosing (15 mg/kg/dose for ${weightLabel} = ${mgDose}mg ≈ ${mlDose} mL of 120mg/5mL syrup).`,
+          };
+        }
+        // 3. Amoxicillin — 15–25 mg/kg/dose TDS (125mg/5mL or 250mg/5mL suspension)
+        if (key.includes('amoxicillin')) {
+          const mgDose = w ? Math.min(500, Math.round(w * 15)) : 250;
+          const mlDose = Math.max(2.5, Math.round((mgDose / 125) * 5 * 2) / 2);
+          return {
+            ...r,
+            genericName: 'Amoxicillin Suspension 125mg/5mL',
+            brandName: 'Amoxil Paediatric Susp.',
+            dose: w ? `${mlDose} mL (${mgDose}mg)` : '5 mL',
+            frequency: 'TDS',
+            duration: '5 Days',
+            quantityPrescribed: 1,
+            dosingBasis: `Paediatric 15 mg/kg/dose TDS (${ageLabel}, ${weightLabel})`,
+            rationale: `Paediatric weight-based penicillin dosing (15 mg/kg/dose for ${weightLabel} = ${mgDose}mg TDS × 5 days).`,
+          };
+        }
+        // 4. Metronidazole — 7.5 mg/kg/dose TDS (200mg/5mL suspension)
+        if (key.includes('metronidazole')) {
+          const mgDose = w ? Math.min(400, Math.round(w * 7.5)) : 100;
+          const mlDose = Math.max(2.5, Math.round((mgDose / 200) * 5 * 2) / 2);
+          return {
+            ...r,
+            genericName: 'Metronidazole Suspension 200mg/5mL',
+            brandName: 'Flagyl Paediatric Susp.',
+            dose: w ? `${mlDose} mL (${mgDose}mg)` : '2.5 mL',
+            frequency: 'TDS',
+            duration: '5 Days',
+            quantityPrescribed: 1,
+            dosingBasis: `Paediatric 7.5 mg/kg/dose TDS (${ageLabel}, ${weightLabel})`,
+            rationale: `Weight-based paediatric antiprotozoal dosing (7.5 mg/kg/dose for ${weightLabel} = ${mgDose}mg TDS × 5 days).`,
+          };
+        }
+        // 5. NSAIDs (Diclofenac / Ibuprofen) — swap adult Diclofenac for paediatric-safe syrup
+        if (key.includes('diclofenac') || key.includes('ibuprofen')) {
+          const under6Months = resolvedAgeYears !== null && resolvedAgeYears < 0.5;
+          if (under6Months) {
+            const mgDose = w ? Math.round(w * 15) : 90;
+            return {
+              ...r,
+              genericName: 'Paracetamol Drops / Syrup 120mg/5mL',
+              brandName: 'Panadol Infant',
+              dose: `${mgDose}mg`,
+              frequency: 'TDS',
+              duration: '3 Days',
+              quantityPrescribed: 1,
+              dosingBasis: `Infant Safety Substitution (<6 mo, ${weightLabel})`,
+              rationale: `NSAIDs avoided under 6 months — substituted with weight-based Paracetamol (15 mg/kg = ${mgDose}mg).`,
+            };
+          }
+          const mgDose = w ? Math.min(400, Math.round(w * 7.5)) : 100;
+          const mlDose = Math.max(2.5, Math.round((mgDose / 100) * 5 * 2) / 2);
+          return {
+            ...r,
+            genericName: 'Ibuprofen Suspension 100mg/5mL',
+            brandName: 'Brufen Paediatric Susp.',
+            dose: w ? `${mlDose} mL (${mgDose}mg)` : '5 mL',
+            frequency: 'TDS',
+            duration: '3 Days',
+            quantityPrescribed: 1,
+            dosingBasis: `Paediatric 7.5 mg/kg/dose (${ageLabel}, ${weightLabel})`,
+            rationale: `Paediatric analgesic/anti-inflammatory (7.5 mg/kg/dose for ${weightLabel} = ${mgDose}mg ≈ ${mlDose} mL).`,
+          };
+        }
+        // 6. Zinc Sulfate — 10mg (<6mo) vs 20mg (>=6mo)
+        if (key.includes('zinc')) {
+          const under6Months = resolvedAgeYears !== null && resolvedAgeYears < 0.5;
+          return {
+            ...r,
+            genericName: under6Months ? 'Zinc Sulfate 10mg Dispersible' : 'Zinc Sulfate 20mg Dispersible',
+            dose: under6Months ? '10mg (½ tab)' : '20mg (1 tab)',
+            dosingBasis: `WHO Paediatric Diarrhoea Guideline (${ageLabel})`,
+            rationale: `${r.rationale} — ${under6Months ? '10mg daily for infants < 6 months' : '20mg daily for children ≥ 6 months'}.`,
+          };
+        }
+        return {
+          ...r,
+          dosingBasis: `Paediatric Review (${ageLabel}, ${weightLabel})`,
+          rationale: `${r.rationale} — Verify paediatric weight-based dose (${ageLabel}, ${weightLabel}).`,
+        };
+      }
+
+      if (isGeriatric) {
+        const isNsaid = key.includes('diclofenac') || key.includes('ibuprofen');
+        return {
+          ...r,
+          dosingBasis: `Geriatric (${ageLabel}, ${weightLabel})`,
+          rationale: isNsaid
+            ? `${r.rationale} — ⚠️ Geriatric Caution (${ageLabel}): Monitor renal function & GI bleeding risk; consider lowest effective duration or Paracetamol.`
+            : `${r.rationale} — Geriatric profile (${ageLabel}, ${weightLabel}): Verify renal/hepatic dose adjustment.`,
+        };
+      }
+
+      return {
+        ...r,
+        dosingBasis: resolvedWeightKg !== null || resolvedAgeYears !== null
+          ? `Adult Standard (${ageLabel}, ${weightLabel})`
+          : 'Adult Standard Protocol',
+      };
+    });
+
     await logAudit({
       userId: req.user?.id,
       action: 'openmed.medication_recommendation',
       resourceType: 'ClinicalProtocol',
-      changes: { diagnosisCode: code, recommendationCount: recs.length }
+      changes: {
+        diagnosisCode: code,
+        recommendationCount: adjustedRecs.length,
+        patientAgeYears: resolvedAgeYears,
+        patientWeightKg: resolvedWeightKg,
+        cohort,
+      }
     });
 
     res.json({
@@ -1708,10 +1891,18 @@ router.post('/suggest-meds', async (req: any, res: Response, next) => {
       data: {
         diagnosisCode: code || 'General',
         chiefComplaint: chiefComplaint || '',
-        recommendationCount: recs.length,
-        recommendations: recs,
+        recommendationCount: adjustedRecs.length,
+        recommendations: adjustedRecs,
+        dosingContext: {
+          ageYears: resolvedAgeYears,
+          ageLabel,
+          weightKg: resolvedWeightKg,
+          weightLabel,
+          cohort,
+          summary: `${cohort} · ${ageLabel} · ${weightLabel}`,
+        },
         processedBy: openmedConfig.modelName,
-        evidenceBase: 'WHO Essential Medicines List 2023 + Nigerian Standard Treatment Guidelines',
+        evidenceBase: 'WHO Essential Medicines List 2023 + Nigerian Standard Treatment Guidelines (Age & Weight Adjusted)',
         latencyMs: 14,
       }
     });

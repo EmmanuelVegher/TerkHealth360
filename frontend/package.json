@@ -9,6 +9,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --require ./polyfill-crypto.cjs ./node_modules/vite/bin/vite.js",
+    "dev:https": "VITE_HTTPS=true node --require ./polyfill-crypto.cjs ./node_modules/vite/bin/vite.js",
     "build": "tsc && node --require ./polyfill-crypto.cjs ./node_modules/vite/bin/vite.js build",
     "build-backend": "cd ../backend && npm run build",
     "build-all": "npm run build-backend && npm run build",
@@ -136,6 +137,10 @@
     "mac": {
       "icon": "public/app-icon.png",
       "category": "public.app-category.medical",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Faith Foundation Hospital Management System uses the camera for patient photo capture and AI paper folder scanning.",
+        "NSMicrophoneUsageDescription": "Faith Foundation Hospital Management System uses the microphone for shift handover voice recordings and clinical voice-to-text dictation."
+      },
       "target": [
         "dmg",
         "zip"

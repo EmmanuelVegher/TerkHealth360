@@ -4,6 +4,7 @@ import { authMiddleware } from '../middleware/auth.js';
 import { extractHospitalFolder, ExtractedFolderData, FolderExtractionOptions, normalizeLabTest, normalizeDrugGenericName } from '../utils/folderVisionExtractor.js';
 import { addMigratedJournalVoucher } from './finance.js';
 import { addMigratedMortuaryAdmission } from './mortuary.js';
+import { saveMigratedClinicalCharts } from './clinicalCharts.js';
 import bcrypt from 'bcryptjs';
 
 const router = Router();
@@ -330,6 +331,12 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
       journalVouchers,
       operationNotes,
       surgicalConsents,
+      fluidCharts,
+      sugarCharts,
+      insulinCharts,
+      oxygenCharts,
+      treatmentCharts,
+      referralLetters,
       scannedPages,
       mergeOption, // 'CREATE_NEW' | 'MERGE_APPEND'
       existingPatientId,
@@ -358,6 +365,12 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
       journalVouchers?: ExtractedFolderData['journalVouchers'];
       operationNotes?: ExtractedFolderData['operationNotes'];
       surgicalConsents?: ExtractedFolderData['surgicalConsents'];
+      fluidCharts?: ExtractedFolderData['fluidCharts'];
+      sugarCharts?: ExtractedFolderData['sugarCharts'];
+      insulinCharts?: ExtractedFolderData['insulinCharts'];
+      oxygenCharts?: ExtractedFolderData['oxygenCharts'];
+      treatmentCharts?: ExtractedFolderData['treatmentCharts'];
+      referralLetters?: ExtractedFolderData['referralLetters'];
       scannedPages: Array<{ pageIndex: number; dataUrl: string; label?: string }>;
       mergeOption?: string;
       existingPatientId?: string;
@@ -774,6 +787,19 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
               createdAt: validVDate
             }
           });
+          // Persist Urine, Stool, and Sign from scanned Vital Signs sheet
+          if ((v as any).urineOutput || (v as any).stoolStatus || (v as any).signedBy) {
+            await tx.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS urine_output VARCHAR(120);`).catch(() => {});
+            await tx.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS stool_status VARCHAR(120);`).catch(() => {});
+            await tx.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS recorded_by_name VARCHAR(160);`).catch(() => {});
+            await tx.$executeRawUnsafe(
+              `UPDATE triage_records SET urine_output = $1, stool_status = $2, recorded_by_name = $3 WHERE id = $4`,
+              (v as any).urineOutput ? String((v as any).urineOutput).trim() : null,
+              (v as any).stoolStatus ? String((v as any).stoolStatus).trim() : null,
+              (v as any).signedBy ? String((v as any).signedBy).trim() : 'Scanned Paper Chart',
+              triage.id
+            ).catch(() => {});
+          }
           createdVitals.push(triage);
         }
       }
@@ -1006,15 +1032,25 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
             }
           });
 
-          // 4. Create LabResult
+          // 4. Create LabResult (preserving multi-parameter structured JSON when extracted from FBC/Hematology/Panel printouts)
+          const labParams = Array.isArray((lab as any).parameters) && (lab as any).parameters.length > 0 ? (lab as any).parameters : null;
+          let resolvedResultValue = lab.resultValue || 'Within normal limits';
+          let resolvedResultText = `${testName}: ${lab.resultValue || 'Recorded'} (${unit || ''}). Ref: ${referenceRange || 'Standard'}. Data Dictionary LOINC: ${loincCode}`;
+          if (labParams) {
+            const keySum = labParams.slice(0, 4).map((p: any) => `${p.name}: ${p.value}${p.flag === 'HIGH' ? '↑' : p.flag === 'LOW' ? '↓' : ''}`).join(', ');
+            resolvedResultValue = labParams.length > 4 ? `${keySum} (+${labParams.length - 4} more)` : keySum;
+            const lines = labParams.map((p: any) => `${p.name}: ${p.value} ${p.unit || ''} ${p.flag === 'HIGH' ? '[HIGH ↑]' : p.flag === 'LOW' ? '[LOW ↓]' : ''} (Ref: ${p.referenceRange || '—'})`.replace(/\s+/g, ' ').trim());
+            resolvedResultText = `${testName} Multi-Parameter Report (${labParams.length} parameters):\n${lines.join('\n')}\n<!--LAB_PANEL_JSON:${JSON.stringify(labParams)}:LAB_PANEL_JSON-->`;
+          }
+
           const result = await tx.labResult.create({
             data: {
               orderItemId: orderItem.id,
-              resultValue: lab.resultValue || 'Within normal limits',
+              resultValue: resolvedResultValue,
               resultUnit: unit,
               referenceRange,
               interpretation,
-              resultText: `${testName}: ${lab.resultValue || 'Recorded'} (${unit || ''}). Ref: ${referenceRange || 'Standard'}. Data Dictionary LOINC: ${loincCode}`,
+              resultText: resolvedResultText,
               resultedAt: validLabDate,
               verifiedById: defaultStaffId,
               verifiedAt: validLabDate,
@@ -1804,14 +1840,38 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
       };
     });
 
+    // Persist scanned Faith Foundation Clinical Charts (Fluid, Sugar, Insulin, Oxygen, Treatment, Referral)
+    let migratedChartsCounts = { fluidCharts: 0, sugarCharts: 0, insulinCharts: 0, oxygenCharts: 0, treatmentCharts: 0, referralLetters: 0 };
+    if (result.patient?.id) {
+      migratedChartsCounts = await saveMigratedClinicalCharts(
+        result.patient.id,
+        {
+          fullName: `${result.patient.firstName || ''} ${result.patient.lastName || ''}`.trim(),
+          folderNumber: result.patient.patientNumber || '',
+          sex: result.patient.gender || '',
+        },
+        {
+          fluidCharts,
+          sugarCharts,
+          insulinCharts,
+          oxygenCharts,
+          treatmentCharts,
+          referralLetters,
+        }
+      ).catch(() => migratedChartsCounts);
+    }
+
     const message = result.isInstitutionalRecord
       ? `🎉 Successfully migrated institutional records (${result.journalVouchersCreated} Journal Vouchers, ${result.financeCreated} Receipts, ${result.auditCreated} Audit Logs, ${result.insuranceCreated} HMO Tariffs, ${result.mortuaryCreated} Mortuary Records) into the hospital database & accounting ledger!`
-      : `🎉 Successfully migrated patient folder "${result.patient.firstName} ${result.patient.lastName}" (${result.patient.patientNumber}) across all clinical departments & data dictionary!`;
+      : `🎉 Successfully migrated patient folder "${result.patient.firstName} ${result.patient.lastName}" (${result.patient.patientNumber}) across all clinical departments & clinical charts!`;
 
     return res.json({
       success: true,
       message,
-      data: result
+      data: {
+        ...result,
+        ...migratedChartsCounts,
+      }
     });
   } catch (err: any) {
     console.error('[RecordsMigration] Commit error:', err);

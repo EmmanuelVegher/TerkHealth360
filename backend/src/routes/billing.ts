@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 
 import { logAudit } from '../utils/auditHelper.js';
+import { loadEmployeeMetadata } from '../utils/metadataHelper.js';
 import { recordShiftClockInAttendance, recordShiftClockOutAttendance } from './hr.js';
 import { isHardResetActive } from '../utils/resetState.js';
 import { HR_STATE_KEYS, loadPersistedArray, savePersistedArray, clearPersistedKey } from '../utils/hrStateStore.js';
@@ -49,7 +50,7 @@ export async function hydrateBillingShiftsFromDb(forceReload = false): Promise<v
 }
 
 export function persistCustomChargeMaster(): void {
-  savePersistedArray(HR_STATE_KEYS.CHARGE_MASTER_CUSTOM, chargeMasterItems).catch(() => {});
+  savePersistedArray(HR_STATE_KEYS.CHARGE_MASTER_CUSTOM, chargeMasterItems).catch(() => { });
 }
 
 export async function reloadBillingShiftsFromDb(): Promise<void> {
@@ -58,7 +59,7 @@ export async function reloadBillingShiftsFromDb(): Promise<void> {
 }
 
 export function persistCashierShifts(): void {
-  savePersistedArray(HR_STATE_KEYS.CASHIER_SHIFTS, cashierShifts).catch(() => {});
+  savePersistedArray(HR_STATE_KEYS.CASHIER_SHIFTS, cashierShifts).catch(() => { });
 }
 
 router.use(async (_req, _res, next) => {
@@ -277,9 +278,9 @@ async function getMergedPayers() {
     const isNHIA = prov.code.toUpperCase().includes('NHI') || prov.name.toUpperCase().includes('NHI');
     const provClaims = claims.filter(c => c.payerId === prov.id || c.payerId === prov.code || (c.payer && c.payer.toLowerCase().includes(prov.code.toLowerCase())));
     const provOutstandingClaims = provClaims.filter(c => c.status !== 'PAID' && c.status !== 'DENIED').reduce((sum, c) => sum + (c.amount || c.totalAmount || 0), 0);
-    
+
     // Unpaid invoices specifically assigned to this insurer
-    const insurerInvoices = unpaidInvoices.filter((i: any) => 
+    const insurerInvoices = unpaidInvoices.filter((i: any) =>
       (i.fundingSource === 'HMO' || i.fundingSource === 'INSURANCE' || i.fundingSource === 'NHIA') &&
       (i.payerId === prov.id || i.payerName === prov.name)
     );
@@ -586,7 +587,7 @@ router.post('/charge-master', async (req: Request, res: Response) => {
           isActive: item.isActive,
         })
       )
-      .catch(() => {});
+      .catch(() => { });
     await logAudit({ userId: (req as any).user?.id, action: 'CREATE_CHARGE_ITEM', resourceType: 'ChargeMaster', resourceId: item.id, changes: item });
     res.status(201).json({ success: true, message: `"${name}" added to Charge Master and persisted.`, data: item });
   } catch (err: any) {
@@ -622,7 +623,7 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
             isActive: updatedLab.isActive,
           })
         )
-        .catch(() => {});
+        .catch(() => { });
       return res.json({ success: true, syncedDepartment: 'Laboratory LIMS', data: updatedLab });
     }
 
@@ -656,7 +657,7 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
             isActive: updatedPharm.isActive,
           })
         )
-        .catch(() => {});
+        .catch(() => { });
       return res.json({ success: true, syncedDepartment: 'Pharmacy Inventory', data: updatedPharm });
     }
 
@@ -681,7 +682,7 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
             isActive: true,
           })
         )
-        .catch(() => {});
+        .catch(() => { });
       return res.json({ success: true, syncedDepartment: 'Radiology PACS', data: updatedRad });
     }
 
@@ -713,7 +714,7 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
           isActive: item.isActive,
         })
       )
-      .catch(() => {});
+      .catch(() => { });
     await logAudit({
       userId: (req as any).user?.id,
       action: 'UPDATE_CHARGE_ITEM',
@@ -818,7 +819,7 @@ export async function fetchAllInvoices(query: any = {}) {
       total: 0,
       status: 'CANCELLED',
     },
-  }).catch(() => {});
+  }).catch(() => { });
 
   // ── Step 4: Convert prescriptions to invoice shape ─────────────────────────
   const rxInvoices = prescriptions.map((rx: any) => {
@@ -843,8 +844,8 @@ export async function fetchAllInvoices(query: any = {}) {
 
     let invStatus = total === 0 ? 'EXEMPT'
       : rx.paymentStatus === 'PAID' ? 'PAID'
-      : rx.paymentStatus === 'PARTIAL' ? 'PARTIAL'
-      : dbInv ? (dbInv.status === 'ISSUED' ? 'UNPAID' : dbInv.status) : 'UNPAID';
+        : rx.paymentStatus === 'PARTIAL' ? 'PARTIAL'
+          : dbInv ? (dbInv.status === 'ISSUED' ? 'UNPAID' : dbInv.status) : 'UNPAID';
 
     const isPaid = invStatus === 'PAID';
     const amountPaid = isPaid ? (dbInv ? Number(dbInv.amountPaid || total) : total) : (dbInv ? Number(dbInv.amountPaid || 0) : 0);
@@ -897,10 +898,10 @@ export async function fetchAllInvoices(query: any = {}) {
     if (total === 0 && order.items && order.items.length > 0) {
       total = order.items.reduce((sum: number, it: any) => sum + Number(it.price || 0), 0);
     }
-    
+
     let invStatus = order.paymentStatus === 'PAID' ? 'PAID'
       : order.paymentStatus === 'PARTIAL' ? 'PARTIAL'
-      : dbInv ? (dbInv.status === 'ISSUED' ? 'UNPAID' : dbInv.status) : 'UNPAID';
+        : dbInv ? (dbInv.status === 'ISSUED' ? 'UNPAID' : dbInv.status) : 'UNPAID';
 
     const isPaid = invStatus === 'PAID';
     const amountPaid = isPaid ? (dbInv ? Number(dbInv.amountPaid || total) : total) : (dbInv ? Number(dbInv.amountPaid || 0) : 0);
@@ -1270,7 +1271,7 @@ export async function fetchAllInvoices(query: any = {}) {
   } catch (err) {
     console.error('[Billing] Failed to synthesize radiology investigation invoices:', err);
   }
-  
+
   // Deduplicate by unique ID to prevent memory/DB duplicate entries
   const seenIds = new Set<string>();
   combined = combined.filter((inv: any) => {
@@ -1355,18 +1356,18 @@ router.post('/invoices', async (req: Request, res: Response) => {
   try {
     const { patientId, patientName, items, fundingSource, payerId, discount, notes, encounterId } = req.body;
     if (!patientId || !items?.length) return res.status(400).json({ success: false, message: 'Patient and line items required' });
-    
+
     // Calculate totals
     const subtotal = items.reduce((sum: number, item: any) => sum + (item.unitPrice * item.quantity), 0);
     const vatTotal = items.reduce((sum: number, item: any) => sum + ((item.unitPrice * item.quantity) * (item.vat || 0) / 100), 0);
     const discountAmount = discount || 0;
     const totalAmount = subtotal + vatTotal - discountAmount;
-    
+
     // Check for donor-funded items
     const donorItems = items.filter((i: any) => i.donorFunded);
     const patientItems = items.filter((i: any) => !i.donorFunded);
     const patientTotal = patientItems.reduce((sum: number, item: any) => sum + (item.unitPrice * item.quantity), 0);
-    
+
     const invoiceNo = `INV-${new Date().getFullYear()}-${String(++invoiceSeq).padStart(5, '0')}`;
     const invoice = {
       id: `inv_${Date.now()}`,
@@ -1503,7 +1504,7 @@ router.post('/invoices/:id/revert-payment', async (req: Request, res: Response) 
             currentStepOrder: 2 // AWAITING_PAYMENT step order
           }
         });
-        
+
         // Remove triage queue ticket if it exists (since they aren't waiting for triage yet)
         await prisma.patientQueue.deleteMany({
           where: { visitId, department: 'TRIAGE', status: 'WAITING' }
@@ -1534,7 +1535,7 @@ router.post('/payments', async (req: Request, res: Response) => {
   try {
     const { invoiceId, methods, totalPaid, cashierId, shiftId, notes } = req.body;
     if (!invoiceId || !methods?.length || !totalPaid) return res.status(400).json({ success: false, message: 'Invoice, payment methods, and amount required' });
-    
+
     // Validation: total paid methods must equal totalPaid (FR-CASH validation)
     const methodsTotal = methods.reduce((sum: number, m: any) => sum + m.amount, 0);
     if (Math.abs(methodsTotal - totalPaid) > 0.01) return res.status(400).json({ success: false, message: 'Payment methods total must equal total paid amount' });
@@ -1575,7 +1576,7 @@ router.post('/payments', async (req: Request, res: Response) => {
             cashierName = 'Mary Okon';
           }
         }
-      } catch (e) {}
+      } catch (e) { }
     }
 
     // Try in-memory invoice first
@@ -1690,7 +1691,7 @@ router.post('/payments', async (req: Request, res: Response) => {
         const rxNo = invoiceId.startsWith('RX-INV-') ? invoiceId.replace('RX-INV-', '') : null;
         const rx = await prisma.pharmacyPrescription.findFirst({
           where: rxId ? { id: rxId } : { prescriptionNumber: rxNo },
-          include: { 
+          include: {
             patient: { select: { firstName: true, lastName: true } },
             items: { include: { medication: true } }
           }
@@ -1724,7 +1725,7 @@ router.post('/payments', async (req: Request, res: Response) => {
         const orderNo = invoiceId.startsWith('LAB-INV-') ? invoiceId.replace('LAB-INV-', '') : null;
         const labOrder = await prisma.labOrder.findFirst({
           where: labId ? { id: labId } : { orderNumber: orderNo },
-          include: { 
+          include: {
             patient: { select: { firstName: true, lastName: true } },
             items: { include: { test: true } }
           }
@@ -1790,7 +1791,7 @@ router.post('/payments', async (req: Request, res: Response) => {
 
         const visit = await prisma.visit.findFirst({
           where: visitId ? { id: visitId } : { encounters: { some: { type: 'AdmissionOrder' } } },
-          include: { 
+          include: {
             patient: { select: { firstName: true, lastName: true } },
             encounters: { where: { type: 'AdmissionOrder' }, orderBy: { createdAt: 'desc' }, take: 1 }
           }
@@ -1873,39 +1874,39 @@ router.post('/payments', async (req: Request, res: Response) => {
       }
     }
 
-      // Broad Fallback for Admission Visits if dbInvoice is still null
-      if (!dbInvoice) {
-        const activeAdmissionVisit = await prisma.visit.findFirst({
-          where: {
-            status: { in: ['ORDERED_ADMISSION', 'PENDING_BED_ASSIGNMENT'] }
-          },
-          include: {
-            patient: { select: { firstName: true, lastName: true } },
-            encounters: { where: { type: 'AdmissionOrder' }, orderBy: { createdAt: 'desc' }, take: 1 }
-          }
-        });
-
-        if (activeAdmissionVisit) {
-          const enc = activeAdmissionVisit.encounters?.[0];
-          const diagJson = (enc?.diagnosis as any) || {};
-          const wardCat = diagJson.targetWardCategory || 'Medical';
-          const depositAmount = wardCat === 'ICU' ? 80000 : (wardCat === 'VIP' || wardCat === 'PRIVATE') ? 40000 : 10000;
-          const serviceName = `Inpatient Admission & Ward Accommodation Deposit (${wardCat} Ward)`;
-          const fhirId = `INV-ADM-${activeAdmissionVisit.id.slice(-6).toUpperCase()}`;
-
-          dbInvoice = (await prisma.invoice.create({
-            data: {
-              fhirId,
-              patientId: activeAdmissionVisit.patientId,
-              status: 'ISSUED',
-              total: depositAmount,
-              amountPaid: 0,
-              reasonText: serviceName,
-            },
-            include: { patient: { select: { firstName: true, lastName: true } } }
-          })) as any;
+    // Broad Fallback for Admission Visits if dbInvoice is still null
+    if (!dbInvoice) {
+      const activeAdmissionVisit = await prisma.visit.findFirst({
+        where: {
+          status: { in: ['ORDERED_ADMISSION', 'PENDING_BED_ASSIGNMENT'] }
+        },
+        include: {
+          patient: { select: { firstName: true, lastName: true } },
+          encounters: { where: { type: 'AdmissionOrder' }, orderBy: { createdAt: 'desc' }, take: 1 }
         }
+      });
+
+      if (activeAdmissionVisit) {
+        const enc = activeAdmissionVisit.encounters?.[0];
+        const diagJson = (enc?.diagnosis as any) || {};
+        const wardCat = diagJson.targetWardCategory || 'Medical';
+        const depositAmount = wardCat === 'ICU' ? 80000 : (wardCat === 'VIP' || wardCat === 'PRIVATE') ? 40000 : 10000;
+        const serviceName = `Inpatient Admission & Ward Accommodation Deposit (${wardCat} Ward)`;
+        const fhirId = `INV-ADM-${activeAdmissionVisit.id.slice(-6).toUpperCase()}`;
+
+        dbInvoice = (await prisma.invoice.create({
+          data: {
+            fhirId,
+            patientId: activeAdmissionVisit.patientId,
+            status: 'ISSUED',
+            total: depositAmount,
+            amountPaid: 0,
+            reasonText: serviceName,
+          },
+          include: { patient: { select: { firstName: true, lastName: true } } }
+        })) as any;
       }
+    }
 
     if (!dbInvoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
 
@@ -1954,7 +1955,7 @@ router.post('/payments', async (req: Request, res: Response) => {
     const outstanding = Math.max(0, dbInvoice.total - (dbInvoice.amountPaid || 0));
     if (outstanding <= 0.01 || dbInvoice.status === 'PAID') {
       if (dbInvoice.status !== 'PAID') {
-        await prisma.invoice.update({ where: { id: dbInvoice.id }, data: { status: 'PAID' } }).catch(() => {});
+        await prisma.invoice.update({ where: { id: dbInvoice.id }, data: { status: 'PAID' } }).catch(() => { });
       }
       return res.status(400).json({ success: false, message: 'This payment has already been received and confirmed.' });
     }
@@ -2031,7 +2032,7 @@ router.post('/payments', async (req: Request, res: Response) => {
           visitIdToAdvance = memInv.visitId;
         } else if (dbInvoice.fhirId?.startsWith('LAB-INV-')) {
           const orderNo = dbInvoice.fhirId.replace('LAB-INV-', '');
-          const labOrder = await prisma.labOrder.findFirst({ where: { orderNumber: orderNo }});
+          const labOrder = await prisma.labOrder.findFirst({ where: { orderNumber: orderNo } });
           if (labOrder?.visitId) visitIdToAdvance = labOrder.visitId;
         }
 
@@ -2043,9 +2044,9 @@ router.post('/payments', async (req: Request, res: Response) => {
           dbInvoice.fhirId?.startsWith('INV-ADM-')
         )) {
           const activeVisit = await prisma.visit.findFirst({
-            where: { 
-              patientId: dbInvoice.patientId, 
-              status: { in: ['REGISTERED', 'AWAITING_PAYMENT', 'ORDERED_ADMISSION', 'PENDING_BED_ASSIGNMENT'] } 
+            where: {
+              patientId: dbInvoice.patientId,
+              status: { in: ['REGISTERED', 'AWAITING_PAYMENT', 'ORDERED_ADMISSION', 'PENDING_BED_ASSIGNMENT'] }
             },
             orderBy: { createdAt: 'desc' }
           });
@@ -2079,7 +2080,7 @@ router.post('/payments', async (req: Request, res: Response) => {
           try {
             const { notifyVisitsChange } = await import('./visits.js');
             notifyVisitsChange();
-          } catch (e) {}
+          } catch (e) { }
         }
       } catch (e) {
         console.error('[Billing] Failed to sync paymentStatus/advance visit status:', e);
@@ -2130,7 +2131,7 @@ export async function ensurePaymentsInitialized() {
 
   const synthesized = paidInvs.map((inv, idx) => {
     const method = idx % 3 === 0 ? 'CASH' : idx % 3 === 1 ? 'DEBIT_CARD' : 'BANK_TRANSFER';
-    
+
     // Dynamic Hospital Cashier & Terminal Attribution:
     // Till #01: Mary Okon (Senior Revenue Cashier - OPD, Pharmacy, General Consultation, Lab)
     // Till #02: Blessing Ugwu (Front Desk Cashier - Emergency, Inpatient, Surgical, Radiology)
@@ -2169,7 +2170,7 @@ export async function ensurePaymentsInitialized() {
       status: 'CLEARED',
     };
   });
-  
+
   const existingPaymentIds = new Set(payments.map(p => p.id));
   for (const s of synthesized) {
     if (!existingPaymentIds.has(s.id)) {
@@ -2287,12 +2288,12 @@ router.get('/cashiers-lookup', async (_req: Request, res: Response) => {
   try {
     const staff = await prisma.staff.findMany({
       where: { isActive: true },
-      select: { 
-        id: true, 
-        firstName: true, 
-        lastName: true, 
-        department: true, 
-        designation: true, 
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        department: true,
+        designation: true,
         userId: true,
         user: { select: { role: true, username: true } }
       }
@@ -2306,7 +2307,7 @@ router.get('/cashiers-lookup', async (_req: Request, res: Response) => {
       const name = `${s.firstName} ${s.lastName}`.toLowerCase();
 
       // Exclude purely clinical / surgical / nursing / lab / doctor roles
-      const isClinicalDoctorOrNurse = 
+      const isClinicalDoctorOrNurse =
         (desig.includes('consultant') && !desig.includes('revenue') && !desig.includes('billing')) ||
         desig.includes('surgeon') ||
         desig.includes('physician') ||
@@ -2331,7 +2332,7 @@ router.get('/cashiers-lookup', async (_req: Request, res: Response) => {
         !desig.includes('cashier') && !desig.includes('billing') && !desig.includes('revenue');
       if (isRecordOfficer) return false;
 
-      const isCashierKeyword = 
+      const isCashierKeyword =
         desig.includes('cashier') ||
         desig.includes('revenue') ||
         desig.includes('billing') ||
@@ -2340,7 +2341,7 @@ router.get('/cashiers-lookup', async (_req: Request, res: Response) => {
         desig.includes('bursar') ||
         desig.includes('cash desk');
 
-      const isDeptKeyword = 
+      const isDeptKeyword =
         dept.includes('billing') ||
         dept.includes('revenue') ||
         dept.includes('bursary') ||
@@ -2421,7 +2422,7 @@ router.post('/cashier/shift/schedule', async (req: Request, res: Response) => {
   try {
     ensureShiftsInitialized();
     const { cashierId, cashierName, location, cashDrawer, shiftType, scheduledDate, startDate, endDate, startTime, endTime, openingBalance, isPrimary } = req.body;
-    
+
     const assignedCashierId = cashierId || 'cashier';
     const assignedCashierName = cashierName || 'Hospital Cashier';
     const assignedDrawer = cashDrawer || 'Drawer-01';
@@ -2495,26 +2496,26 @@ router.post('/cashier/shift/:id/start', async (req: Request, res: Response) => {
     if (shift.status === 'OPEN') return res.status(400).json({ success: false, message: 'Shift is already active.' });
     const todayStr = new Date().toISOString().slice(0, 10);
     if (shift.scheduledDate && shift.scheduledDate > todayStr) {
-      return res.status(400).json({ 
-        success: false, 
-        message: `Shift is locked. You cannot start a shift scheduled for futuristic date (${shift.scheduledDate}). Clock-in is only allowed on the scheduled date.` 
+      return res.status(400).json({
+        success: false,
+        message: `Shift is locked. You cannot start a shift scheduled for futuristic date (${shift.scheduledDate}). Clock-in is only allowed on the scheduled date.`
       });
     }
     if (shift.scheduledDate && shift.scheduledDate < todayStr) {
-      return res.status(400).json({ 
-        success: false, 
-        message: `This shift was scheduled for a past date (${shift.scheduledDate}) and has expired.` 
+      return res.status(400).json({
+        success: false,
+        message: `This shift was scheduled for a past date (${shift.scheduledDate}) and has expired.`
       });
     }
 
     // Check if drawer or cashier already has another OPEN shift
-    const existing = cashierShifts.find(s => 
+    const existing = cashierShifts.find(s =>
       s.id !== shift.id && s.status === 'OPEN' && (s.cashierId === shift.cashierId || s.cashDrawer === shift.cashDrawer)
     );
     if (existing) {
-      return res.status(400).json({ 
-        success: false, 
-        message: `An active open shift already exists for this cashier or drawer (${existing.cashDrawer}). Please close it before starting a new shift.` 
+      return res.status(400).json({
+        success: false,
+        message: `An active open shift already exists for this cashier or drawer (${existing.cashDrawer}). Please close it before starting a new shift.`
       });
     }
 
@@ -2571,18 +2572,205 @@ router.delete('/cashier/shift/:id', async (req: Request, res: Response) => {
   }
 });
 
+// ── Dynamic Cash Drawer Registry (Defaults to 1 Active Drawer; Expandable by Admin) ──
+const DRAWERS_CONFIG_KEY = 'CASHIER_DRAWERS_CONFIG';
+const DEFAULT_CASHIER_DRAWERS = [
+  { id: 'Drawer-01', name: 'Drawer-01', location: 'Main Cashier', isActive: true },
+];
+
+async function loadConfiguredDrawers(): Promise<Array<{ id: string; name: string; location: string; isActive: boolean }>> {
+  try {
+    const row = await prisma.systemConfig.findUnique({ where: { key: DRAWERS_CONFIG_KEY } }).catch(() => null);
+    if (row?.value) {
+      const parsed = JSON.parse(row.value);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.filter((d: any) => d && d.id && d.isActive !== false);
+      }
+    }
+  } catch {}
+  return [...DEFAULT_CASHIER_DRAWERS];
+}
+
+async function saveConfiguredDrawers(drawers: Array<{ id: string; name: string; location: string; isActive: boolean }>): Promise<void> {
+  await prisma.systemConfig.upsert({
+    where: { key: DRAWERS_CONFIG_KEY },
+    update: { value: JSON.stringify(drawers) },
+    create: { key: DRAWERS_CONFIG_KEY, value: JSON.stringify(drawers) },
+  });
+}
+
+// Compute live carried-forward balance & handover metadata for each configured drawer
+async function computeLiveDrawerStates() {
+  ensureShiftsInitialized();
+  syncShiftBalances();
+  const configured = await loadConfiguredDrawers();
+
+  const drawers = configured.map((d) => {
+    const drawerShifts = cashierShifts
+      .filter((s: any) => String(s.cashDrawer || 'Drawer-01').toLowerCase() === String(d.id).toLowerCase())
+      .sort((a: any, b: any) => new Date(b.openedAt || b.createdAt || 0).getTime() - new Date(a.openedAt || a.createdAt || 0).getTime());
+
+    const activeShift = drawerShifts.find((s: any) => s.status === 'OPEN') || null;
+    const lastClosedShift = drawerShifts.find((s: any) => s.status === 'CLOSED') || null;
+
+    // Live physical cash currently sitting in this drawer:
+    // If an active shift is OPEN -> activeShift.expectedClosingBalance (openingBalance + cashCollected - cashRefunds)
+    // If no active shift is OPEN -> lastClosedShift.actualClosingBalance ?? lastClosedShift.expectedClosingBalance ?? 0
+    const carriedForwardBalance = lastClosedShift
+      ? Number(lastClosedShift.actualClosingBalance ?? lastClosedShift.expectedClosingBalance ?? 0)
+      : 0;
+    const currentBalance = activeShift
+      ? Number(activeShift.expectedClosingBalance ?? activeShift.openingBalance ?? 0)
+      : carriedForwardBalance;
+
+    return {
+      id: d.id,
+      name: d.name,
+      location: d.location || 'Main Cashier',
+      isActive: d.isActive !== false,
+      status: activeShift ? 'OPEN' : 'READY_FOR_HANDOVER',
+      currentBalance,
+      expectedOpeningBalance: carriedForwardBalance,
+      openingFloat: activeShift ? Number(activeShift.openingBalance || 0) : carriedForwardBalance,
+      currentShiftCashInflow: activeShift ? Number(activeShift.cashCollected || 0) : 0,
+      currentShiftTotalInflow: activeShift ? Number(activeShift.totalInflow || 0) : 0,
+      activeOfficer: activeShift ? (activeShift.cashierName || 'Cashier') : null,
+      activeShiftId: activeShift?.id || null,
+      activeShiftOpenedAt: activeShift?.openedAt || null,
+      handoverConfirmed: activeShift ? Boolean(activeShift.handoverConfirmed ?? true) : null,
+      handoverVariance: activeShift ? Number(activeShift.handoverVariance || 0) : 0,
+      lastClosedBy: lastClosedShift?.cashierName || null,
+      lastClosedAt: lastClosedShift?.closedAt || null,
+      lastClosingBalance: carriedForwardBalance,
+    };
+  });
+
+  const totalCashInDrawers = drawers.reduce((sum, d) => sum + Number(d.currentBalance || 0), 0);
+  const totalShiftNewCash = drawers.reduce((sum, d) => sum + Number(d.currentShiftCashInflow || 0), 0);
+  const totalOpeningFloat = drawers.reduce((sum, d) => sum + Number(d.openingFloat || 0), 0);
+  const recentDiscrepancies = cashierShifts
+    .filter((s: any) => Math.abs(Number(s.handoverVariance || 0)) > 0.01)
+    .slice(-5)
+    .reverse()
+    .map((s: any) => ({
+      shiftId: s.id,
+      drawer: s.cashDrawer,
+      cashierName: s.cashierName,
+      expected: Number(s.expectedHandoverBalance || 0),
+      counted: Number(s.openingBalance || 0),
+      variance: Number(s.handoverVariance || 0),
+      notes: s.discrepancyNotes || '',
+      openedAt: s.openedAt,
+    }));
+
+  return {
+    drawers,
+    summary: {
+      configuredDrawersCount: drawers.length,
+      openDrawersCount: drawers.filter((d) => d.status === 'OPEN').length,
+      totalCashInDrawers,
+      totalOpeningFloat,
+      totalShiftNewCash,
+    },
+    recentDiscrepancies,
+  };
+}
+
+// GET /api/billing/cashier/drawers - Live configured drawers, carried-forward cash & KPIs
+router.get('/cashier/drawers', async (_req: Request, res: Response) => {
+  try {
+    const payload = await computeLiveDrawerStates();
+    res.json({ success: true, data: payload });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to load cashier drawers' });
+  }
+});
+
+// POST /api/billing/cashier/drawers - Add a new dynamic cash drawer (Admin / Super Admin / Unit Lead)
+router.post('/cashier/drawers', async (req: Request, res: Response) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    const location = String(req.body?.location || 'Main Cashier').trim();
+    if (!name) {
+      return res.status(400).json({ success: false, message: 'Drawer name (e.g. Drawer-02) is required.' });
+    }
+    const existing = await loadConfiguredDrawers();
+    if (existing.some((d) => d.id.toLowerCase() === name.toLowerCase() || d.name.toLowerCase() === name.toLowerCase())) {
+      return res.status(400).json({ success: false, message: `Drawer "${name}" already exists.` });
+    }
+    const updated = [...existing, { id: name, name, location, isActive: true }];
+    await saveConfiguredDrawers(updated);
+    const payload = await computeLiveDrawerStates();
+    res.status(201).json({ success: true, message: `Cash drawer "${name}" (${location}) added.`, data: payload });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to add cash drawer' });
+  }
+});
+
+// DELETE /api/billing/cashier/drawers/:drawerId - Remove an extra drawer (keeps at least 1 active)
+router.delete('/cashier/drawers/:drawerId', async (req: Request, res: Response) => {
+  try {
+    const drawerId = decodeURIComponent(req.params.drawerId);
+    const existing = await loadConfiguredDrawers();
+    if (existing.length <= 1) {
+      return res.status(400).json({ success: false, message: 'At least one active hospital cash drawer must remain configured.' });
+    }
+    const isOpen = cashierShifts.some((s: any) => s.status === 'OPEN' && String(s.cashDrawer).toLowerCase() === drawerId.toLowerCase());
+    if (isOpen) {
+      return res.status(400).json({ success: false, message: `Cannot remove "${drawerId}" while a shift is currently OPEN on it.` });
+    }
+    const updated = existing.filter((d) => d.id.toLowerCase() !== drawerId.toLowerCase());
+    await saveConfiguredDrawers(updated);
+    const payload = await computeLiveDrawerStates();
+    res.json({ success: true, message: `Cash drawer "${drawerId}" removed.`, data: payload });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to remove cash drawer' });
+  }
+});
+
 router.post('/cashier/shift/open', async (req: Request, res: Response) => {
   try {
     ensureShiftsInitialized();
-    const { openingBalance, location, cashDrawer, cashierId, cashierName, shiftType } = req.body;
-    
+    const {
+      openingBalance,
+      location,
+      cashDrawer,
+      cashierId,
+      cashierName,
+      shiftType,
+      expectedHandoverBalance,
+      handoverConfirmed,
+      discrepancyNotes,
+    } = req.body;
+
     // Resolve cashier identity
     const assignedCashierId = cashierId || (req as any).user?.id || 'cashier';
     const assignedCashierName = cashierName || (req as any).user?.name || (req as any).user?.username || 'Hospital Cashier';
-    const assignedDrawer = cashDrawer || 'Drawer-01';
+    const configuredDrawers = await loadConfiguredDrawers();
+    const assignedDrawer = cashDrawer || configuredDrawers[0]?.id || 'Drawer-01';
+    const expectedBal = expectedHandoverBalance !== undefined ? Number(expectedHandoverBalance) : Number(openingBalance || 0);
+    const countedBal = Number(openingBalance ?? expectedBal) || 0;
+    const handoverVariance = Number((countedBal - expectedBal).toFixed(2));
+
+    // If a physical cash discrepancy is reported at shift handover, alert Billing Lead, Accountant & Admin
+    if (Math.abs(handoverVariance) > 0.01) {
+      const varianceLabel = handoverVariance < 0
+        ? `SHORTAGE of ₦${Math.abs(handoverVariance).toLocaleString()}`
+        : `OVERAGE of ₦${handoverVariance.toLocaleString()}`;
+      prisma.clinicalAlert.create({
+        data: {
+          patientId: null as any,
+          alertType: 'CASH_HANDOVER_DISCREPANCY',
+          severity: 'HIGH',
+          title: `Cash Drawer Handover Variance (${assignedDrawer})`,
+          message: `${assignedCashierName} reported a ${varianceLabel} on ${assignedDrawer} at shift opening. Expected: ₦${expectedBal.toLocaleString()}, Counted: ₦${countedBal.toLocaleString()}. Note: ${discrepancyNotes || 'None provided.'}`,
+          status: 'ACTIVE',
+        } as any,
+      }).catch(() => {});
+    }
 
     // If there's an existing SCHEDULED shift for this cashier today, start it
-    const scheduledShift = cashierShifts.find(s => 
+    const scheduledShift = cashierShifts.find(s =>
       s.status === 'SCHEDULED' && (s.cashierId === assignedCashierId || s.cashierName === assignedCashierName)
     );
     if (scheduledShift) {
@@ -2590,38 +2778,44 @@ router.post('/cashier/shift/open', async (req: Request, res: Response) => {
       scheduledShift.openedAt = new Date().toISOString();
       scheduledShift.location = location || scheduledShift.location;
       scheduledShift.cashDrawer = assignedDrawer || scheduledShift.cashDrawer;
-      if (openingBalance !== undefined) {
-        scheduledShift.openingBalance = Number(openingBalance) || 0;
-        scheduledShift.expectedClosingBalance = scheduledShift.openingBalance;
-      }
+      scheduledShift.openingBalance = countedBal;
+      scheduledShift.expectedClosingBalance = countedBal;
+      scheduledShift.expectedHandoverBalance = expectedBal;
+      scheduledShift.handoverConfirmed = handoverConfirmed !== false;
+      scheduledShift.handoverVariance = handoverVariance;
+      scheduledShift.discrepancyNotes = discrepancyNotes || '';
       syncShiftBalances();
       persistCashierShifts();
       return res.status(200).json({ success: true, message: 'Admin-configured scheduled shift activated.', data: scheduledShift });
     }
 
     // Verify if THIS specific cashier or THIS drawer already has an active open shift
-    const existing = cashierShifts.find(s => 
+    const existing = cashierShifts.find(s =>
       s.status === 'OPEN' && (s.cashierId === assignedCashierId || s.cashDrawer === assignedDrawer)
     );
     if (existing) {
       const matchType = existing.cashDrawer === assignedDrawer ? `drawer (${assignedDrawer})` : `cashier (${existing.cashierName || assignedCashierName})`;
-      return res.status(400).json({ 
-        success: false, 
-        message: `An open shift already exists for this ${matchType}. Please close or hand over the active shift first, or choose a different cashier/drawer.` 
+      return res.status(400).json({
+        success: false,
+        message: `An open shift already exists for this ${matchType}. Please close or hand over the active shift first, or choose a different cashier/drawer.`
       });
     }
 
-    const opBal = Number(openingBalance) || 0;
+    const opBal = countedBal;
     const shift = {
       id: `shift_${Date.now()}`,
       userId: assignedCashierId,
       shiftNumber: `SHF-${new Date().getFullYear()}-${String(cashierShifts.length + 1).padStart(3, '0')}`,
-      location: location || 'Main Cashier',
+      location: location || configuredDrawers.find(d => d.id === assignedDrawer)?.location || 'Main Cashier',
       cashDrawer: assignedDrawer,
       cashierId: assignedCashierId,
       cashierName: assignedCashierName,
       shiftType: shiftType || 'CASHIER_CUSTOM_SHIFT',
       openingBalance: opBal,
+      expectedHandoverBalance: expectedBal,
+      handoverConfirmed: handoverConfirmed !== false,
+      handoverVariance,
+      discrepancyNotes: discrepancyNotes || '',
       expectedClosingBalance: opBal,
       actualClosingBalance: null,
       cashCollected: 0,
@@ -2649,9 +2843,9 @@ router.post('/cashier/shift/:id/reassign', async (req: Request, res: Response) =
   try {
     ensureShiftsInitialized();
     syncShiftBalances();
-    const shift = cashierShifts.find(s => 
-      s.id === req.params.id || 
-      s.shiftNumber === req.params.id || 
+    const shift = cashierShifts.find(s =>
+      s.id === req.params.id ||
+      s.shiftNumber === req.params.id ||
       s.id.endsWith(req.params.id) ||
       req.params.id.includes(s.id)
     );
@@ -2690,16 +2884,16 @@ router.post('/cashier/shift/:id/close', async (req: Request, res: Response) => {
   try {
     ensureShiftsInitialized();
     syncShiftBalances();
-    const shift = cashierShifts.find(s => 
-      s.id === req.params.id || 
-      s.shiftNumber === req.params.id || 
+    const shift = cashierShifts.find(s =>
+      s.id === req.params.id ||
+      s.shiftNumber === req.params.id ||
       s.id.endsWith(req.params.id) ||
       s.id.includes(req.params.id) ||
       req.params.id.includes(s.id)
     );
     if (!shift) return res.status(404).json({ success: false, message: 'Shift not found' });
     const { actualClosingBalance, supervisorNotes } = req.body;
-    
+
     // Calculate expected & variance
     const actBal = Number(actualClosingBalance ?? shift.expectedClosingBalance ?? 0);
     shift.actualClosingBalance = actBal;
@@ -2709,7 +2903,7 @@ router.post('/cashier/shift/:id/close', async (req: Request, res: Response) => {
     shift.closedAt = new Date().toISOString();
     shift.isReconciled = true;
     persistCashierShifts();
-    
+
     // Automatically record clock-out in Hospital Staff Attendance Register (HR)
     try {
       recordShiftClockOutAttendance(shift.cashierName, shift.cashierId);
@@ -2758,7 +2952,7 @@ router.post('/refunds', async (req: Request, res: Response) => {
     if (!payment) return res.status(404).json({ success: false, message: 'Original payment not found' });
     const paymentTotal = payment.totalPaid || payment.amount || 0;
     if (amount > paymentTotal) return res.status(400).json({ success: false, message: 'Refund cannot exceed original payment' });
-    
+
     let patientId = payment.patientId;
     let patientName = payment.patientName;
 
@@ -2800,36 +2994,17 @@ router.post('/refunds', async (req: Request, res: Response) => {
       }
     }
 
-    const isWalletMethod = refundMethod === 'E_WALLET' || refundMethod === 'WALLET' || refundMethod === 'HOSPITAL_WALLET';
-    let walletCredited = false;
-    let updatedWalletBalance: number | null = null;
-
-    if (isWalletMethod && patientId) {
-      try {
-        const updatedPat = await prisma.patient.update({
-          where: { id: patientId },
-          data: { walletBalance: { increment: Number(amount) } },
-          select: { id: true, firstName: true, lastName: true, walletBalance: true }
-        });
-        walletCredited = true;
-        updatedWalletBalance = Number(updatedPat.walletBalance);
-        console.log(`[Billing] Automatically credited ₦${Number(amount).toLocaleString()} to patient ${patientName} (${patientId}) wallet. New Balance: ₦${updatedWalletBalance.toLocaleString()}`);
-
-        await logAudit({
-          userId: (req as any).user?.id,
-          action: 'FUND_PATIENT_WALLET',
-          resourceType: 'PatientWallet',
-          resourceId: patientId,
-          changes: {
-            amount: Number(amount),
-            method: 'HOSPITAL_REFUND',
-            reference: payment.receiptNo || `REF-${Date.now()}`,
-            reason: reason || 'Refund Reversal to Hospital Wallet',
-            newBalance: updatedWalletBalance
-          }
-        });
-      } catch (walletErr) {
-        console.error('[Billing] Failed to credit wallet on refund:', walletErr);
+    // ALL refund requests (Cash, POS, Bank Transfer, and Hospital E-Wallet) MUST await Unit Lead / Deputy Lead approval
+    // before being deducted from collected revenue, invoices, or credited to patient wallet.
+    const reqUser: any = (req as any).user || {};
+    let requesterName = reqUser.name || reqUser.username || 'Duty Cashier';
+    if (reqUser.userId) {
+      const reqStaff = await prisma.staff.findFirst({
+        where: { userId: String(reqUser.userId) },
+        select: { firstName: true, lastName: true },
+      }).catch(() => null);
+      if (reqStaff) {
+        requesterName = `${reqStaff.firstName || ''} ${reqStaff.lastName || ''}`.trim() || requesterName;
       }
     }
 
@@ -2844,63 +3019,94 @@ router.post('/refunds', async (req: Request, res: Response) => {
       amount: Number(amount),
       reason,
       refundMethod: refundMethod || (payment.methods?.[0]?.method || 'CASH'),
-      status: isWalletMethod ? 'APPROVED' : 'PENDING_APPROVAL',
-      walletCredited,
-      requestedBy: (req as any).user?.id || 'cashier',
+      status: 'PENDING_APPROVAL',
+      walletCredited: false,
+      requestedBy: reqUser.userId || reqUser.id || 'cashier',
+      requestedByName: requesterName,
       requestedAt: new Date().toISOString(),
-      ...(isWalletMethod ? { approvedBy: (req as any).user?.id || 'cashier', approvedAt: new Date().toISOString() } : {})
     };
     refunds.unshift(refund);
 
-    // If wallet refund is auto-credited & approved, update invoice amounts immediately
-    if (isWalletMethod) {
-      const invoice = invoices.find(i => i.id === refund.invoiceId || i.invoiceNo === refund.invoiceNo);
-      if (invoice) {
-        invoice.amountPaid = Math.max(0, (invoice.amountPaid || 0) - refund.amount);
-        if (invoice.amountPaid === 0 && (invoice.totalAmount || 0) > 0) invoice.status = 'REFUNDED';
-        else invoice.status = 'PARTIALLY_REFUNDED';
-      }
-      try {
-        const dbInv = await prisma.invoice.findFirst({
-          where: {
-            OR: [
-              { id: refund.invoiceId },
-              { fhirId: refund.invoiceNo },
-              ...(refund.receiptNo ? [{ fhirId: { contains: refund.receiptNo.replace(/[^0-9]/g, '') } }] : [])
-            ]
-          }
-        });
-        if (dbInv) {
-          const newPaid = Math.max(0, Number(dbInv.amountPaid || 0) - Number(refund.amount));
-          await prisma.invoice.update({
-            where: { id: dbInv.id },
-            data: {
-              amountPaid: newPaid,
-              status: newPaid === 0 ? 'REFUNDED' : 'PARTIALLY_REFUNDED'
-            }
-          });
-        }
-      } catch (dbErr) {
-        console.error('[Billing] DB Invoice update on auto-approved refund error:', dbErr);
-      }
-    }
-
-    await logAudit({ userId: (req as any).user?.id, action: 'REQUEST_REFUND', resourceType: 'Refund', resourceId: refund.id, changes: { amount, reason, refundMethod, walletCredited } });
-    res.status(201).json({ success: true, data: refund, walletCredited, newWalletBalance: updatedWalletBalance });
+    await logAudit({
+      userId: reqUser.userId || reqUser.id,
+      action: 'REQUEST_REFUND',
+      resourceType: 'Refund',
+      resourceId: refund.id,
+      changes: { amount: Number(amount), reason, refundMethod: refund.refundMethod, status: 'PENDING_APPROVAL', requestedBy: requesterName },
+    });
+    res.status(201).json({
+      success: true,
+      message: 'Refund request submitted and queued for Unit Lead / Deputy Lead approval before revenue deduction.',
+      data: refund,
+      walletCredited: false,
+      newWalletBalance: null,
+    });
   } catch (err: any) {
     console.error('Failed to request refund:', err);
     res.status(500).json({ success: false, message: err?.message || 'Failed to request refund' });
   }
 });
 
+// Helper: Verify caller is Unit Lead, Deputy Unit Lead, Hospital Admin, Super Admin, or Bishop
+async function verifyRefundApprover(req: Request): Promise<{ allowed: boolean; approverName: string; approverRole: string }> {
+  const reqUser: any = (req as any).user || {};
+  const reqRoles: string[] = [
+    String(reqUser.role || ''),
+    ...(Array.isArray(reqUser.roles) ? reqUser.roles.map((r: any) => String(r?.name || r || '')) : []),
+  ].map(r => r.toUpperCase());
+  const isAdminOrExec = reqRoles.some(r =>
+    r.includes('SUPER_ADMIN') || r === 'ADMIN' || r.includes('HOSPITAL_ADMIN') || r.includes('BISHOP') || r.includes('DIRECTOR')
+  );
+
+  let staffRec: any = null;
+  if (reqUser.userId) {
+    staffRec = await prisma.staff.findFirst({
+      where: { userId: String(reqUser.userId) },
+      include: { user: true },
+    }).catch(() => null);
+  }
+  const allMeta: Record<string, any> = loadEmployeeMetadata();
+  const meta: any = staffRec?.employeeId ? (allMeta[staffRec.employeeId] || {}) : {};
+  const leadershipRole = String(meta.unitLeadershipRole || '').toUpperCase();
+  const isUnitOrDeputyLead =
+    leadershipRole === 'UNIT_LEAD' ||
+    leadershipRole === 'DEPUTY_LEAD' ||
+    Boolean(meta.isUnitLead || meta.isDeputyLead);
+
+  const approverName = staffRec
+    ? `${staffRec.firstName || ''} ${staffRec.lastName || ''}`.trim()
+    : (reqUser.name || reqUser.username || 'Supervisor');
+  const approverRole = isUnitOrDeputyLead
+    ? (leadershipRole === 'DEPUTY_LEAD' ? 'Deputy Unit Lead' : 'Unit Lead')
+    : (reqUser.role || 'Hospital Administrator');
+
+  return { allowed: isAdminOrExec || isUnitOrDeputyLead, approverName, approverRole };
+}
+
 router.patch('/refunds/:id/approve', async (req: Request, res: Response) => {
   try {
+    const authCheck = await verifyRefundApprover(req);
+    if (!authCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only a Unit Lead, Deputy Unit Lead, or Hospital Administrator can approve refunds and deduct collected revenue.',
+      });
+    }
+
     const refund = refunds.find(r => r.id === req.params.id);
     if (!refund) return res.status(404).json({ success: false, message: 'Refund not found' });
+    if (refund.status === 'APPROVED') {
+      return res.status(400).json({ success: false, message: 'This refund has already been approved.' });
+    }
+    if (refund.status === 'REJECTED') {
+      return res.status(400).json({ success: false, message: 'Rejected refunds cannot be approved.' });
+    }
+
     refund.status = 'APPROVED';
-    refund.approvedBy = (req as any).user?.id || 'supervisor';
+    refund.approvedBy = (req as any).user?.userId || (req as any).user?.id || 'supervisor';
+    refund.approvedByName = `${authCheck.approverName} (${authCheck.approverRole})`;
     refund.approvedAt = new Date().toISOString();
-    
+
     // Credit wallet if E_WALLET and not already credited
     const isWalletMethod = refund.refundMethod === 'E_WALLET' || refund.refundMethod === 'WALLET' || refund.refundMethod === 'HOSPITAL_WALLET';
     if (isWalletMethod && !refund.walletCredited && refund.patientId) {
@@ -2912,9 +3118,9 @@ router.patch('/refunds/:id/approve', async (req: Request, res: Response) => {
         });
         refund.walletCredited = true;
         console.log(`[Billing] Credited ₦${Number(refund.amount).toLocaleString()} to patient (${refund.patientId}) wallet upon approval. New Balance: ₦${Number(updatedPat.walletBalance).toLocaleString()}`);
-        
+
         await logAudit({
-          userId: (req as any).user?.id,
+          userId: (req as any).user?.userId || (req as any).user?.id,
           action: 'FUND_PATIENT_WALLET',
           resourceType: 'PatientWallet',
           resourceId: refund.patientId,
@@ -2922,6 +3128,7 @@ router.patch('/refunds/:id/approve', async (req: Request, res: Response) => {
             amount: Number(refund.amount),
             method: 'HOSPITAL_REFUND',
             reference: refund.receiptNo || refund.id,
+            approvedBy: refund.approvedByName,
             newBalance: Number(updatedPat.walletBalance)
           }
         });
@@ -2930,7 +3137,7 @@ router.patch('/refunds/:id/approve', async (req: Request, res: Response) => {
       }
     }
 
-    // Update invoice in-memory
+    // Deduct approved refund from in-memory invoice collected revenue
     const invoice = invoices.find(i => i.id === refund.invoiceId || i.invoiceNo === refund.invoiceNo);
     if (invoice) {
       invoice.amountPaid = Math.max(0, (invoice.amountPaid || 0) - refund.amount);
@@ -2938,7 +3145,7 @@ router.patch('/refunds/:id/approve', async (req: Request, res: Response) => {
       else invoice.status = 'PARTIALLY_REFUNDED';
     }
 
-    // Update Prisma database invoice if present
+    // Deduct approved refund from Prisma database invoice collected revenue
     try {
       const dbInv = await prisma.invoice.findFirst({
         where: {
@@ -2963,10 +3170,55 @@ router.patch('/refunds/:id/approve', async (req: Request, res: Response) => {
       console.error('[Billing] DB Invoice update on refund error:', dbErr);
     }
 
-    await logAudit({ userId: (req as any).user?.id, action: 'APPROVE_REFUND', resourceType: 'Refund', resourceId: refund.id });
-    res.json({ success: true, data: refund });
+    // Recalculate active cashier shift & till revenue balances immediately
+    syncShiftBalances();
+
+    await logAudit({
+      userId: (req as any).user?.userId || (req as any).user?.id,
+      action: 'APPROVE_REFUND',
+      resourceType: 'Refund',
+      resourceId: refund.id,
+      changes: { amount: refund.amount, approvedBy: refund.approvedByName },
+    });
+    res.json({ success: true, message: `Refund of ₦${Number(refund.amount).toLocaleString()} approved by ${authCheck.approverName} and deducted from collected revenue.`, data: refund });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to approve refund' });
+  }
+});
+
+// PATCH /api/billing/refunds/:id/reject — Unit Lead / Deputy Lead rejects a pending refund (no revenue deduction)
+router.patch('/refunds/:id/reject', async (req: Request, res: Response) => {
+  try {
+    const authCheck = await verifyRefundApprover(req);
+    if (!authCheck.allowed) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only a Unit Lead, Deputy Unit Lead, or Hospital Administrator can reject refund requests.',
+      });
+    }
+
+    const refund = refunds.find(r => r.id === req.params.id);
+    if (!refund) return res.status(404).json({ success: false, message: 'Refund not found' });
+    if (refund.status !== 'PENDING_APPROVAL') {
+      return res.status(400).json({ success: false, message: 'Only pending refund requests can be rejected.' });
+    }
+
+    refund.status = 'REJECTED';
+    refund.rejectedBy = (req as any).user?.userId || (req as any).user?.id || 'supervisor';
+    refund.rejectedByName = `${authCheck.approverName} (${authCheck.approverRole})`;
+    refund.rejectedAt = new Date().toISOString();
+    refund.rejectionReason = String(req.body?.reason || 'Rejected by Unit Lead').trim();
+
+    await logAudit({
+      userId: (req as any).user?.userId || (req as any).user?.id,
+      action: 'REJECT_REFUND',
+      resourceType: 'Refund',
+      resourceId: refund.id,
+      changes: { amount: refund.amount, rejectedBy: refund.rejectedByName, reason: refund.rejectionReason },
+    });
+    res.json({ success: true, message: `Refund request rejected by ${authCheck.approverName}. Collected revenue remains unchanged.`, data: refund });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to reject refund' });
   }
 });
 
@@ -2992,7 +3244,7 @@ router.post('/payers', async (req: Request, res: Response) => {
   try {
     const { name, type, contactEmail, creditLimit, code } = req.body;
     const generatedCode = code || (name ? name.replace(/[^A-Za-z0-9]/g, '').slice(0, 8).toUpperCase() : `PAY-${Date.now()}`);
-    
+
     let dbProvider: any = null;
     try {
       dbProvider = await prisma.insuranceProvider.upsert({
@@ -3041,7 +3293,7 @@ router.post('/claims', async (req: Request, res: Response) => {
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
     const allPayers = await getMergedPayers();
     const payer = allPayers.find(p => p.id === payerId);
-    
+
     const claimNo = `CLM-${new Date().getFullYear()}-${String(++claimSeq).padStart(5, '0')}`;
     const claim = {
       id: `clm_${Date.now()}`,
@@ -3118,7 +3370,7 @@ router.patch('/claims/:id/write-off', async (req: Request, res: Response) => {
 router.get('/analytics/summary', async (req: Request, res: Response) => {
   try {
     const allInvoices = await fetchAllInvoices();
-    
+
     const approvedRefunds = refunds.filter(r => r.status === 'APPROVED');
     const totalRefunded = approvedRefunds.reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
@@ -3140,7 +3392,7 @@ router.get('/analytics/summary', async (req: Request, res: Response) => {
     const denialRate = claimsSubmitted > 0 ? (claimsDenied / claimsSubmitted) * 100 : 0;
     const refundsPending = refunds.filter(r => r.status === 'PENDING_APPROVAL').length;
     const shiftsOpen = cashierShifts.filter(s => s.status === 'OPEN').length;
-    
+
     // Revenue by funding source
     const revByFunding: Record<string, number> = {};
     allInvoices.forEach(inv => {
@@ -3148,44 +3400,107 @@ router.get('/analytics/summary', async (req: Request, res: Response) => {
       revByFunding[key] = (revByFunding[key] || 0) + (inv.totalAmount || 0);
     });
 
-    // Revenue by Department / Service Category
-    const revByDepartment: Record<string, number> = {
-      'Pharmacy': 0,
-      'Laboratory': 0,
-      'Radiology': 0,
-      'Consultation & OPD': 0,
-      'Other Clinical': 0,
+    // Revenue by Department / Specific Hospital Billing Center (100% real collected revenue — zero static data)
+    const classifyBillingDepartment = (inv: any): { dept: string; itemLabel: string } => {
+      const src = String(inv.sourceType || inv.source || '').toUpperCase();
+      const reason = String(inv.reasonText || inv.description || '').trim();
+      const firstItemName = Array.isArray(inv.items) && inv.items[0]
+        ? String(inv.items[0].description || inv.items[0].name || inv.items[0].serviceName || '').trim()
+        : '';
+      const hay = `${src} ${reason} ${firstItemName}`.toLowerCase();
+
+      // Build clean specific item label for drill-down
+      const cleanLabel = (reason || firstItemName || src || 'General Service')
+        .replace(/^STAT Radiology Scan\s*\([^)]*\):\s*/i, '')
+        .replace(/^Consultation fee:\s*/i, '')
+        .replace(/^Registration fee invoice\s*[-–]?\s*/i, 'Registration — ')
+        .trim()
+        .slice(0, 65) || 'Clinical Service';
+
+      if (/(ct\s|x-?ray|ultrasound|mri|radiol|scan|mammog|echo|doppler|imaging)/.test(hay) || src.includes('RAD')) {
+        return { dept: 'Radiology & Imaging', itemLabel: cleanLabel };
+      }
+      if (/(pharm|drug|medicat|dispens|rx-|prescription|tablet|syrup|injection)/.test(hay) || src.includes('PHARM')) {
+        return { dept: 'Pharmacy & Medications', itemLabel: cleanLabel };
+      }
+      if (/(lab|blood|malaria|fbc|pcv|urinalysis|stool|culture|biochem|haematol|pathol|microbio|serol)/.test(hay) || src.includes('LAB')) {
+        return { dept: 'Laboratory & Diagnostics', itemLabel: cleanLabel };
+      }
+      if (/(registrat|mpi|folder|card fee|new patient)/.test(hay)) {
+        return { dept: 'Patient Registration (MPI)', itemLabel: cleanLabel };
+      }
+      if (/(dental|tooth|scaling|extraction|orthodont)/.test(hay)) {
+        return { dept: 'Dental Clinic', itemLabel: cleanLabel };
+      }
+      if (/(eye|ophthal|optical|refraction|cataract|glaucoma|visual acuity)/.test(hay)) {
+        return { dept: 'Eye Clinic (Ophthalmology)', itemLabel: cleanLabel };
+      }
+      if (/(physio|rehab|massage|exercise therapy)/.test(hay)) {
+        return { dept: 'Physiotherapy & Rehab', itemLabel: cleanLabel };
+      }
+      if (/(anc|antenatal|maternity|labour|delivery|postnatal|obstetric|c-section|caesarean)/.test(hay)) {
+        return { dept: 'Maternity, ANC & Delivery', itemLabel: cleanLabel };
+      }
+      if (/(theatre|surg|operation|anaesth|anesthes|procedure)/.test(hay)) {
+        return { dept: 'Surgery & Theatre', itemLabel: cleanLabel };
+      }
+      if (/(admiss|inpatient|ward|bed fee|ipd|icu)/.test(hay)) {
+        return { dept: 'Inpatient & Ward Admissions', itemLabel: cleanLabel };
+      }
+      if (/(emergenc|a&e|casualty|trauma|resus)/.test(hay)) {
+        return { dept: 'Emergency (A&E)', itemLabel: cleanLabel };
+      }
+      if (/(mortuary|embalm|autopsy|cold vault|corpse)/.test(hay)) {
+        return { dept: 'Mortuary & Funeral', itemLabel: cleanLabel };
+      }
+      if (/(consult|opd|ent|physician|doctor|resident|paediat|pediat|clinic|review|follow-?up)/.test(hay) || src.includes('CONSULT') || src.includes('OPD')) {
+        return { dept: 'OPD & Specialist Consultations', itemLabel: cleanLabel };
+      }
+      return { dept: 'Other Clinical Services', itemLabel: cleanLabel };
     };
+
+    const revByDepartment: Record<string, number> = {};
+    const deptBreakdownMap: Record<string, Record<string, { amount: number; count: number }>> = {};
+
     allInvoices.forEach(inv => {
-      const src = (inv.sourceType || inv.source || '').toUpperCase();
-      const amt = inv.totalAmount || 0;
-      if (src.includes('PHARM')) revByDepartment['Pharmacy'] += amt;
-      else if (src.includes('LAB')) revByDepartment['Laboratory'] += amt;
-      else if (src.includes('RAD')) revByDepartment['Radiology'] += amt;
-      else if (src.includes('CONSULT') || src.includes('OPD')) revByDepartment['Consultation & OPD'] += amt;
-      else revByDepartment['Other Clinical'] += amt;
+      // Only count actual collected revenue (paid invoices / amountPaid > 0) so KPIs never inflate unpaid bills
+      const amt = Number(inv.amountPaid ?? 0);
+      if (amt <= 0) return;
+      const { dept, itemLabel } = classifyBillingDepartment(inv);
+      revByDepartment[dept] = (revByDepartment[dept] || 0) + amt;
+      if (!deptBreakdownMap[dept]) deptBreakdownMap[dept] = {};
+      if (!deptBreakdownMap[dept][itemLabel]) deptBreakdownMap[dept][itemLabel] = { amount: 0, count: 0 };
+      deptBreakdownMap[dept][itemLabel].amount += amt;
+      deptBreakdownMap[dept][itemLabel].count += 1;
     });
 
-    // Revenue by Payment Channel (Cashier Till / Electronic / Bank)
+    const revByDepartmentDetailed = Object.entries(revByDepartment)
+      .filter(([, total]) => total > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([department, total]) => ({
+        department,
+        total,
+        items: Object.entries(deptBreakdownMap[department] || {})
+          .map(([label, stats]) => ({ label, amount: stats.amount, count: stats.count }))
+          .sort((a, b) => b.amount - a.amount),
+      }));
+
+    // Revenue by Payment Channel (100% live recorded payments — ZERO fabricated percentage fallbacks)
     const revByPaymentMethod: Record<string, number> = {
-      'POS Terminal (Debit Card)': 0,
       'Cash (Drawer Till)': 0,
+      'POS Terminal (Debit Card)': 0,
       'Direct Bank Transfer': 0,
+      'Hospital E-Wallet': 0,
     };
-    if (payments.length > 0) {
-      payments.forEach(p => {
-        (p.methods || []).forEach((m: any) => {
-          if (m.method === 'DEBIT_CARD' || m.method === 'POS') revByPaymentMethod['POS Terminal (Debit Card)'] += (m.amount || 0);
-          else if (m.method === 'CASH') revByPaymentMethod['Cash (Drawer Till)'] += (m.amount || 0);
-          else if (m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER') revByPaymentMethod['Direct Bank Transfer'] += (m.amount || 0);
-          else revByPaymentMethod['POS Terminal (Debit Card)'] += (m.amount || 0);
-        });
+    payments.forEach(p => {
+      (p.methods || []).forEach((m: any) => {
+        const amt = Number(m.amount || 0);
+        if (m.method === 'CASH') revByPaymentMethod['Cash (Drawer Till)'] += amt;
+        else if (m.method === 'DEBIT_CARD' || m.method === 'POS') revByPaymentMethod['POS Terminal (Debit Card)'] += amt;
+        else if (m.method === 'BANK_TRANSFER' || m.method === 'TRANSFER') revByPaymentMethod['Direct Bank Transfer'] += amt;
+        else if (m.method === 'E_WALLET' || m.method === 'WALLET') revByPaymentMethod['Hospital E-Wallet'] += amt;
       });
-    } else {
-      revByPaymentMethod['POS Terminal (Debit Card)'] = Math.round(totalCollected * 0.52);
-      revByPaymentMethod['Cash (Drawer Till)'] = Math.round(totalCollected * 0.33);
-      revByPaymentMethod['Direct Bank Transfer'] = totalCollected - revByPaymentMethod['POS Terminal (Debit Card)'] - revByPaymentMethod['Cash (Drawer Till)'];
-    }
+    });
 
     // Daily revenue trend (populated from recent active dates or rolling history)
     const dateMap: Record<string, { billed: number; collected: number }> = {};
@@ -3242,6 +3557,7 @@ router.get('/analytics/summary', async (req: Request, res: Response) => {
         shiftsOpen,
         revByFunding,
         revByDepartment,
+        revByDepartmentDetailed,
         revByPaymentMethod,
         dailyTrend,
       }
@@ -3254,7 +3570,7 @@ router.get('/analytics/summary', async (req: Request, res: Response) => {
 router.get('/analytics/reports', async (req: Request, res: Response) => {
   try {
     const { type } = req.query;
-    
+
     // Accounts Receivable Ageing
     if (type === 'ageing') {
       const allInvoices = await fetchAllInvoices();
@@ -3270,7 +3586,7 @@ router.get('/analytics/reports', async (req: Request, res: Response) => {
       });
       return res.json({ success: true, data: ageing });
     }
-    
+
     // Claims denial analysis
     if (type === 'denial-analysis') {
       const denials = claims.filter(c => c.status === 'DENIED');
@@ -3278,7 +3594,7 @@ router.get('/analytics/reports', async (req: Request, res: Response) => {
       denials.forEach(c => { byReason[c.denialReason || 'Unspecified'] = (byReason[c.denialReason || 'Unspecified'] || 0) + 1; });
       return res.json({ success: true, data: byReason });
     }
-    
+
     // Payer performance & Receivables by Payer
     if (type === 'payer-performance') {
       const allInvoices = await fetchAllInvoices();
@@ -3314,9 +3630,9 @@ router.get('/analytics/reports', async (req: Request, res: Response) => {
         const provClaims = claims.filter(c => c.payerId === prov.id || c.payerId === prov.code || (c.payer && c.payer.toLowerCase().includes(prov.code.toLowerCase())));
         const approved = provClaims.filter(c => c.status === 'APPROVED' || c.status === 'PARTIAL');
         const denied = provClaims.filter(c => c.status === 'DENIED');
-        
+
         // Find any unpaid invoices specifically assigned to this insurer
-        const insurerInvoices = unpaidInvoices.filter((i: any) => 
+        const insurerInvoices = unpaidInvoices.filter((i: any) =>
           (i.fundingSource === 'HMO' || i.fundingSource === 'INSURANCE' || i.fundingSource === 'NHIA') &&
           (i.payerId === prov.id || i.payerName === prov.name)
         );
@@ -3353,7 +3669,7 @@ router.get('/analytics/reports', async (req: Request, res: Response) => {
 
       return res.json({ success: true, data: performance });
     }
-    
+
     res.json({ success: true, data: {} });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to generate report' });
@@ -3371,19 +3687,19 @@ router.get('/patients-lookup', async (req: Request, res: Response) => {
         { patientNumber: { contains: q as string } },
       ]
     } : {};
-    const patients = await prisma.patient.findMany({ 
-      where, 
-      take: 50, 
-      select: { id: true, firstName: true, lastName: true, patientNumber: true, walletBalance: true, amountOwed: true } 
+    const patients = await prisma.patient.findMany({
+      where,
+      take: 50,
+      select: { id: true, firstName: true, lastName: true, patientNumber: true, walletBalance: true, amountOwed: true }
     });
-    
+
     // Map Decimal to standard number
     const formatted = patients.map(p => ({
       ...p,
       walletBalance: Number(p.walletBalance || 0),
       amountOwed: Number(p.amountOwed || 0)
     }));
-    
+
     res.json({ success: true, data: formatted });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to fetch patients' });
@@ -3409,7 +3725,7 @@ router.post('/patients/:patientId/wallet/fund', async (req: Request, res: Respon
   try {
     const { amount, method, reference, notes } = req.body;
     if (!amount || amount <= 0) return res.status(400).json({ success: false, message: 'Invalid funding amount' });
-    
+
     const patient = await prisma.patient.findUnique({ where: { id: req.params.patientId } });
     if (!patient) return res.status(404).json({ success: false, message: 'Patient record not found' });
 
@@ -3427,10 +3743,10 @@ router.post('/patients/:patientId/wallet/fund', async (req: Request, res: Respon
       changes: { amount, method, reference, newBalance: Number(updatedPatient.walletBalance) }
     });
 
-    res.json({ 
-      success: true, 
-      message: `Wallet funded with ₦${amount.toLocaleString()}`, 
-      data: { ...updatedPatient, walletBalance: Number(updatedPatient.walletBalance) } 
+    res.json({
+      success: true,
+      message: `Wallet funded with ₦${amount.toLocaleString()}`,
+      data: { ...updatedPatient, walletBalance: Number(updatedPatient.walletBalance) }
     });
   } catch (err) {
     console.error('[Billing] Failed to fund patient wallet:', err);
@@ -3712,17 +4028,17 @@ export async function syncChargeMasterFromInsuranceTariff(tariff: {
   // 1. Update PostgreSQL department catalog if matched by code
   const dbLab = await prisma.labTestCatalog.findFirst({ where: { testCode: { equals: code, mode: 'insensitive' } } }).catch(() => null);
   if (dbLab) {
-    await prisma.labTestCatalog.update({ where: { id: dbLab.id }, data: { testName: name, price: basePrice } }).catch(() => {});
+    await prisma.labTestCatalog.update({ where: { id: dbLab.id }, data: { testName: name, price: basePrice } }).catch(() => { });
     return;
   }
   const dbPharm = await prisma.pharmacyInventoryItem.findFirst({ where: { itemCode: { equals: code, mode: 'insensitive' } } }).catch(() => null);
   if (dbPharm) {
-    await prisma.pharmacyInventoryItem.update({ where: { id: dbPharm.id }, data: { genericName: name, price: basePrice } }).catch(() => {});
+    await prisma.pharmacyInventoryItem.update({ where: { id: dbPharm.id }, data: { genericName: name, price: basePrice } }).catch(() => { });
     return;
   }
   const dbRad = await prisma.radiologyImagingCatalogItem.findFirst({ where: { code: { equals: code, mode: 'insensitive' } } }).catch(() => null);
   if (dbRad) {
-    await prisma.radiologyImagingCatalogItem.update({ where: { id: dbRad.id }, data: { name, price: basePrice } }).catch(() => {});
+    await prisma.radiologyImagingCatalogItem.update({ where: { id: dbRad.id }, data: { name, price: basePrice } }).catch(() => { });
     return;
   }
 
@@ -3763,7 +4079,7 @@ export function resetBillingMemoryState(options?: { clearPersisted?: boolean }) 
   customPayers.length = 0;
   if (options?.clearPersisted) {
     billingShiftsHydrated = false;
-    clearPersistedKey(HR_STATE_KEYS.CASHIER_SHIFTS).catch(() => {});
+    clearPersistedKey(HR_STATE_KEYS.CASHIER_SHIFTS).catch(() => { });
   }
 }
 

@@ -150,7 +150,7 @@ function App() {
         <Route path="lims/*"       element={<LIMS />} />
         <Route path="pharmacy"     element={<Pharmacy />} />
         <Route path="pharmacy/queue" element={<Pharmacy />} />
-        <Route path="pharmacy/catalog" element={<Pharmacy />} />
+        <Route path="pharmacy/catalog" element={<Navigate to="/inventory/master/catalogue" replace />} />
         <Route path="pharmacy/safety" element={<Pharmacy />} />
         <Route path="pharmacy/narcotics" element={<Pharmacy />} />
         <Route path="pharmacy/operations" element={<Pharmacy />} />

@@ -1379,7 +1379,23 @@ router.delete('/schemes/:id', authMiddleware, async (req: any, res, next) => {
       where: { id: provider.id }
     });
 
-    // 4. Remove from DEFAULT_SCHEMES in memory
+    // 4. Prune the deleted scheme from insurance_tariffs.scheme_tariffs JSONB
+    //    (Note: patient historical visits, invoices, claims, and prior-auths remain 100% intact)
+    await ensureTariffTable();
+    await prisma.$executeRawUnsafe(
+      `UPDATE insurance_tariffs
+       SET scheme_tariffs = COALESCE(
+         (SELECT jsonb_agg(elem)
+          FROM jsonb_array_elements(COALESCE(scheme_tariffs, '[]'::jsonb)) elem
+          WHERE UPPER(COALESCE(elem->>'schemeCode', '')) <> UPPER($1)),
+         '[]'::jsonb
+       ),
+       updated_at = NOW()
+       WHERE scheme_tariffs IS NOT NULL`,
+      provider.code
+    ).catch(() => {});
+
+    // 5. Remove from DEFAULT_SCHEMES in memory
     const idx = DEFAULT_SCHEMES.findIndex(d => d.code === provider.code);
     if (idx !== -1) {
       DEFAULT_SCHEMES.splice(idx, 1);
@@ -1663,7 +1679,7 @@ router.get('/clients', authMiddleware, async (req: any, res, next) => {
         registrationDate: pol.effectiveDate.toISOString().slice(0, 10),
         effectiveDate: pol.effectiveDate.toISOString().slice(0, 10),
         expiryDate: pol.expiryDate.toISOString().slice(0, 10),
-        status: pol.isActive ? 'ACTIVE' : 'SUSPENDED',
+        status: (pat.status && pat.status !== 'ACTIVE') ? pat.status : (pol.isActive ? 'ACTIVE' : 'SUSPENDED'),
         bloodGroup: pat.bloodGroup ? pat.bloodGroup.replace('_POSITIVE', '+').replace('_NEGATIVE', '-') : 'O+',
         genotype: pat.genotype || 'AA',
         primaryUnit: 'OPD Clinic',
@@ -1720,7 +1736,15 @@ router.post('/clients', authMiddleware, async (req: any, res, next) => {
       }
 
       const patientCount = await prisma.patient.count();
-      const newFolderNumber = `INS-${String(10000 + patientCount + 1)}`;
+      const rawInsId = String(enrolleeNumber || membershipNumber || '').trim();
+      let newFolderNumber = `INS-${String(10000 + patientCount + 1)}`;
+      if (rawInsId && rawInsId.length >= 4 && !rawInsId.toUpperCase().startsWith('FFH-')) {
+        const sanitizedInsId = rawInsId.replace(/\s+/g, '-').toUpperCase();
+        const existingWithId = await prisma.patient.findUnique({ where: { patientNumber: sanitizedInsId }, select: { id: true } }).catch(() => null);
+        if (!existingWithId) {
+          newFolderNumber = sanitizedInsId;
+        }
+      }
       isProvisionalFolder = true;
 
       const user = await prisma.user.create({
@@ -2859,8 +2883,15 @@ router.get('/fee-for-service', authMiddleware, async (req: any, res, next) => {
 
       const meta = ffsClaimMetadata[c.id] || {};
       const settledAmount = meta.settledAmount !== undefined ? Number(meta.settledAmount) : (c.status === 'PAID' ? Number(c.approvedAmount || claimedAmount) : 0);
+      const remainingBalance = Math.max(0, claimedAmount - settledAmount);
       const vettedShortfall = meta.vettedShortfall !== undefined ? Number(meta.vettedShortfall) : 0;
-      const ageingDays = Math.max(0, Math.floor((Date.now() - c.createdAt.getTime()) / (1000 * 60 * 60 * 24)));
+      const settledMs = meta.settledAt ? new Date(meta.settledAt).getTime() : null;
+      const daysToPay = (c.status === 'PAID' && settledMs && !isNaN(settledMs))
+        ? Math.max(0, Math.round((settledMs - c.createdAt.getTime()) / (1000 * 60 * 60 * 24)))
+        : (meta.daysToPay ?? null);
+      const ageingDays = c.status === 'PAID' && daysToPay !== null
+        ? daysToPay
+        : Math.max(0, Math.floor((Date.now() - c.createdAt.getTime()) / (1000 * 60 * 60 * 24)));
 
       return {
         id: c.id,
@@ -2878,6 +2909,8 @@ router.get('/fee-for-service', authMiddleware, async (req: any, res, next) => {
         claimedAmount,
         approvedAmount: c.approvedAmount || (c.status === 'APPROVED' || c.status === 'PAID' ? claimedAmount : 0),
         settledAmount,
+        remainingBalance,
+        daysToPay,
         vettedShortfall,
         shortfallTreatment: meta.shortfallTreatment || null,
         bankReference: meta.bankReference || null,
@@ -3102,6 +3135,307 @@ router.post('/fee-for-service/:id/settle', authMiddleware, async (req: any, res,
         glJournalId,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── POST /insurance/fee-for-service/bulk-settle ──────────────────────────────
+// Finance-only FIFO Bulk Remittance Auto-Allocation across unpaid FFS claims for an HMO + Consolidated Auto-GL
+router.post('/fee-for-service/bulk-settle', authMiddleware, async (req: any, res, next) => {
+  try {
+    const reqRole = String(req.user?.role || '').toUpperCase();
+    const allowedFinanceRoles = ['FINANCE', 'ACCOUNTANT', 'FINANCE_OFFICER', 'BURSAR', 'AUDIT', 'AUDITOR', 'ADMIN', 'SUPER_ADMIN', 'BISHOP', 'DIRECTOR', 'HOSPITAL_ADMIN'];
+    if (!allowedFinanceRoles.some(r => reqRole.includes(r))) {
+      return res.status(403).json({
+        success: false,
+        message: 'Segregation of Duties: Only the Finance / Accounts Office or Hospital Administrator can allocate bulk HMO remittances.',
+      });
+    }
+
+    const { schemeCode, totalAmountReceived, bankReference, settlementDate, notes } = req.body || {};
+    const bulkAmount = Number(totalAmountReceived || 0);
+    if (!schemeCode || bulkAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select an HMO scheme and enter a bulk remittance amount greater than ₦0.',
+      });
+    }
+
+    const settleDateStr = settlementDate ? String(settlementDate).slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const settleDateMs = new Date(settleDateStr + 'T12:00:00Z').getTime();
+    const bankRef = String(bankReference || `BULK-HMO-${schemeCode}-${Date.now().toString().slice(-6)}`).trim();
+    const postedBy = req.user?.name || req.user?.username || 'Finance Officer';
+
+    // Fetch all non-PAID claims for this HMO oldest-first (FIFO)
+    const openClaims = await prisma.claim.findMany({
+      where: {
+        status: { not: 'PAID' },
+        policy: { provider: { code: String(schemeCode) } },
+      },
+      include: {
+        policy: { include: { provider: true, plan: true, patient: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (openClaims.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `No unpaid Fee-For-Service claims found for ${schemeCode}.`,
+      });
+    }
+
+    let remainingPool = bulkAmount;
+    let totalAllocated = 0;
+    let remainingHmoOwed = 0;
+    const allocatedClaims: Array<{
+      id: string;
+      claimNumber: string;
+      clientName: string;
+      claimedAmount: number;
+      allocatedNow: number;
+      newSettledTotal: number;
+      remainingBalance: number;
+      status: string;
+      daysToPay: number | null;
+    }> = [];
+
+    const schemeName = openClaims[0]?.policy?.provider?.name || String(schemeCode);
+
+    for (const c of openClaims) {
+      const plan = c.policy?.plan;
+      const copayPct = plan?.copayPercentage || 10;
+      const tariffAmount = c.totalAmount || 0;
+      const copayAmount = Math.round((tariffAmount * copayPct) / 100);
+      const claimedAmount = tariffAmount - copayAmount;
+
+      const meta = ffsClaimMetadata[c.id] || {};
+      const alreadySettled = Number(meta.settledAmount || 0);
+      const due = Math.max(0, claimedAmount - alreadySettled);
+
+      if (due <= 0) continue;
+
+      const alloc = Math.min(remainingPool, due);
+      const newSettledTotal = alreadySettled + alloc;
+      const remAfter = Math.max(0, claimedAmount - newSettledTotal);
+      remainingHmoOwed += remAfter;
+
+      if (alloc > 0) {
+        remainingPool -= alloc;
+        totalAllocated += alloc;
+        const isFullyPaid = remAfter <= 0;
+        const nextStatus = isFullyPaid ? 'PAID' : 'PARTIALLY_PAID';
+        const daysToPay = isFullyPaid
+          ? Math.max(0, Math.round((settleDateMs - c.createdAt.getTime()) / (1000 * 60 * 60 * 24)))
+          : null;
+
+        await prisma.claim.update({
+          where: { id: c.id },
+          data: {
+            status: nextStatus,
+            approvedAmount: newSettledTotal,
+          },
+        });
+
+        const claimNumber = `CLM/${schemeCode}/${c.createdAt.toISOString().slice(0, 7).replace('-', '/')}/${c.id.slice(0, 4).toUpperCase()}`;
+        const clientName = meta.clientName || (c.policy?.patient ? `${c.policy.patient.firstName} ${c.policy.patient.lastName}`.trim() : 'Insured Client');
+
+        ffsClaimMetadata[c.id] = {
+          ...meta,
+          settledAmount: newSettledTotal,
+          bankReference: bankRef,
+          settledAt: settleDateStr,
+          settledBy: postedBy,
+          daysToPay,
+          notes: notes
+            ? `${notes} (Bulk FIFO allocation ₦${alloc.toLocaleString()} · Ref: ${bankRef})`
+            : `Bulk FIFO remittance applied: ₦${alloc.toLocaleString()} (${isFullyPaid ? `Settled in full in ${daysToPay}d` : `Partial — ₦${remAfter.toLocaleString()} remaining`}) · Ref: ${bankRef}`,
+        };
+
+        allocatedClaims.push({
+          id: c.id,
+          claimNumber,
+          clientName,
+          claimedAmount,
+          allocatedNow: alloc,
+          newSettledTotal,
+          remainingBalance: remAfter,
+          status: nextStatus,
+          daysToPay,
+        });
+      }
+    }
+
+    // Post ONE consolidated GL Journal Entry for the entire bulk bank credit
+    let glJournalId: string | null = null;
+    if (totalAllocated > 0) {
+      try {
+        const { postFfsSettlementGlJournal } = await import('./finance.js');
+        glJournalId = postFfsSettlementGlJournal({
+          claimNumber: `BULK-${schemeCode}-${allocatedClaims.length}CLM`,
+          schemeCode: String(schemeCode),
+          schemeName,
+          clientName: `${allocatedClaims.length} FFS Claim(s) FIFO Batch`,
+          claimedAmount: totalAllocated,
+          settledAmount: totalAllocated,
+          vettedShortfall: 0,
+          shortfallTreatment: 'WRITE_OFF',
+          bankReference: bankRef,
+          postedBy,
+        });
+        for (const ac of allocatedClaims) {
+          if (ffsClaimMetadata[ac.id]) ffsClaimMetadata[ac.id].glJournalId = glJournalId;
+        }
+      } catch (e) {
+        console.warn('[Insurance] Consolidated Bulk FFS GL posting skipped:', e);
+      }
+    }
+
+    await persistFfsMetadata();
+
+    const fullyPaidCount = allocatedClaims.filter(a => a.status === 'PAID').length;
+    const partialCount = allocatedClaims.filter(a => a.status === 'PARTIALLY_PAID').length;
+
+    res.json({
+      success: true,
+      message: `Bulk remittance of ₦${totalAllocated.toLocaleString()} spread across ${allocatedClaims.length} claim(s) (${fullyPaidCount} PAID, ${partialCount} PARTIALLY PAID). Remaining owed by ${schemeCode}: ₦${remainingHmoOwed.toLocaleString()}.${glJournalId ? ` · GL ${glJournalId}` : ''}`,
+      data: {
+        schemeCode,
+        schemeName,
+        totalAmountReceived: bulkAmount,
+        totalAllocated,
+        unallocatedSurplus: Math.max(0, remainingPool),
+        remainingHmoOwed,
+        fullyPaidCount,
+        partialCount,
+        bankReference: bankRef,
+        glJournalId,
+        allocatedClaims,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── GET /insurance/fee-for-service/payer-scorecard ───────────────────────────
+// HMO Turnaround Time & Remittance Reliability Report (supports HMO contract review / discontinuation decisions)
+router.get('/fee-for-service/payer-scorecard', authMiddleware, async (_req: any, res, next) => {
+  try {
+    const allClaims = await prisma.claim.findMany({
+      include: { policy: { include: { provider: true, plan: true } } },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const map = new Map<string, {
+      schemeCode: string;
+      schemeName: string;
+      totalClaims: number;
+      paidClaims: number;
+      openClaims: number;
+      totalClaimed: number;
+      totalSettled: number;
+      totalRemainingOwed: number;
+      paidDaysList: number[];
+      maxOpenAgeingDays: number;
+      ageingBuckets: { days0_30: number; days31_60: number; days61_90: number; days90Plus: number };
+    }>();
+
+    for (const c of allClaims) {
+      const code = c.policy?.provider?.code || 'NHIA';
+      const name = c.policy?.provider?.name || code;
+      const copayPct = c.policy?.plan?.copayPercentage || 10;
+      const tariff = c.totalAmount || 0;
+      const claimed = tariff - Math.round((tariff * copayPct) / 100);
+      const meta = ffsClaimMetadata[c.id] || {};
+      const settled = meta.settledAmount !== undefined ? Number(meta.settledAmount) : (c.status === 'PAID' ? Number(c.approvedAmount || claimed) : 0);
+      const remaining = Math.max(0, claimed - settled);
+
+      if (!map.has(code)) {
+        map.set(code, {
+          schemeCode: code,
+          schemeName: name,
+          totalClaims: 0,
+          paidClaims: 0,
+          openClaims: 0,
+          totalClaimed: 0,
+          totalSettled: 0,
+          totalRemainingOwed: 0,
+          paidDaysList: [],
+          maxOpenAgeingDays: 0,
+          ageingBuckets: { days0_30: 0, days31_60: 0, days61_90: 0, days90Plus: 0 },
+        });
+      }
+      const entry = map.get(code)!;
+      entry.totalClaims += 1;
+      entry.totalClaimed += claimed;
+      entry.totalSettled += settled;
+      entry.totalRemainingOwed += remaining;
+
+      if (c.status === 'PAID') {
+        entry.paidClaims += 1;
+        const settledMs = meta.settledAt ? new Date(meta.settledAt).getTime() : Date.now();
+        const dtp = meta.daysToPay != null
+          ? Number(meta.daysToPay)
+          : Math.max(0, Math.round((settledMs - c.createdAt.getTime()) / (1000 * 60 * 60 * 24)));
+        entry.paidDaysList.push(dtp);
+      } else {
+        entry.openClaims += 1;
+        const ageDays = Math.max(0, Math.floor((Date.now() - c.createdAt.getTime()) / (1000 * 60 * 60 * 24)));
+        if (ageDays > entry.maxOpenAgeingDays) entry.maxOpenAgeingDays = ageDays;
+        if (ageDays <= 30) entry.ageingBuckets.days0_30 += remaining;
+        else if (ageDays <= 60) entry.ageingBuckets.days31_60 += remaining;
+        else if (ageDays <= 90) entry.ageingBuckets.days61_90 += remaining;
+        else entry.ageingBuckets.days90Plus += remaining;
+      }
+    }
+
+    const scorecard = Array.from(map.values()).map(entry => {
+      const avgDaysToPay = entry.paidDaysList.length > 0
+        ? Math.round(entry.paidDaysList.reduce((s, d) => s + d, 0) / entry.paidDaysList.length)
+        : null;
+      const collectionRatePct = entry.totalClaimed > 0
+        ? Math.round((entry.totalSettled / entry.totalClaimed) * 100)
+        : 0;
+
+      let rating: 'EXCELLENT' | 'MODERATE' | 'HIGH_RISK' = 'EXCELLENT';
+      let recommendation = 'Reliable payer — continue HMO partnership.';
+      if (
+        (avgDaysToPay !== null && avgDaysToPay > 60) ||
+        entry.maxOpenAgeingDays > 90 ||
+        (entry.totalClaims >= 2 && collectionRatePct < 60 && entry.maxOpenAgeingDays > 30)
+      ) {
+        rating = 'HIGH_RISK';
+        recommendation = 'High Risk — Chronic remittance delays; contract review or suspension justified.';
+      } else if (
+        (avgDaysToPay !== null && avgDaysToPay > 30) ||
+        entry.maxOpenAgeingDays > 45 ||
+        collectionRatePct < 85
+      ) {
+        rating = 'MODERATE';
+        recommendation = 'Watchlist — Follow up overdue FFS balances with HMO liaison desk.';
+      }
+
+      return {
+        schemeCode: entry.schemeCode,
+        schemeName: entry.schemeName,
+        totalClaims: entry.totalClaims,
+        paidClaims: entry.paidClaims,
+        openClaims: entry.openClaims,
+        totalClaimed: entry.totalClaimed,
+        totalSettled: entry.totalSettled,
+        totalRemainingOwed: entry.totalRemainingOwed,
+        collectionRatePct,
+        avgDaysToPay,
+        maxOpenAgeingDays: entry.maxOpenAgeingDays,
+        ageingBuckets: entry.ageingBuckets,
+        rating,
+        recommendation,
+      };
+    }).sort((a, b) => b.totalRemainingOwed - a.totalRemainingOwed);
+
+    res.json({ success: true, data: scorecard });
   } catch (err) {
     next(err);
   }
@@ -3749,8 +4083,29 @@ router.put('/authorizations/:id', authMiddleware, async (req: any, res, next) =>
 
     const schemeObj = DEFAULT_SCHEMES.find(s => s.code === schemeCode);
     const numTariff = Number(tariffAmount || 0);
-    const numCopay = Number(patientCopay || 0);
-    const numCoverage = Number(coverageAmount || (numTariff - numCopay));
+    const upperSt = String(status || 'APPROVED').toUpperCase();
+
+    // Classify Primary Care (Capitated — 0% patient co-pay) vs Secondary Care (Fee-For-Service — mandatory real PA Code + 90/10 split)
+    const svcClassifyHay = `${category || ''} ${serviceName || ''}`.toLowerCase();
+    const isSecondaryCare =
+      /(surg|theatre|operation|admiss|inpatient|ct\s|mri|ultrasound|radiol|dialysis|transfus|c-section|caesarean|procedure|endoscop|biopsy|icu|specialist|secondary)/.test(svcClassifyHay) ||
+      ['SURGERY', 'IMAGING', 'RADIOLOGY', 'ADMISSION', 'INPATIENT', 'MATERNITY', 'PROCEDURE', 'SPECIALIST'].includes(String(category || '').toUpperCase());
+
+    const cleanPaCode = String(paCode || '').trim();
+    if (upperSt === 'APPROVED' && isSecondaryCare) {
+      if (!cleanPaCode || /^REQ-/i.test(cleanPaCode)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Secondary Care (Fee-For-Service) requires an official HMO Prior-Authorization (PA) Code before approval. Replace the temporary REQ- placeholder with the PA Code issued by the HMO.',
+        });
+      }
+    }
+
+    // For Primary Care Capitated services approved by Insurance: 100% HMO covered (₦0 co-pay) unless explicitly overridden
+    const numCopay = (!isSecondaryCare && patientCopay === undefined)
+      ? 0
+      : Number(patientCopay ?? Math.round(numTariff * 0.1));
+    const numCoverage = Number(coverageAmount !== undefined && coverageAmount !== '' ? coverageAmount : Math.max(0, numTariff - numCopay));
 
     await prisma.$executeRawUnsafe(`
       UPDATE insurance_authorizations
@@ -3770,14 +4125,13 @@ router.put('/authorizations/:id', authMiddleware, async (req: any, res, next) =>
           notes = $14,
           updated_at = NOW()
       WHERE id = $15
-    `, paCode, schemeCode, schemeObj?.name || schemeCode, clientName, folderNumber, category, serviceName, requestingDoctor, numTariff, numCopay, numCoverage, expiryDate, status || 'APPROVED', notes, id);
+    `, cleanPaCode, schemeCode, schemeObj?.name || schemeCode, clientName, folderNumber, category, serviceName, requestingDoctor, numTariff, numCopay, numCoverage, expiryDate, upperSt, notes, id);
 
     // Bridge to Cashier Billing & Visit Journey when PA is APPROVED or REJECTED
     let cashierSync: any = {};
-    const upperSt = String(status || 'APPROVED').toUpperCase();
     if (upperSt === 'APPROVED' || upperSt === 'REJECTED') {
       cashierSync = await syncApprovedPaToCashierAndVisit({
-        paCode,
+        paCode: cleanPaCode,
         schemeCode,
         folderNumber,
         serviceName,
@@ -3789,17 +4143,63 @@ router.put('/authorizations/:id', authMiddleware, async (req: any, res, next) =>
       });
     }
 
+    // When a Secondary Care (FFS) authorization is APPROVED with an official PA Code,
+    // automatically create the linked Fee-For-Service (FFS) Claim so Finance can track & settle the 90% HMO payout
+    let linkedFfsClaimId: string | null = null;
+    if (upperSt === 'APPROVED' && isSecondaryCare && numCoverage > 0) {
+      try {
+        const existingWithPa = Object.entries(ffsClaimMetadata).find(([, m]) => m?.paCode === cleanPaCode);
+        if (!existingWithPa) {
+          const pat = folderNumber
+            ? await prisma.patient.findFirst({ where: { patientNumber: String(folderNumber) } })
+            : null;
+          const pol = pat
+            ? await prisma.patientInsurancePolicy.findFirst({
+                where: { patientId: pat.id, isActive: true },
+                include: { provider: true, plan: true },
+              })
+            : await prisma.patientInsurancePolicy.findFirst({
+                where: { provider: { code: String(schemeCode) } },
+                include: { provider: true, plan: true },
+              });
+          if (pol) {
+            const newClaim = await prisma.claim.create({
+              data: {
+                patientId: pol.patientId,
+                policyId: pol.id,
+                totalAmount: numTariff,
+                approvedAmount: numCoverage,
+                status: 'SUBMITTED',
+              },
+            });
+            ffsClaimMetadata[newClaim.id] = {
+              paCode: cleanPaCode,
+              serviceDescription: serviceName || 'Secondary Care Procedure',
+              clientName: clientName || 'Insured Enrollee',
+              folderNumber: folderNumber || 'N/A',
+              notes: `Auto-generated FFS claim on PA ${cleanPaCode} approval (HMO 90%: ₦${numCoverage.toLocaleString()} · Patient Co-Pay: ₦${numCopay.toLocaleString()}).`,
+            };
+            await persistFfsMetadata();
+            linkedFfsClaimId = newClaim.id;
+          }
+        }
+      } catch (ffsErr) {
+        console.warn('[Insurance] Auto-create FFS claim on PA approval skipped:', ffsErr);
+      }
+    }
+
     res.json({
       success: true,
       message: upperSt === 'REJECTED'
         ? `Authorization declined — returned to Cashier Desk as 100% Self-Pay.`
         : cashierSync.visitAdvanced
-        ? `PA ${paCode} approved (100% HMO Covered) — Cashier bill settled & Visit Journey advanced!`
+        ? `PA ${cleanPaCode} approved (100% HMO Covered) — Cashier bill settled & Visit Journey advanced!`
         : cashierSync.invoiceId
-        ? `PA ${paCode} approved — ₦${numCoverage.toLocaleString()} deducted from Cashier bill (Patient Co-Pay: ₦${numCopay.toLocaleString()}).`
+        ? `PA ${cleanPaCode} approved — ₦${numCoverage.toLocaleString()} deducted from Cashier bill (Patient Co-Pay: ₦${numCopay.toLocaleString()})${linkedFfsClaimId ? ' · Linked to Finance FFS Queue' : ''}.`
         : 'Prior-Authorization updated in PostgreSQL',
       cashierSync,
-      data: { id, paCode, schemeCode, clientName, folderNumber, category, serviceName, requestingDoctor, tariffAmount: numTariff, patientCopay: numCopay, coverageAmount: numCoverage, expiryDate, status, notes }
+      linkedFfsClaimId,
+      data: { id, paCode: cleanPaCode, schemeCode, clientName, folderNumber, category, serviceName, requestingDoctor, tariffAmount: numTariff, patientCopay: numCopay, coverageAmount: numCoverage, expiryDate, status: upperSt, notes }
     });
   } catch (e) {
     next(e);
@@ -4792,7 +5192,9 @@ router.get('/dashboard-summary', authMiddleware, async (_req: any, res, next) =>
 // §16.12 – POSTGRESQL INSURANCE TARIFFS & CODE MASTER API
 // ─────────────────────────────────────────────────────────────────────────────
 
+let tariffTableEnsured = false;
 async function ensureTariffTable() {
+  if (tariffTableEnsured) return;
   try {
     await prisma.$executeRawUnsafe(`
       CREATE TABLE IF NOT EXISTS insurance_tariffs (
@@ -4814,9 +5216,12 @@ async function ensureTariffTable() {
       );
     `);
 
-    // Ensure scheme_tariffs column exists if table was created previously
+    // Ensure scheme_tariffs & service_tier columns exist if table was created previously
     await prisma.$executeRawUnsafe(`
       ALTER TABLE insurance_tariffs ADD COLUMN IF NOT EXISTS scheme_tariffs JSONB DEFAULT '[]'::jsonb;
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE insurance_tariffs ADD COLUMN IF NOT EXISTS service_tier VARCHAR(20);
     `);
 
     const countRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_tariffs`);
@@ -5154,16 +5559,201 @@ async function ensureTariffTable() {
         `, item.id, item.category, item.serviceCode, item.serviceName, item.privateFee, item.nhiaTariff, item.esauhcTariff, item.mutualTariff, item.hmoTariff, JSON.stringify(item.schemeTariffs), item.preAuthRule, item.copayPercentage);
       }
     }
+    tariffTableEnsured = true;
   } catch (err) {
     console.error('Error ensuring insurance_tariffs table:', err);
   }
+}
+
+// ─── Smart NHIA-Standard Primary vs. Secondary Classifier ───────────────────────
+function classifyHospitalServiceTier(
+  category: string,
+  serviceName: string,
+  serviceCode: string,
+  privateFee: number
+): 'PRIMARY' | 'SECONDARY' {
+  const cat = String(category || '').toLowerCase();
+  const name = String(serviceName || '').toLowerCase();
+  const code = String(serviceCode || '').toUpperCase();
+
+  // Explicit Secondary categories & specialist services
+  if (
+    cat.includes('specialist') ||
+    cat.includes('surg') ||
+    cat.includes('rad') ||
+    cat.includes('imag') ||
+    cat.includes('inpatient') ||
+    cat.includes('ward') ||
+    cat.includes('icu') ||
+    cat.includes('dent') ||
+    cat.includes('ophth') ||
+    cat.includes('physio') ||
+    cat.includes('procedure')
+  ) {
+    return 'SECONDARY';
+  }
+
+  // Specialist consultations by name/code
+  if (
+    /cardiolog|urolog|ent\b|orthop|surgeon|gynecol|obstet|paediat|pediat|physician|dentist|optician|ophthalm|physiother|dermatol|neurolog|psychiat|specialist|labour\s*&\s*delivery|caesarean|c-section|appendect|myomect|hernia|ultrasound|x-ray|xray|ct\s*scan|mri|ecg|echo|endoscop|dialysis|biopsy|histopath/.test(name) ||
+    code === 'L&D-VISIT'
+  ) {
+    return 'SECONDARY';
+  }
+
+  // Explicit Primary consultations, ANC, Normal Delivery, Emergency stabilization
+  if (
+    cat.includes('general') ||
+    cat.includes('anc') ||
+    cat.includes('emergency') ||
+    code === 'OPD-RESIDENT' ||
+    code === 'ANC-VISIT' ||
+    code === 'DELIVERY-SVD' ||
+    code === 'EMERGENCY' ||
+    code === 'TELEMEDICINE' ||
+    /resident doctor|general opd|antenatal|normal vaginal delivery|emergency consultation|telemedicine|registration|folder/.test(name)
+  ) {
+    return 'PRIMARY';
+  }
+
+  // Laboratory: routine primary screening tests vs. specialized chemistry/hormonal/culture panels
+  if (cat.includes('lab')) {
+    const isBasicPrimaryLab = /malaria|mp\b|rdt|urinalysis|pcv|packed cell|fbc|full blood count|blood group|genotype|fasting blood sugar|fbs|rbs|random blood sugar|pregnancy test|\bpt\b|stool|widal|sputum|hiv|hbsag|vdrl|syphilis|heamoglobin|hemoglobin/.test(name);
+    return isBasicPrimaryLab && privateFee <= 6000 ? 'PRIMARY' : 'SECONDARY';
+  }
+
+  // Pharmacy: essential primary care drugs vs. specialty/injectable/high-cost medications
+  if (cat.includes('pharm')) {
+    const isEssentialPrimaryDrug = /paracetamol|acetaminophen|ibuprofen|diclofenac|artemether|lumefantrine|coartem|amoxicillin|ampiclox|metronidazole|flagyl|ciprofloxacin|azithromycin|ors|oral rehydration|folic acid|ferrous|iron|vitamin|multivitamin|chlorpheniramine|loratadine|cetirizine|omeprazole|antacid|amlodipine|lisinopril|metformin|salbutamol|albendazole/.test(name);
+    return isEssentialPrimaryDrug && privateFee <= 10000 ? 'PRIMARY' : 'SECONDARY';
+  }
+
+  // Maternity non-surgical normal care is primary; high-cost/surgical is secondary
+  if (cat.includes('matern')) {
+    return privateFee <= 20000 && !/caesarean|c-section|surgery|theatre|complicat/.test(name) ? 'PRIMARY' : 'SECONDARY';
+  }
+
+  // Default fallback by consultation vs. fee threshold
+  if (cat.includes('consult')) {
+    return privateFee <= 4000 ? 'PRIMARY' : 'SECONDARY';
+  }
+
+  return privateFee >= 15000 ? 'SECONDARY' : 'PRIMARY';
+}
+
+function inferServiceTierFromRow(r: any): 'PRIMARY' | 'SECONDARY' {
+  const explicit = String(r.service_tier || '').toUpperCase();
+  if (explicit === 'PRIMARY' || explicit === 'SECONDARY') return explicit as 'PRIMARY' | 'SECONDARY';
+  const rule = String(r.pre_auth_rule || '').toLowerCase();
+  if (rule.includes('auth') || rule.includes('pa ') || rule.includes('pa code') || rule.includes('specialist') || rule.includes('referral') || rule.includes('secondary')) {
+    return 'SECONDARY';
+  }
+  if (rule.includes('capitat') || rule.includes('primary') || rule.includes('maternal')) {
+    return 'PRIMARY';
+  }
+  return classifyHospitalServiceTier(r.category, r.service_name, r.service_code, Number(r.private_fee || 0));
+}
+
+// ─── Full Sync Function: All Hospital Services → Insurance Tariffs ───────────
+let hasAutoSyncedHospitalTariffs = false;
+
+export async function syncAllHospitalServicesToTariffs(): Promise<{
+  syncedCount: number;
+  createdCount: number;
+  updatedCount: number;
+}> {
+  await ensureTariffTable();
+  const { getCustomChargeMasterItems } = await import('./billing.js');
+
+  const [dbConsultServices, dbRadItems, dbLabItems, dbPharmItems] = await Promise.all([
+    prisma.consultationService.findMany({ orderBy: [{ category: 'asc' }, { name: 'asc' }] }).catch(() => []),
+    prisma.radiologyImagingCatalogItem.findMany({ orderBy: { name: 'asc' } }).catch(() => []),
+    prisma.labTestCatalog.findMany({ orderBy: { testName: 'asc' } }).catch(() => []),
+    prisma.pharmacyInventoryItem.findMany({
+      where: {
+        itemCode: { not: 'EXT-PURCHASE-MED' },
+        classification: { not: 'EXTERNAL' },
+      },
+      orderBy: { genericName: 'asc' },
+    }).catch(() => []),
+  ]);
+
+  const allItems: Array<{ code: string; name: string; category: string; basePrice: number; nhiaPrice?: number; hmoPrice?: number; isActive?: boolean }> = [];
+
+  for (const s of dbConsultServices as any[]) {
+    allItems.push({
+      code: s.code || `CON-${s.id.slice(0, 6)}`,
+      name: s.name,
+      category: s.category || 'GENERAL',
+      basePrice: Number(s.price || 0),
+      isActive: s.isActive !== false,
+    });
+  }
+  for (const r of dbRadItems as any[]) {
+    const price = Number(r.price || 0);
+    allItems.push({ code: r.code || `RAD-${r.id.slice(0, 6)}`, name: r.name, category: 'Radiology', basePrice: price, isActive: r.isActive !== false });
+  }
+  for (const l of dbLabItems as any[]) {
+    const price = Number(l.price || 0);
+    allItems.push({ code: l.testCode || `LAB-${l.id.slice(0, 6)}`, name: l.testName, category: 'Laboratory', basePrice: price, isActive: l.isActive !== false });
+  }
+  for (const p of dbPharmItems as any[]) {
+    const price = Number(p.price || 0);
+    allItems.push({ code: p.itemCode || `PHM-${p.id.slice(0, 6)}`, name: p.genericName, category: 'Pharmacy', basePrice: price, isActive: p.isActive !== false });
+  }
+  for (const c of getCustomChargeMasterItems()) {
+    allItems.push({
+      code: c.code,
+      name: c.name,
+      category: c.category,
+      basePrice: Number(c.basePrice || 0),
+      nhiaPrice: c.nhiaPrice !== undefined ? Number(c.nhiaPrice) : undefined,
+      hmoPrice: c.hmoPrice !== undefined ? Number(c.hmoPrice) : undefined,
+      isActive: c.isActive !== false,
+    });
+  }
+
+  let createdCount = 0;
+  let updatedCount = 0;
+  for (const item of allItems) {
+    const outcome = await upsertInsuranceTariffFromChargeMaster(item);
+    if (outcome === 'created') createdCount++;
+    else updatedCount++;
+  }
+
+  // Backfill service_tier on any legacy rows that don't have one yet
+  const legacyNullRows = (await prisma.$queryRawUnsafe(
+    `SELECT id, category, service_code, service_name, private_fee, pre_auth_rule FROM insurance_tariffs WHERE service_tier IS NULL`
+  ).catch(() => [])) as any[];
+  for (const row of legacyNullRows) {
+    const tier = inferServiceTierFromRow(row);
+    await prisma.$executeRawUnsafe(
+      `UPDATE insurance_tariffs SET service_tier = $1 WHERE id = $2`,
+      tier,
+      row.id
+    ).catch(() => {});
+  }
+
+  hasAutoSyncedHospitalTariffs = true;
+  return { syncedCount: allItems.length, createdCount, updatedCount };
 }
 
 // GET /insurance/tariffs - List all live tariffs with filtering and search
 router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
   try {
     await ensureTariffTable();
-    const { category, search } = req.query;
+
+    // Auto-sync all hospital services on first load if tariffs still only contain the 16 seed rows
+    if (!hasAutoSyncedHospitalTariffs) {
+      const cntRes: any = await prisma.$queryRawUnsafe(`SELECT COUNT(*)::int as count FROM insurance_tariffs`).catch(() => [{ count: 0 }]);
+      if (Number(cntRes?.[0]?.count || 0) < 25) {
+        await syncAllHospitalServicesToTariffs().catch((err) => console.error('[Tariffs Auto-Sync]', err));
+      } else {
+        hasAutoSyncedHospitalTariffs = true;
+      }
+    }
+
+    const { category, search, serviceTier } = req.query;
 
     let query = `SELECT * FROM insurance_tariffs WHERE is_active = true`;
     const params: any[] = [];
@@ -5173,6 +5763,11 @@ router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
       query += ` AND category = $${params.length}`;
     }
 
+    if (serviceTier && serviceTier !== 'ALL') {
+      params.push(String(serviceTier).toUpperCase());
+      query += ` AND COALESCE(service_tier, 'PRIMARY') = $${params.length}`;
+    }
+
     if (search) {
       params.push(`%${search}%`);
       query += ` AND (service_name ILIKE $${params.length} OR service_code ILIKE $${params.length} OR category ILIKE $${params.length})`;
@@ -5180,7 +5775,22 @@ router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
 
     query += ` ORDER BY category ASC, service_name ASC`;
 
-    const rows: any = await prisma.$queryRawUnsafe(query, ...params);
+    const [rows, dbProviders] = await Promise.all([
+      prisma.$queryRawUnsafe(query, ...params) as Promise<any[]>,
+      prisma.insuranceProvider.findMany({ select: { code: true, name: true, isActive: true } }).catch(() => [] as any[]),
+    ]);
+
+    const providerByCode = new Map<string, { code: string; name: string; isActive: boolean }>();
+    for (const p of dbProviders) {
+      if (p.code) {
+        providerByCode.set(String(p.code).toUpperCase(), {
+          code: String(p.code).toUpperCase(),
+          name: p.name || p.code,
+          isActive: p.isActive !== false,
+        });
+      }
+    }
+    const hasConfiguredProviders = providerByCode.size > 0;
 
     const formatted = rows.map((r: any) => {
       let schemeTariffs: any[] = [];
@@ -5193,7 +5803,6 @@ router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
       }
 
       if (!Array.isArray(schemeTariffs) || schemeTariffs.length === 0) {
-        // Synthesize dynamic list from fallback columns
         schemeTariffs = [
           { schemeCode: 'NHIA', schemeName: 'National Health Insurance Authority (NHIA)', tariffAmount: Number(r.nhia_tariff || 0), isCapitated: Number(r.nhia_tariff) === 0 },
           { schemeCode: 'ESAUHC', schemeName: 'Enugu State Agency (ESAUHC)', tariffAmount: Number(r.esauhc_tariff || 0), isCapitated: Number(r.esauhc_tariff) === 0 },
@@ -5203,26 +5812,46 @@ router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
         ];
       }
 
+      // Remove deleted schemes (not present in InsuranceProvider) and annotate deactivated schemes
+      if (hasConfiguredProviders) {
+        schemeTariffs = schemeTariffs
+          .filter((st: any) => providerByCode.has(String(st.schemeCode || '').toUpperCase()))
+          .map((st: any) => {
+            const p = providerByCode.get(String(st.schemeCode || '').toUpperCase())!;
+            return {
+              ...st,
+              schemeName: p.name || st.schemeName,
+              isSchemeActive: p.isActive,
+            };
+          });
+      }
+
+      const resolvedTier = inferServiceTierFromRow(r);
+
       return {
         id: r.id,
         category: r.category,
         serviceCode: r.service_code,
         serviceName: r.service_name,
         privateFee: Number(r.private_fee || 0),
+        hospitalFeeAmount: Number(r.private_fee || 0),
+        serviceTier: resolvedTier,
         nhiaTariff: Number(r.nhia_tariff || 0),
         esauhcTariff: Number(r.esauhc_tariff || 0),
         mutualTariff: Number(r.mutual_tariff || 0),
         hmoTariff: Number(r.hmo_tariff || 0),
         schemeTariffs,
-        preAuthRule: r.pre_auth_rule || 'Covered under Primary Plan',
-        copayPercentage: Number(r.copay_percentage || 10),
+        preAuthRule: r.pre_auth_rule || (resolvedTier === 'SECONDARY' ? 'Mandatory Prior Authorization' : 'Covered under Capitation'),
+        copayPercentage: Number(r.copay_percentage ?? (resolvedTier === 'SECONDARY' ? 10 : 0)),
         isActive: r.is_active,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       };
     });
 
-    const categories = [...new Set(rows.map((r: any) => r.category))];
+    const categories = [...new Set(formatted.map((r: any) => r.category))].sort();
+    const primaryCount = formatted.filter((f: any) => f.serviceTier === 'PRIMARY').length;
+    const secondaryCount = formatted.filter((f: any) => f.serviceTier === 'SECONDARY').length;
 
     res.json({
       success: true,
@@ -5232,7 +5861,9 @@ router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
       summary: {
         totalItems: formatted.length,
         categoriesCount: categories.length,
-        preAuthItemsCount: formatted.filter((f: any) => (f.preAuthRule || '').toLowerCase().includes('auth') || (f.preAuthRule || '').toLowerCase().includes('pa')).length,
+        primaryCount,
+        secondaryCount,
+        preAuthItemsCount: secondaryCount,
       }
     });
   } catch (e) {
@@ -5240,19 +5871,26 @@ router.get('/tariffs', authMiddleware, async (req: any, res, next) => {
   }
 });
 
-// ─── Two-Way Sync Helper: Cashier Charge Master → Insurance Tariffs & Code Master ───
+// ─── Two-Way Sync Helper: Hospital Catalogs → Insurance Tariffs & Code Master ───
 function mapChargeCategoryToTariffCategory(cat: string): string {
-  const c = String(cat || '').toLowerCase();
+  const raw = String(cat || '').trim();
+  const c = raw.toLowerCase();
+  if (c === 'general' || c === 'general consultation') return 'General Consultation';
+  if (c === 'specialist' || c === 'specialist consultation') return 'Specialist Consultation';
+  if (c === 'anc' || c.includes('matern') || c.includes('obs')) return 'ANC & Maternity';
+  if (c === 'emergency' || c.includes('a&e') || c.includes('casualty')) return 'Emergency';
+  if (c === 'procedure' || c === 'procedures') return 'Procedures';
+  if (c === 'diagnostic' || c === 'diagnostics') return 'Diagnostics';
   if (c.includes('lab')) return 'Laboratory';
   if (c.includes('rad') || c.includes('imag') || c.includes('scan') || c.includes('x-ray')) return 'Radiology';
   if (c.includes('pharm') || c.includes('drug') || c.includes('med')) return 'Pharmacy';
   if (c.includes('surg') || c.includes('theat')) return 'Surgery';
-  if (c.includes('mat') || c.includes('anc') || c.includes('obs')) return 'Maternity';
   if (c.includes('dent')) return 'Dental';
   if (c.includes('eye') || c.includes('oph')) return 'Ophthalmology';
-  if (c.includes('ward') || c.includes('ipd') || c.includes('bed') || c.includes('admis')) return 'Inpatient';
-  if (c.includes('consult') || c.includes('opd') || c.includes('reg')) return 'Consultation';
-  return cat ? cat.charAt(0).toUpperCase() + cat.slice(1) : 'General';
+  if (c.includes('physio')) return 'Physiotherapy';
+  if (c.includes('ward') || c.includes('ipd') || c.includes('bed') || c.includes('admis') || c.includes('inpatient')) return 'Inpatient';
+  if (c.includes('consult') || c.includes('opd') || c.includes('reg')) return 'General Consultation';
+  return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : 'General';
 }
 
 export async function upsertInsuranceTariffFromChargeMaster(item: {
@@ -5263,6 +5901,7 @@ export async function upsertInsuranceTariffFromChargeMaster(item: {
   nhiaPrice?: number;
   hmoPrice?: number;
   isActive?: boolean;
+  serviceTier?: 'PRIMARY' | 'SECONDARY';
 }): Promise<'created' | 'updated'> {
   await ensureTariffTable();
   const serviceCode = String(item.code || '').trim().toUpperCase();
@@ -5271,9 +5910,16 @@ export async function upsertInsuranceTariffFromChargeMaster(item: {
 
   const category = mapChargeCategoryToTariffCategory(item.category);
   const privateFee = Math.max(0, Number(item.basePrice || 0));
-  const nhiaTariff = item.nhiaPrice !== undefined ? Math.max(0, Number(item.nhiaPrice)) : Math.round(privateFee * 0.7);
-  const hmoTariff = item.hmoPrice !== undefined ? Math.max(0, Number(item.hmoPrice)) : Math.round(privateFee * 0.85);
-  const mutualTariff = Math.round(privateFee * 0.65);
+  const resolvedTier: 'PRIMARY' | 'SECONDARY' =
+    item.serviceTier || classifyHospitalServiceTier(category, serviceName, serviceCode, privateFee);
+
+  const nhiaTariff = item.nhiaPrice !== undefined
+    ? Math.max(0, Number(item.nhiaPrice))
+    : resolvedTier === 'PRIMARY' ? 0 : Math.round(privateFee * 0.7);
+  const hmoTariff = item.hmoPrice !== undefined
+    ? Math.max(0, Number(item.hmoPrice))
+    : Math.round(privateFee * 0.85);
+  const mutualTariff = resolvedTier === 'PRIMARY' ? 0 : Math.round(privateFee * 0.65);
 
   const existing: any[] = await prisma.$queryRawUnsafe(
     `SELECT * FROM insurance_tariffs WHERE UPPER(service_code) = $1 LIMIT 1`,
@@ -5282,14 +5928,17 @@ export async function upsertInsuranceTariffFromChargeMaster(item: {
 
   if (existing.length > 0) {
     const row = existing[0];
+    // Preserve any manual service_tier override already saved on this row
+    const finalTier = row.service_tier || resolvedTier;
     await prisma.$executeRawUnsafe(
       `UPDATE insurance_tariffs
-       SET service_name = $1, category = $2, private_fee = $3, is_active = $4, updated_at = NOW()
-       WHERE id = $5`,
+       SET service_name = $1, category = $2, private_fee = $3, is_active = $4, service_tier = $5, updated_at = NOW()
+       WHERE id = $6`,
       serviceName,
       category,
       privateFee,
       item.isActive !== undefined ? Boolean(item.isActive) : true,
+      finalTier,
       row.id
     );
     return 'updated';
@@ -5299,104 +5948,133 @@ export async function upsertInsuranceTariffFromChargeMaster(item: {
   const dbProviders = await prisma.insuranceProvider.findMany({ where: { isActive: true } }).catch(() => []);
   const schemeTariffs = (dbProviders.length > 0 ? dbProviders : DEFAULT_SCHEMES).map((p: any) => {
     const sc = String(p.code || '').toUpperCase();
-    const isPrimaryConsult = category === 'Consultation' && (sc === 'NHIA' || sc === 'ESAUHC' || sc === 'CHIKADIBIA' || sc === 'NDMHS');
-    const rate = isPrimaryConsult
+    const isStatutoryOrMutual = sc === 'NHIA' || sc === 'NHIS' || sc === 'ESAUHC' || sc === 'CHIKADIBIA' || sc === 'NDMHS';
+    const isCapitated = resolvedTier === 'PRIMARY' && isStatutoryOrMutual;
+    const rate = isCapitated
       ? 0
-      : sc === 'NHIA' || sc === 'ESAUHC'
-      ? nhiaTariff
+      : sc === 'NHIA' || sc === 'NHIS' || sc === 'ESAUHC'
+      ? Math.round(privateFee * 0.7)
       : sc === 'CHIKADIBIA' || sc === 'NDMHS'
-      ? mutualTariff
+      ? Math.round(privateFee * 0.65)
       : hmoTariff;
     return {
       schemeCode: sc,
       schemeName: p.name || p.shortName || sc,
       tariffAmount: rate,
-      isCapitated: isPrimaryConsult,
+      isCapitated,
     };
   });
 
   const id = `TAR-CM-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
-  const preAuthRule = category === 'Surgery' || category === 'Inpatient' || privateFee >= 25000
-    ? 'Prior Authorization Required'
-    : category === 'Consultation'
-    ? 'Covered under Capitation'
-    : 'Covered under Primary Plan';
+  const preAuthRule = resolvedTier === 'SECONDARY'
+    ? 'Mandatory Prior Authorization'
+    : 'Covered under Capitation';
+  const copayPct = resolvedTier === 'SECONDARY' ? 10 : 0;
 
   await prisma.$executeRawUnsafe(
     `INSERT INTO insurance_tariffs (
       id, category, service_code, service_name, private_fee,
       nhia_tariff, esauhc_tariff, mutual_tariff, hmo_tariff,
-      scheme_tariffs, pre_auth_rule, copay_percentage, is_active
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13)
+      scheme_tariffs, pre_auth_rule, copay_percentage, service_tier, is_active
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14)
     ON CONFLICT (service_code) DO UPDATE SET
       service_name = EXCLUDED.service_name,
       category = EXCLUDED.category,
       private_fee = EXCLUDED.private_fee,
+      service_tier = COALESCE(insurance_tariffs.service_tier, EXCLUDED.service_tier),
       is_active = EXCLUDED.is_active,
       updated_at = NOW()`,
     id, category, serviceCode, serviceName, privateFee,
     nhiaTariff, nhiaTariff, mutualTariff, hmoTariff,
-    JSON.stringify(schemeTariffs), preAuthRule, 10, item.isActive !== undefined ? Boolean(item.isActive) : true
+    JSON.stringify(schemeTariffs), preAuthRule, copayPct, resolvedTier, item.isActive !== undefined ? Boolean(item.isActive) : true
   );
   return 'created';
 }
 
-// POST /insurance/tariffs/sync-charge-master - Bulk-sync ALL Cashier Charge Master items (Lab, Radiology, Pharmacy, Custom) into Insurance Tariffs
+// POST /insurance/tariffs/sync-charge-master - Bulk-sync ALL Hospital Services (Visits Consultation Services, Lab, Radiology, Pharmacy, Custom Charge Master) into Insurance Tariffs
 router.post('/tariffs/sync-charge-master', authMiddleware, async (_req: any, res, next) => {
   try {
+    const result = await syncAllHospitalServicesToTariffs();
+    res.json({
+      success: true,
+      message: `Synced ${result.syncedCount} hospital services into Insurance Tariffs (${result.createdCount} new, ${result.updatedCount} updated).`,
+      data: result,
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// PATCH /insurance/tariffs/:id/tier - 1-click Primary ↔ Secondary service tier toggle
+router.patch('/tariffs/:id/tier', authMiddleware, async (req: any, res, next) => {
+  try {
     await ensureTariffTable();
-    const { getCustomChargeMasterItems } = await import('./billing.js');
-
-    const [dbRadItems, dbLabItems, dbPharmItems] = await Promise.all([
-      prisma.radiologyImagingCatalogItem.findMany({ orderBy: { name: 'asc' } }).catch(() => []),
-      prisma.labTestCatalog.findMany({ orderBy: { testName: 'asc' } }).catch(() => []),
-      prisma.pharmacyInventoryItem.findMany({
-        where: {
-          itemCode: { not: 'EXT-PURCHASE-MED' },
-          classification: { not: 'EXTERNAL' },
-        },
-        orderBy: { genericName: 'asc' },
-      }).catch(() => []),
-    ]);
-
-    const allItems: Array<{ code: string; name: string; category: string; basePrice: number; nhiaPrice?: number; hmoPrice?: number; isActive?: boolean }> = [];
-
-    for (const r of dbRadItems as any[]) {
-      const price = Number(r.price || 0);
-      allItems.push({ code: r.code || `RAD-${r.id.slice(0, 6)}`, name: r.name, category: 'Radiology', basePrice: price, isActive: r.isActive !== false });
-    }
-    for (const l of dbLabItems as any[]) {
-      const price = Number(l.price || 0);
-      allItems.push({ code: l.testCode || `LAB-${l.id.slice(0, 6)}`, name: l.testName, category: 'Laboratory', basePrice: price, isActive: l.isActive !== false });
-    }
-    for (const p of dbPharmItems as any[]) {
-      const price = Number(p.price || 0);
-      allItems.push({ code: p.itemCode || `PHM-${p.id.slice(0, 6)}`, name: p.genericName, category: 'Pharmacy', basePrice: price, isActive: p.isActive !== false });
-    }
-    for (const c of getCustomChargeMasterItems()) {
-      allItems.push({
-        code: c.code,
-        name: c.name,
-        category: c.category,
-        basePrice: Number(c.basePrice || 0),
-        nhiaPrice: c.nhiaPrice !== undefined ? Number(c.nhiaPrice) : undefined,
-        hmoPrice: c.hmoPrice !== undefined ? Number(c.hmoPrice) : undefined,
-        isActive: c.isActive !== false,
-      });
+    const { id } = req.params;
+    const requestedTier = String(req.body?.serviceTier || '').toUpperCase();
+    if (requestedTier !== 'PRIMARY' && requestedTier !== 'SECONDARY') {
+      return res.status(400).json({ message: 'serviceTier must be PRIMARY or SECONDARY.' });
     }
 
-    let createdCount = 0;
-    let updatedCount = 0;
-    for (const item of allItems) {
-      const outcome = await upsertInsuranceTariffFromChargeMaster(item);
-      if (outcome === 'created') createdCount++;
-      else updatedCount++;
+    const rows: any[] = await prisma.$queryRawUnsafe(`SELECT * FROM insurance_tariffs WHERE id = $1 LIMIT 1`, id);
+    if (!rows.length) {
+      return res.status(404).json({ message: 'Tariff item not found.' });
     }
+    const row = rows[0];
+    const hospitalFee = Number(row.private_fee || 0);
+    const newPreAuthRule = requestedTier === 'SECONDARY' ? 'Mandatory Prior Authorization' : 'Covered under Capitation';
+    const newCopay = requestedTier === 'SECONDARY' ? 10 : 0;
+
+    let schemeTariffs: any[] = [];
+    try {
+      schemeTariffs = typeof row.scheme_tariffs === 'string' ? JSON.parse(row.scheme_tariffs) : (row.scheme_tariffs || []);
+    } catch { schemeTariffs = []; }
+
+    const updatedSchemes = (Array.isArray(schemeTariffs) ? schemeTariffs : []).map((st: any) => {
+      const sc = String(st.schemeCode || '').toUpperCase();
+      const isStatutoryOrMutual = sc === 'NHIA' || sc === 'NHIS' || sc === 'ESAUHC' || sc === 'CHIKADIBIA' || sc === 'NDMHS';
+      if (requestedTier === 'PRIMARY' && isStatutoryOrMutual) {
+        return { ...st, isCapitated: true, tariffAmount: 0 };
+      }
+      if (requestedTier === 'SECONDARY') {
+        const fallbackRate = sc === 'NHIA' || sc === 'NHIS' || sc === 'ESAUHC'
+          ? Math.round(hospitalFee * 0.7)
+          : sc === 'CHIKADIBIA' || sc === 'NDMHS'
+          ? Math.round(hospitalFee * 0.65)
+          : Math.round(hospitalFee * 0.85);
+        return {
+          ...st,
+          isCapitated: false,
+          tariffAmount: Number(st.tariffAmount || 0) > 0 ? Number(st.tariffAmount) : fallbackRate,
+        };
+      }
+      return st;
+    });
+
+    const derivedNhia = updatedSchemes.find((s: any) => s.schemeCode === 'NHIA')?.tariffAmount ?? (requestedTier === 'PRIMARY' ? 0 : Math.round(hospitalFee * 0.7));
+    const derivedEsauhc = updatedSchemes.find((s: any) => s.schemeCode === 'ESAUHC')?.tariffAmount ?? (requestedTier === 'PRIMARY' ? 0 : Math.round(hospitalFee * 0.7));
+    const derivedMutual = updatedSchemes.find((s: any) => s.schemeCode === 'CHIKADIBIA' || s.schemeCode === 'NDMHS')?.tariffAmount ?? (requestedTier === 'PRIMARY' ? 0 : Math.round(hospitalFee * 0.65));
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE insurance_tariffs
+       SET service_tier = $1, pre_auth_rule = $2, copay_percentage = $3,
+           nhia_tariff = $4, esauhc_tariff = $5, mutual_tariff = $6,
+           scheme_tariffs = $7::jsonb, updated_at = NOW()
+       WHERE id = $8`,
+      requestedTier, newPreAuthRule, newCopay,
+      Number(derivedNhia), Number(derivedEsauhc), Number(derivedMutual),
+      JSON.stringify(updatedSchemes), id
+    );
 
     res.json({
       success: true,
-      message: `Synced ${allItems.length} Charge Master items into Insurance Tariffs (${createdCount} new, ${updatedCount} updated).`,
-      data: { syncedCount: allItems.length, createdCount, updatedCount },
+      message: `Updated "${row.service_name}" to ${requestedTier === 'PRIMARY' ? 'Primary (Capitated · Auto-Clear)' : 'Secondary (Prior Auth · 10% Co-Pay)'}.`,
+      data: {
+        id,
+        serviceTier: requestedTier,
+        preAuthRule: newPreAuthRule,
+        copayPercentage: newCopay,
+        schemeTariffs: updatedSchemes,
+      },
     });
   } catch (e) {
     next(e);
@@ -5407,7 +6085,7 @@ router.post('/tariffs/sync-charge-master', authMiddleware, async (_req: any, res
 router.post('/tariffs', authMiddleware, async (req: any, res, next) => {
   try {
     await ensureTariffTable();
-    const { category, serviceCode, serviceName, privateFee, nhiaTariff, esauhcTariff, mutualTariff, hmoTariff, schemeTariffs, preAuthRule, copayPercentage } = req.body;
+    const { category, serviceCode, serviceName, privateFee, hospitalFeeAmount, serviceTier, nhiaTariff, esauhcTariff, mutualTariff, hmoTariff, schemeTariffs, preAuthRule, copayPercentage } = req.body;
 
     if (!category || !serviceName) {
       return res.status(400).json({ message: 'Category and Service Name are required.' });
@@ -5415,26 +6093,33 @@ router.post('/tariffs', authMiddleware, async (req: any, res, next) => {
 
     const id = `TAR-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
     const code = (serviceCode && serviceCode.trim()) ? serviceCode.trim() : `${category.slice(0, 3).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const resolvedFee = Number(hospitalFeeAmount ?? privateFee ?? 0);
+    const resolvedTier: 'PRIMARY' | 'SECONDARY' =
+      serviceTier === 'PRIMARY' || serviceTier === 'SECONDARY'
+        ? serviceTier
+        : classifyHospitalServiceTier(category, serviceName, code, resolvedFee);
 
     const cleanSchemeTariffs = Array.isArray(schemeTariffs) ? schemeTariffs : [];
     const derivedNhia = cleanSchemeTariffs.find((s: any) => s.schemeCode === 'NHIA')?.tariffAmount ?? Number(nhiaTariff || 0);
     const derivedEsauhc = cleanSchemeTariffs.find((s: any) => s.schemeCode === 'ESAUHC')?.tariffAmount ?? Number(esauhcTariff || 0);
     const derivedMutual = cleanSchemeTariffs.find((s: any) => s.schemeCode === 'CHIKADIBIA' || s.schemeCode === 'NDMHS' || s.schemeCode === 'MUTUAL')?.tariffAmount ?? Number(mutualTariff || 0);
     const derivedHmo = cleanSchemeTariffs.find((s: any) => s.schemeCode?.includes('HMO') || s.schemeCode === 'HYGEIA' || s.schemeCode === 'PRIVATE_HMO')?.tariffAmount ?? Number(hmoTariff || 0);
+    const resolvedRule = preAuthRule || (resolvedTier === 'SECONDARY' ? 'Mandatory Prior Authorization' : 'Covered under Capitation');
+    const resolvedCopay = Number(copayPercentage !== undefined ? copayPercentage : (resolvedTier === 'SECONDARY' ? 10 : 0));
 
     await prisma.$executeRawUnsafe(`
-      INSERT INTO insurance_tariffs (id, category, service_code, service_name, private_fee, nhia_tariff, esauhc_tariff, mutual_tariff, hmo_tariff, scheme_tariffs, pre_auth_rule, copay_percentage, is_active)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, true)
-    `, id, category, code, serviceName, Number(privateFee || 0), Number(derivedNhia), Number(derivedEsauhc), Number(derivedMutual), Number(derivedHmo), JSON.stringify(cleanSchemeTariffs), preAuthRule || 'Covered under Primary Plan', Number(copayPercentage !== undefined ? copayPercentage : 10));
+      INSERT INTO insurance_tariffs (id, category, service_code, service_name, private_fee, nhia_tariff, esauhc_tariff, mutual_tariff, hmo_tariff, scheme_tariffs, pre_auth_rule, copay_percentage, service_tier, is_active)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, true)
+    `, id, category, code, serviceName, resolvedFee, Number(derivedNhia), Number(derivedEsauhc), Number(derivedMutual), Number(derivedHmo), JSON.stringify(cleanSchemeTariffs), resolvedRule, resolvedCopay, resolvedTier);
 
-    // Two-way reverse sync: propagate privateFee & HMO tariffs to Cashier Charge Master
+    // Two-way reverse sync: propagate Hospital Fee Amount & HMO tariffs to Cashier Charge Master
     import('./billing.js')
       .then(({ syncChargeMasterFromInsuranceTariff }) =>
         syncChargeMasterFromInsuranceTariff({
           code,
           name: serviceName,
           category,
-          basePrice: Number(privateFee || 0),
+          basePrice: resolvedFee,
           nhiaPrice: Number(derivedNhia),
           hmoPrice: Number(derivedHmo),
         })
@@ -5446,14 +6131,16 @@ router.post('/tariffs', authMiddleware, async (req: any, res, next) => {
       message: 'Tariff item created successfully in PostgreSQL',
       data: {
         id, category, serviceCode: code, serviceName,
-        privateFee: Number(privateFee || 0),
+        privateFee: resolvedFee,
+        hospitalFeeAmount: resolvedFee,
+        serviceTier: resolvedTier,
         nhiaTariff: Number(derivedNhia),
         esauhcTariff: Number(derivedEsauhc),
         mutualTariff: Number(derivedMutual),
         hmoTariff: Number(derivedHmo),
         schemeTariffs: cleanSchemeTariffs,
-        preAuthRule: preAuthRule || 'Covered under Primary Plan',
-        copayPercentage: Number(copayPercentage !== undefined ? copayPercentage : 10)
+        preAuthRule: resolvedRule,
+        copayPercentage: resolvedCopay,
       }
     });
   } catch (e: any) {
@@ -5469,7 +6156,13 @@ router.put('/tariffs/:id', authMiddleware, async (req: any, res, next) => {
   try {
     await ensureTariffTable();
     const { id } = req.params;
-    const { category, serviceCode, serviceName, privateFee, nhiaTariff, esauhcTariff, mutualTariff, hmoTariff, schemeTariffs, preAuthRule, copayPercentage } = req.body;
+    const { category, serviceCode, serviceName, privateFee, hospitalFeeAmount, serviceTier, nhiaTariff, esauhcTariff, mutualTariff, hmoTariff, schemeTariffs, preAuthRule, copayPercentage } = req.body;
+
+    const resolvedFee = Number(hospitalFeeAmount ?? privateFee ?? 0);
+    const resolvedTier: 'PRIMARY' | 'SECONDARY' =
+      serviceTier === 'PRIMARY' || serviceTier === 'SECONDARY'
+        ? serviceTier
+        : inferServiceTierFromRow({ category, service_code: serviceCode, service_name: serviceName, private_fee: resolvedFee, pre_auth_rule: preAuthRule });
 
     const cleanSchemeTariffs = Array.isArray(schemeTariffs) ? schemeTariffs : [];
     const derivedNhia = cleanSchemeTariffs.find((s: any) => s.schemeCode === 'NHIA')?.tariffAmount ?? Number(nhiaTariff || 0);
@@ -5479,9 +6172,9 @@ router.put('/tariffs/:id', authMiddleware, async (req: any, res, next) => {
 
     await prisma.$executeRawUnsafe(`
       UPDATE insurance_tariffs
-      SET category = $1, service_code = $2, service_name = $3, private_fee = $4, nhia_tariff = $5, esauhc_tariff = $6, mutual_tariff = $7, hmo_tariff = $8, scheme_tariffs = $9::jsonb, pre_auth_rule = $10, copay_percentage = $11, updated_at = NOW()
-      WHERE id = $12
-    `, category, serviceCode, serviceName, Number(privateFee || 0), Number(derivedNhia), Number(derivedEsauhc), Number(derivedMutual), Number(derivedHmo), JSON.stringify(cleanSchemeTariffs), preAuthRule, Number(copayPercentage !== undefined ? copayPercentage : 10), id);
+      SET category = $1, service_code = $2, service_name = $3, private_fee = $4, nhia_tariff = $5, esauhc_tariff = $6, mutual_tariff = $7, hmo_tariff = $8, scheme_tariffs = $9::jsonb, pre_auth_rule = $10, copay_percentage = $11, service_tier = $12, updated_at = NOW()
+      WHERE id = $13
+    `, category, serviceCode, serviceName, resolvedFee, Number(derivedNhia), Number(derivedEsauhc), Number(derivedMutual), Number(derivedHmo), JSON.stringify(cleanSchemeTariffs), preAuthRule, Number(copayPercentage !== undefined ? copayPercentage : 10), resolvedTier, id);
 
     // Two-way reverse sync: update matching Cashier Charge Master item
     import('./billing.js')
@@ -5490,7 +6183,7 @@ router.put('/tariffs/:id', authMiddleware, async (req: any, res, next) => {
           code: serviceCode,
           name: serviceName,
           category,
-          basePrice: Number(privateFee || 0),
+          basePrice: resolvedFee,
           nhiaPrice: Number(derivedNhia),
           hmoPrice: Number(derivedHmo),
         })
@@ -5500,7 +6193,7 @@ router.put('/tariffs/:id', authMiddleware, async (req: any, res, next) => {
     res.json({
       success: true,
       message: 'Tariff updated successfully in PostgreSQL',
-      data: { id, category, serviceCode, serviceName, privateFee, nhiaTariff: derivedNhia, esauhcTariff: derivedEsauhc, mutualTariff: derivedMutual, hmoTariff: derivedHmo, schemeTariffs: cleanSchemeTariffs, preAuthRule, copayPercentage }
+      data: { id, category, serviceCode, serviceName, privateFee: resolvedFee, hospitalFeeAmount: resolvedFee, serviceTier: resolvedTier, nhiaTariff: derivedNhia, esauhcTariff: derivedEsauhc, mutualTariff: derivedMutual, hmoTariff: derivedHmo, schemeTariffs: cleanSchemeTariffs, preAuthRule, copayPercentage }
     });
   } catch (e: any) {
     if (e.message?.includes('duplicate key') || e.message?.includes('unique constraint') || e.code === '23505') {
@@ -5546,5 +6239,157 @@ export function resetInsuranceMemoryState() {
 if (isHardResetActive()) {
   resetInsuranceMemoryState();
 }
+
+// ── PATCH /api/insurance/clients/:id/status ──────────────────────────────────
+// Changes enrollee status on both Insurance Policy & Patient (MPI), and sends Notification + Direct Message to all Record Officers
+router.patch('/clients/:id/status', authMiddleware, async (req: any, res, next) => {
+  try {
+    const policyId = req.params.id;
+    const allowedStatuses = ['ACTIVE', 'INACTIVE', 'DECEASED', 'TRANSFERRED', 'SUSPENDED'];
+    const newStatus = String(req.body?.status || '').trim().toUpperCase();
+    const reason = String(req.body?.reason || '').trim();
+
+    if (!allowedStatuses.includes(newStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid status. Allowed values: ${allowedStatuses.join(', ')}`,
+      });
+    }
+
+    const policy = await prisma.patientInsurancePolicy.findUnique({
+      where: { id: policyId },
+      include: {
+        patient: true,
+        provider: true,
+      },
+    });
+
+    if (!policy) {
+      return res.status(404).json({ success: false, message: 'Insurance enrollee policy not found' });
+    }
+
+    const previousStatus = (policy.patient?.status && policy.patient.status !== 'ACTIVE')
+      ? policy.patient.status
+      : (policy.isActive ? 'ACTIVE' : 'SUSPENDED');
+
+    // 1. Update Insurance Policy active flag
+    const updatedPolicy = await prisma.patientInsurancePolicy.update({
+      where: { id: policyId },
+      data: { isActive: newStatus === 'ACTIVE' },
+    });
+
+    // 2. Sync status directly to the Patient (MPI) record
+    if (policy.patientId) {
+      await prisma.patient.update({
+        where: { id: policy.patientId },
+        data: {
+          status: newStatus,
+          isActive: newStatus === 'ACTIVE',
+        },
+      }).catch((e) => console.error('[Insurance] Failed to sync status to MPI Patient:', e));
+    }
+
+    const patName = policy.patient
+      ? `${policy.patient.firstName || ''} ${policy.patient.lastName || ''}`.trim()
+      : 'Insurance Enrollee';
+    const patFolderNo = policy.patient?.patientNumber || policy.membershipNumber || 'N/A';
+    const schemeName = policy.provider?.name || 'Health Insurance';
+
+    // Resolve Insurance Officer (sender)
+    const reqUser: any = req.user || {};
+    let senderStaff = reqUser.userId
+      ? await prisma.staff.findFirst({ where: { userId: String(reqUser.userId) } }).catch(() => null)
+      : null;
+    if (!senderStaff) {
+      senderStaff = await prisma.staff.findFirst({ orderBy: { createdAt: 'asc' } }).catch(() => null);
+    }
+    const officerName = senderStaff
+      ? `${senderStaff.firstName || ''} ${senderStaff.lastName || ''}`.trim()
+      : (reqUser.username || 'Insurance Officer');
+
+    const statusLabel = newStatus.charAt(0) + newStatus.slice(1).toLowerCase();
+    const alertBody =
+      `Insurance Status Update (${schemeName}): Enrollee ${patName} (${patFolderNo}) has been marked as ${newStatus} ` +
+      `(previously ${previousStatus}) by ${officerName}.${reason ? ` Reason: ${reason}` : ''} Patient MPI status has been updated automatically.`;
+
+    // 3. Create Notification (ClinicalAlert — appears in Notifications Bell with patient name & folder number)
+    if (policy.patientId) {
+      await prisma.clinicalAlert.create({
+        data: {
+          patientId: policy.patientId,
+          message: alertBody,
+          severity: newStatus === 'DECEASED' || newStatus === 'SUSPENDED' ? 'HIGH' : 'MEDIUM',
+          isActive: true,
+        },
+      }).catch(() => {});
+    }
+
+    // 4. Send Direct Message to ALL Record Officers / Receptionists
+    let notifiedRecordsCount = 0;
+    try {
+      const allStaff = await prisma.staff.findMany({
+        include: { user: { select: { role: true, isActive: true } } },
+      });
+      const recordOfficers = allStaff.filter((st) => {
+        if (st.user && st.user.isActive === false) return false;
+        const hay = `${st.user?.role || ''} ${st.designation || ''} ${st.department || ''}`.toLowerCase();
+        return /(record|recept|front\s*desk|him|mpi)/.test(hay);
+      });
+
+      if (senderStaff && recordOfficers.length > 0) {
+        const msgPromises = recordOfficers
+          .filter((rec) => rec.id !== senderStaff!.id)
+          .map((rec) =>
+            prisma.clinicalMessage.create({
+              data: {
+                senderId: senderStaff!.id,
+                recipientId: rec.id,
+                patientId: policy.patientId || null,
+                body: `📢 [INSURANCE DEPT → RECORDS NOTICE] ${alertBody}`,
+                priority: newStatus === 'DECEASED' ? 'URGENT' : 'HIGH',
+                isRead: false,
+              },
+            }).catch(() => null)
+          );
+        const sent = await Promise.all(msgPromises);
+        notifiedRecordsCount = sent.filter(Boolean).length;
+      }
+    } catch (msgErr) {
+      console.error('[Insurance] Failed to message Record Officers:', msgErr);
+    }
+
+    // 5. Audit log
+    await prisma.auditLog.create({
+      data: {
+        userId: reqUser.userId || null,
+        action: 'INSURANCE_ENROLLEE_STATUS_CHANGED',
+        resourceType: 'PatientInsurancePolicy',
+        resourceId: policyId,
+        changes: {
+          patientId: policy.patientId,
+          patientName: patName,
+          patientNumber: patFolderNo,
+          previousStatus,
+          newStatus,
+          reason,
+          changedBy: officerName,
+          notifiedRecordsCount,
+        },
+      },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: `${patName} (${patFolderNo}) status updated to ${statusLabel} across Insurance & Patient MPI. Notified ${notifiedRecordsCount} Record Officer(s).`,
+      data: {
+        ...updatedPolicy,
+        patientStatus: newStatus,
+        notifiedRecordsCount,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 export default router;

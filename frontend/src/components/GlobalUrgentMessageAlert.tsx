@@ -126,6 +126,34 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const isPollingRef = useRef(false);
 
+  const ackStorageKey = user?.id ? `hms_urgent_msg_ack_${user.id}` : '';
+
+  // Hydrate permanently acknowledged urgent message IDs for the logged-in user (survives logout/login & refresh)
+  useEffect(() => {
+    seenMsgIdsRef.current = new Set();
+    if (!ackStorageKey) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(ackStorageKey) || '[]');
+      if (Array.isArray(saved)) {
+        saved.forEach((id) => seenMsgIdsRef.current.add(String(id)));
+      }
+    } catch {}
+  }, [ackStorageKey]);
+
+  const persistAcknowledgedMsg = useCallback((msg: UrgentMessagePayload | null) => {
+    if (!msg) return;
+    seenMsgIdsRef.current.add(String(msg.id));
+    if (ackStorageKey) {
+      try {
+        localStorage.setItem(ackStorageKey, JSON.stringify(Array.from(seenMsgIdsRef.current).slice(-300)));
+      } catch {}
+    }
+    // Also mark the direct message conversation as read on the backend so it stays acknowledged across ALL laptops/browsers
+    if (!msg.isGroup && msg.senderId) {
+      api.post(`/notifications/direct-messages/read/${encodeURIComponent(msg.senderId)}`).catch(() => {});
+    }
+  }, [ackStorageKey]);
+
   // Stop alarm when muted or closed
   useEffect(() => {
     if (isMuted && activeUrgentMsg) {
@@ -146,6 +174,15 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
     isPollingRef.current = true;
 
     try {
+      const URGENT_POPUP_WINDOW_MS = 4 * 60 * 60 * 1000; // 4-hour live emergency window (night-shift safe)
+      const isWithinLiveWindow = (ts?: string) => {
+        if (!ts) return false;
+        const msgTime = new Date(ts).getTime();
+        if (Number.isNaN(msgTime)) return false;
+        const ageMs = Date.now() - msgTime;
+        return ageMs >= -60_000 && ageMs <= URGENT_POPUP_WINDOW_MS;
+      };
+
       // 1. Check Direct Messages
       const dmRes = await api.get('/notifications/direct-messages/summary').catch(() => null);
       if (dmRes?.data?.success && Array.isArray(dmRes.data.data)) {
@@ -159,13 +196,22 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
         );
 
         if (incomingUrgent.length > 0) {
-          const latest = incomingUrgent[incomingUrgent.length - 1];
-          seenMsgIdsRef.current.add(latest.id);
-          setActiveUrgentMsg({ ...latest, isGroup: false });
-          setIsMuted(false);
-          alarmInstance.start();
-          isPollingRef.current = false;
-          return;
+          // Silently skip expired urgent messages (>4h old — they remain in Messages history)
+          const recentUrgent = incomingUrgent.filter(m => {
+            if (isWithinLiveWindow(m.timestamp)) return true;
+            seenMsgIdsRef.current.add(m.id);
+            return false;
+          });
+
+          if (recentUrgent.length > 0) {
+            const latest = recentUrgent[recentUrgent.length - 1];
+            seenMsgIdsRef.current.add(latest.id);
+            setActiveUrgentMsg({ ...latest, isGroup: false });
+            setIsMuted(false);
+            alarmInstance.start();
+            isPollingRef.current = false;
+            return;
+          }
         }
       }
 
@@ -182,18 +228,18 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
         );
 
         if (groupUrgent.length > 0) {
-          const latest = groupUrgent[groupUrgent.length - 1];
-          // Only pop up if created within the last 2 hours to avoid ancient backlog
-          const msgTime = new Date(latest.timestamp).getTime();
-          const isRecent = Date.now() - msgTime < 2 * 60 * 60 * 1000;
+          const recentGroup = groupUrgent.filter(m => {
+            if (isWithinLiveWindow(m.timestamp)) return true;
+            seenMsgIdsRef.current.add(m.id);
+            return false;
+          });
 
-          if (isRecent) {
+          if (recentGroup.length > 0) {
+            const latest = recentGroup[recentGroup.length - 1];
             seenMsgIdsRef.current.add(latest.id);
             setActiveUrgentMsg({ ...latest, isGroup: true });
             setIsMuted(false);
             alarmInstance.start();
-          } else {
-            seenMsgIdsRef.current.add(latest.id);
           }
         }
       }
@@ -213,9 +259,7 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
   // ── Dismiss or Acknowledge Dialog ──────────────────────────────────────────
   const handleDismiss = () => {
     alarmInstance.stop();
-    if (activeUrgentMsg) {
-      seenMsgIdsRef.current.add(activeUrgentMsg.id);
-    }
+    persistAcknowledgedMsg(activeUrgentMsg);
     setActiveUrgentMsg(null);
   };
 
@@ -223,7 +267,7 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
   const handleOpenMessages = () => {
     alarmInstance.stop();
     if (activeUrgentMsg) {
-      seenMsgIdsRef.current.add(activeUrgentMsg.id);
+      persistAcknowledgedMsg(activeUrgentMsg);
       const targetPayload = {
         targetUserId: activeUrgentMsg.isGroup ? null : activeUrgentMsg.senderId,
         isGroup: Boolean(activeUrgentMsg.isGroup)
@@ -244,7 +288,13 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
 
   const formattedTime = (() => {
     try {
-      return new Date(activeUrgentMsg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      const d = new Date(activeUrgentMsg.timestamp);
+      if (Number.isNaN(d.getTime())) return 'Just now';
+      const dateStr = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+      const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      const diffMins = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
+      const rel = diffMins < 1 ? 'Just now' : diffMins < 60 ? `${diffMins}m ago` : `${Math.floor(diffMins / 60)}h ${diffMins % 60}m ago`;
+      return `${dateStr} · ${timeStr} (${rel})`;
     } catch {
       return 'Just now';
     }
@@ -276,18 +326,20 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
         sx={{
           bgcolor: '#dc2626',
           color: '#ffffff',
-          px: 3,
+          px: 2.5,
           py: 2,
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'space-between'
+          justifyContent: 'space-between',
+          gap: 1.5,
         }}
       >
-        <Stack direction="row" spacing={1.5} alignItems="center">
+        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
           <Box
             sx={{
               width: 40,
               height: 40,
+              flexShrink: 0,
               borderRadius: '50%',
               bgcolor: '#ffffff',
               color: '#dc2626',
@@ -305,8 +357,8 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
           >
             <WarningAmber sx={{ fontSize: 26, fontWeight: 900 }} />
           </Box>
-          <Box>
-            <Typography variant="h6" sx={{ fontWeight: 900, fontSize: '1.05rem', letterSpacing: '0.02em', lineHeight: 1.2 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="h6" sx={{ fontWeight: 900, fontSize: '0.98rem', letterSpacing: '0.01em', lineHeight: 1.2 }}>
               URGENT CLINICAL MESSAGE AWAITING YOU
             </Typography>
             <Typography variant="caption" sx={{ color: '#fee2e2', fontWeight: 600 }}>
@@ -315,7 +367,7 @@ export const GlobalUrgentMessageAlert: React.FC = () => {
           </Box>
         </Stack>
 
-        <Stack direction="row" spacing={0.5} alignItems="center">
+        <Stack direction="row" spacing={0.5} alignItems="center" sx={{ flexShrink: 0 }}>
           <Tooltip title={isMuted ? 'Unmute alert tone' : 'Mute alarm'}>
             <IconButton
               size="small"

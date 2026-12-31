@@ -9,7 +9,7 @@ import {
   ToggleButton, ToggleButtonGroup, Autocomplete, Checkbox, TablePagination,
 } from '@mui/material';
 import {
-  Add, Search, Bed, Close, LocalPharmacy, Receipt, Biotech,
+  Add, Search, Bed, Close, LocalPharmacy, MonitorHeart, Receipt, Biotech,
   Notifications, Assignment, CheckCircle, Warning, PlayArrow,
   HourglassEmpty, AccountCircle, Settings, LocalHospital, SwapHoriz,
   BabyChangingStation, TrendingUp, VolumeUp, HelpOutline, CalendarMonth, Delete, Edit, DeleteOutline,
@@ -19,6 +19,9 @@ import {
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
+import { extractPatientAgeAndWeight } from '../utils/patientDemographics';
+import { ClinicalChartsHubDialog, ClinicalChartTabKey } from '../components/ClinicalChartsHub';
 import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
@@ -349,6 +352,7 @@ const KpiCard = ({ icon, label, value, color, subtitle }: {
 );
 
 const NursingDashboard = () => {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -543,8 +547,25 @@ const NursingDashboard = () => {
   const [assignForm, setAssignForm] = useState<{ patientId: string; patientIds: string[]; staffId: string; notes: string }>({ patientId: '', patientIds: [], staffId: '', notes: '' });
   const [handoverForm, setHandoverForm] = useState<{ outgoingNurseId: string; incomingNurseId: string; incomingNurseIds: string[]; patientId: string; condition: string; outstandingTasks: string; medicationsDue: string; scheduledMedsList: string[]; pendingInvestigations: string; clinicalConcerns: string }>({ outgoingNurseId: '', incomingNurseId: '', incomingNurseIds: [], patientId: '', condition: '', outstandingTasks: '', medicationsDue: '', scheduledMedsList: [], pendingInvestigations: '', clinicalConcerns: '' });
   const [taskForm, setTaskForm] = useState({ patientId: '', description: '', priority: 'ROUTINE', assignedNurseId: '', dueDate: new Date().toISOString().slice(0, 16) });
-  const [triageForm, setTriageForm] = useState({
-    patientId: '', systolic: 120, diastolic: 80, temperature: 37.0, pulseRate: 80, respiratoryRate: 16, spo2: 98, weight: '', height: '',
+  const [triageForm, setTriageForm] = useState<{
+    patientId: string;
+    systolic: string | number;
+    diastolic: string | number;
+    temperature: string | number;
+    pulseRate: string | number;
+    respiratoryRate: string | number;
+    spo2: string | number;
+    weight: string;
+    height: string;
+    presentingComplaints: string;
+    painScore: number;
+    consciousnessLevel: string;
+    mobility: string;
+    hydration: string;
+    nutrition: string;
+    priority: string;
+  }>({
+    patientId: '', systolic: '', diastolic: '', temperature: '', pulseRate: '', respiratoryRate: '', spo2: '', weight: '', height: '',
     presentingComplaints: '', painScore: 0, consciousnessLevel: 'ALERT', mobility: 'WALKING', hydration: 'GOOD', nutrition: 'GOOD', priority: 'STANDARD'
   });
   const [emarForm, setEmarForm] = useState({ patientId: '', medicationName: '', dosage: '', route: 'Oral', site: '', status: 'ADMINISTERED', omittedReason: '', notes: '', scheduledTime: new Date().toISOString().slice(0, 16) });
@@ -604,6 +625,7 @@ const NursingDashboard = () => {
   });
 
   const [selectedPatient, setSelectedPatient] = useState<any>(null);
+  const [vitalsChartTarget, setVitalsChartTarget] = useState<{ id: string; name: string; patientNumber?: string; unit?: string; defaultTab?: ClinicalChartTabKey } | null>(null);
   const [bedsData, setBedsData] = useState<any[]>([]);
   const [bedsSummary, setBedsSummary] = useState<any>({ total: 0, occupied: 0, available: 0, cleaning: 0, maintenance: 0 });
   const [bedsWards, setBedsWards] = useState<any[]>([]);
@@ -800,26 +822,33 @@ const NursingDashboard = () => {
       const createdWardId = resWard.data?.id;
 
       if (isEmergency) {
-        await api.post('/emergency/beds/bulk-generate', {
-          resusCount: wardForm.resusCount,
-          trolleyCount: wardForm.trolleyCount,
-          chairCount: wardForm.chairCount,
-        });
-        fetchEmergencyBeds();
-      } else if (isLabour) {
-        await api.post('/ipd/labour-beds/bulk-generate', {
-          wardId: createdWardId,
-          firstStageCount: wardForm.firstStageCount,
-          deliverySuiteCount: wardForm.deliverySuiteCount,
-          recoveryCount: wardForm.recoveryCount,
-        });
+        try {
+          await api.post('/emergency/beds/bulk-generate', {
+            resusCount: wardForm.resusCount,
+            trolleyCount: wardForm.trolleyCount,
+            chairCount: wardForm.chairCount,
+          });
+          fetchEmergencyBeds();
+        } catch (subErr) {
+          console.warn('Non-fatal emergency spot sync warning:', subErr);
+        }
+      } else if (isLabour && createdWardId) {
+        try {
+          await api.post('/ipd/labour-beds/bulk-generate', {
+            wardId: createdWardId,
+            firstStageCount: wardForm.firstStageCount,
+            deliverySuiteCount: wardForm.deliverySuiteCount,
+            recoveryCount: wardForm.recoveryCount,
+          });
+        } catch (subErr) {
+          console.warn('Non-fatal labour spot sync warning:', subErr);
+        }
       }
 
-      enqueueSnackbar('Ward created successfully', { variant: 'success' });
+      enqueueSnackbar(`Ward created with ${finalCapacity} bed(s)`, { variant: 'success' });
       setAddWardModalOpen(false);
       setWardForm({ name: '', wardCategory: 'GENERAL', type: 'GENERAL', capacity: 10, description: '', color: '#3f51b5', resusCount: 2, trolleyCount: 10, chairCount: 4, firstStageCount: 4, deliverySuiteCount: 3, recoveryCount: 2 });
-      fetchWards();
-      fetchBedsData();
+      await Promise.all([fetchWards(), fetchBedsData()]);
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.message || 'Failed to create ward', { variant: 'error' });
     }
@@ -868,7 +897,7 @@ const NursingDashboard = () => {
       name: ward.name || '',
       wardCategory: ward.wardCategory || 'GENERAL',
       type: ward.type || ward.wardCategory || 'GENERAL',
-      capacity: isEmergency ? (resus + trolley + chair) : isLabour ? (firstStage + deliverySuite + recovery) : (ward.capacity || 10),
+      capacity: isEmergency ? (resus + trolley + chair) : isLabour ? (firstStage + deliverySuite + recovery) : (Number(ward.totalBeds || ward.capacity) || 10),
       description: ward.description || '',
       color: ward.color || '#3f51b5',
       resusCount: resus,
@@ -890,36 +919,44 @@ const NursingDashboard = () => {
         ? (Number(wardForm.resusCount || 0) + Number(wardForm.trolleyCount || 0) + Number(wardForm.chairCount || 0))
         : isLabour
         ? (Number(wardForm.firstStageCount || 0) + Number(wardForm.deliverySuiteCount || 0) + Number(wardForm.recoveryCount || 0))
-        : wardForm.capacity;
+        : Math.max(0, Number(wardForm.capacity || 0));
 
       const payload = {
         ...wardForm,
         capacity: finalCapacity,
       };
 
-      await api.put(`/wards/${selectedWard.id}`, payload);
+      const res = await api.put(`/wards/${selectedWard.id}`, payload);
 
       if (isEmergency) {
-        await api.post('/emergency/beds/bulk-generate', {
-          resusCount: wardForm.resusCount,
-          trolleyCount: wardForm.trolleyCount,
-          chairCount: wardForm.chairCount,
-        });
-        fetchEmergencyBeds();
+        try {
+          await api.post('/emergency/beds/bulk-generate', {
+            resusCount: wardForm.resusCount,
+            trolleyCount: wardForm.trolleyCount,
+            chairCount: wardForm.chairCount,
+          });
+          fetchEmergencyBeds();
+        } catch (subErr) {
+          console.warn('Non-fatal emergency spot sync warning:', subErr);
+        }
       } else if (isLabour) {
-        await api.post('/ipd/labour-beds/bulk-generate', {
-          wardId: selectedWard.id,
-          firstStageCount: wardForm.firstStageCount,
-          deliverySuiteCount: wardForm.deliverySuiteCount,
-          recoveryCount: wardForm.recoveryCount,
-        });
+        try {
+          await api.post('/ipd/labour-beds/bulk-generate', {
+            wardId: selectedWard.id,
+            firstStageCount: wardForm.firstStageCount,
+            deliverySuiteCount: wardForm.deliverySuiteCount,
+            recoveryCount: wardForm.recoveryCount,
+          });
+        } catch (subErr) {
+          console.warn('Non-fatal labour spot sync warning:', subErr);
+        }
       }
 
-      enqueueSnackbar('Ward updated successfully', { variant: 'success' });
+      const syncedBeds = res.data?.totalBeds ?? res.data?.beds?.length ?? finalCapacity;
+      enqueueSnackbar(`Ward "${wardForm.name}" updated — ${syncedBeds} live bed(s) active`, { variant: 'success' });
       setEditWardModalOpen(false);
       setSelectedWard(null);
-      fetchWards();
-      fetchBedsData();
+      await Promise.all([fetchWards(), fetchBedsData()]);
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.message || 'Failed to update ward', { variant: 'error' });
     }
@@ -930,7 +967,7 @@ const NursingDashboard = () => {
     try {
       await api.delete(`/wards/${wardId}`);
       enqueueSnackbar(`Ward "${wardName}" deleted`, { variant: 'info' });
-      fetchWards();
+      await Promise.all([fetchWards(), fetchBedsData()]);
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.message || 'Failed to delete ward', { variant: 'error' });
     }
@@ -1311,31 +1348,40 @@ const NursingDashboard = () => {
     enqueueSnackbar('Clinical Assistant generated structured SBAR Handover summary', { variant: 'info' });
   };
 
-  // NEWS2 Clinical Risk Calculator
+  // NEWS2 Clinical Risk Calculator (ignores blank fields until nurse enters measured vitals)
   const calculateNews2Score = (triage: typeof triageForm) => {
     let score = 0;
-    if (triage.respiratoryRate <= 8 || triage.respiratoryRate >= 25) score += 3;
-    else if (triage.respiratoryRate >= 21) score += 2;
-    else if (triage.respiratoryRate >= 9 && triage.respiratoryRate <= 11) score += 1;
-
-    if (triage.spo2 <= 91) score += 3;
-    else if (triage.spo2 <= 93) score += 2;
-    else if (triage.spo2 <= 95) score += 1;
-
-    if (triage.systolic <= 90 || triage.systolic >= 220) score += 3;
-    else if (triage.systolic <= 100) score += 2;
-    else if (triage.systolic <= 110) score += 1;
-
-    if (triage.pulseRate <= 40 || triage.pulseRate >= 131) score += 3;
-    else if (triage.pulseRate >= 111) score += 2;
-    else if (triage.pulseRate >= 91 || triage.pulseRate <= 50) score += 1;
-
-    if (triage.consciousnessLevel !== 'ALERT') score += 3;
-
-    if (triage.temperature <= 35.0) score += 3;
-    else if (triage.temperature >= 39.1) score += 2;
-    else if (triage.temperature <= 36.0 || triage.temperature >= 38.1) score += 1;
-
+    const rr = Number(triage.respiratoryRate);
+    const sp = Number(triage.spo2);
+    const sys = Number(triage.systolic);
+    const hr = Number(triage.pulseRate);
+    const tmp = Number(triage.temperature);
+    if (String(triage.respiratoryRate).trim() !== '' && !Number.isNaN(rr)) {
+      if (rr <= 8 || rr >= 25) score += 3;
+      else if (rr >= 21) score += 2;
+      else if (rr >= 9 && rr <= 11) score += 1;
+    }
+    if (String(triage.spo2).trim() !== '' && !Number.isNaN(sp)) {
+      if (sp <= 91) score += 3;
+      else if (sp <= 93) score += 2;
+      else if (sp <= 95) score += 1;
+    }
+    if (String(triage.systolic).trim() !== '' && !Number.isNaN(sys)) {
+      if (sys <= 90 || sys >= 220) score += 3;
+      else if (sys <= 100) score += 2;
+      else if (sys <= 110) score += 1;
+    }
+    if (String(triage.pulseRate).trim() !== '' && !Number.isNaN(hr)) {
+      if (hr <= 40 || hr >= 131) score += 3;
+      else if (hr >= 111) score += 2;
+      else if (hr >= 91 || hr <= 50) score += 1;
+    }
+    if (triage.consciousnessLevel && triage.consciousnessLevel !== 'ALERT') score += 3;
+    if (String(triage.temperature).trim() !== '' && !Number.isNaN(tmp)) {
+      if (tmp <= 35.0) score += 3;
+      else if (tmp >= 39.1) score += 2;
+      else if (tmp <= 36.0 || tmp >= 38.1) score += 1;
+    }
     return score;
   };
 
@@ -1456,39 +1502,29 @@ const NursingDashboard = () => {
         patientId: bedAssignPatientId,
         clinicalCondition: bedAssignCondition,
       });
-      enqueueSnackbar(`Patient successfully assigned to Bed ${selectedBed.number} in ${selectedBed.wardName}`, { variant: 'success' });
-      setBedAssignDialogOpen(false);
-      setBedDetailOpen(false);
-      setBedAssignPatientId('');
-      setBedAssignCondition('STABLE');
-      setSelectedBed(null);
-      fetchBedsData();
-    } catch (err: any) {
-      // Fallback for expectant transfers or synthetic patients: update local bed state
-      setBedsData((prev: any[]) => prev.map((b: any) => {
-        if (b.id === selectedBed.id) {
-          return {
-            ...b,
-            status: 'OCCUPIED',
-            patient: {
-              id: bedAssignPatientId,
-              firstName: 'GREGORY',
-              lastName: 'CHISOM',
-              patientNumber: '0TZW9',
-              mrn: '0TZW9',
-              gender: 'MALE',
-              status: 'ADMITTED'
+
+      // Clear any local expectant transfer cache for this patient so they never reappear as awaiting
+      for (const key of ['theatre_expectant_transfers', 'expectant_inpatients']) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              localStorage.setItem(key, JSON.stringify(parsed.filter((item: any) => item?.id !== bedAssignPatientId)));
             }
-          };
-        }
-        return b;
-      }));
+          }
+        } catch {}
+      }
+
       enqueueSnackbar(`Patient successfully assigned to Bed ${selectedBed.number} in ${selectedBed.wardName}`, { variant: 'success' });
       setBedAssignDialogOpen(false);
       setBedDetailOpen(false);
       setBedAssignPatientId('');
       setBedAssignCondition('STABLE');
       setSelectedBed(null);
+      await Promise.all([fetchBedsData(), fetchDashboardData(true)]);
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to assign patient to bed', { variant: 'error' });
     } finally {
       setBedAssignLoading(false);
     }
@@ -1764,6 +1800,21 @@ const NursingDashboard = () => {
   };
 
   const handleTriageSubmit = async () => {
+    if (!triageForm.patientId) {
+      enqueueSnackbar('Please select a patient first.', { variant: 'warning' });
+      return;
+    }
+    if (
+      String(triageForm.systolic).trim() === '' ||
+      String(triageForm.diastolic).trim() === '' ||
+      String(triageForm.temperature).trim() === '' ||
+      String(triageForm.pulseRate).trim() === '' ||
+      String(triageForm.respiratoryRate).trim() === '' ||
+      String(triageForm.spo2).trim() === ''
+    ) {
+      enqueueSnackbar('Please enter all required vital signs (BP, Temp, Pulse, Resp Rate, SpO2).', { variant: 'warning' });
+      return;
+    }
     if (triageForm.weight && (Number(triageForm.weight) <= 0 || Number(triageForm.weight) > 250)) {
       enqueueSnackbar('⚠️ Weight measurement is invalid or exceeds normal maximum (max 250 kg)', { variant: 'warning' });
       return;
@@ -1783,7 +1834,8 @@ const NursingDashboard = () => {
         spo2: Number(triageForm.spo2),
         weight: triageForm.weight ? Number(triageForm.weight) : null,
         height: triageForm.height ? Number(triageForm.height) : null,
-        painScore: Number(triageForm.painScore),
+        presentingComplaints: 'Routine Nursing Triage Vitals',
+        painScore: 0,
         createdById: dashboardData?.staffId || 'system-nurse'
       };
 
@@ -2475,15 +2527,46 @@ const NursingDashboard = () => {
                     const p = visit.patient;
                     const vitals = p?.triageRecords && p.triageRecords.length > 0 ? p.triageRecords[0] : null;
                     return (
-                    <TableRow key={visit.id}>
+                    <TableRow
+                      key={visit.id}
+                      hover
+                      onClick={() => p?.id && setVitalsChartTarget({
+                        id: p.id,
+                        name: `${p.firstName || ''} ${p.lastName || ''}`.trim(),
+                        patientNumber: p.patientNumber,
+                        unit: 'OUTPATIENT',
+                        defaultTab: 'vitals',
+                      })}
+                      sx={{ cursor: 'pointer' }}
+                    >
                       <TableCell sx={{ fontWeight: 'bold' }}>{`TRG-0${idx + 1}`}</TableCell>
-                      <TableCell>{`${p?.firstName || ''} ${p?.lastName || ''}`}</TableCell>
+                      <TableCell>
+                        <Typography variant="body2" sx={{ fontWeight: 800, color: '#0f172a' }}>
+                          {`${p?.firstName || ''} ${p?.lastName || ''}`}
+                        </Typography>
+                        {(() => {
+                          const aw = extractPatientAgeAndWeight({
+                            birthDate: p?.birthDate,
+                            weight: vitals?.weight,
+                            triageRecords: p?.triageRecords,
+                          });
+                          return (
+                            <Stack direction="row" spacing={0.5} sx={{ mt: 0.3, mb: 0.2 }} flexWrap="wrap">
+                              <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700, bgcolor: '#ede9fe', color: '#5b21b6' }} />
+                              <Chip size="small" label={`Wt: ${aw.weightLabel}`} sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700, bgcolor: aw.weightKg ? '#dcfce7' : '#fef3c7', color: aw.weightKg ? '#166534' : '#92400e' }} />
+                            </Stack>
+                          );
+                        })()}
+                        <Typography variant="caption" color="primary" sx={{ display: 'block', fontSize: '0.68rem', fontWeight: 600 }}>
+                          Tap row to view Vital Signs Chart
+                        </Typography>
+                      </TableCell>
                       <TableCell>
                         {vitals ? (
                           <Typography variant="caption" sx={{ display: 'block', lineHeight: 1.2 }}>
                             BP: {vitals.systolic}/{vitals.diastolic} mmHg<br/>
                             HR: {vitals.pulseRate} bpm · Temp: {vitals.temperature}°C<br/>
-                            SpO2: {vitals.spo2}%
+                            SpO2: {vitals.spo2}%{vitals.weight ? ` · Wt: ${vitals.weight} kg` : ''}
                           </Typography>
                         ) : (
                           <Typography variant="caption" color="text.secondary">No vitals recorded</Typography>
@@ -2492,42 +2575,45 @@ const NursingDashboard = () => {
                       <TableCell>
                         {visit.consultationService?.name || (visit.visitType === 'OUTPATIENT' ? 'OPD Consultation' : visit.visitType ? `${visit.visitType} Consultation` : 'OPD Consultation')}
                       </TableCell>
-                      <TableCell>
+                      <TableCell onClick={(e) => e.stopPropagation()}>
                         <Stack direction="row" spacing={1}>
                           <IconButton size="small" color="primary" onClick={() => announcePatientCall(p, 'Triage Room 1')}>
                             <VolumeUp />
                           </IconButton>
                           <Button size="small" variant="outlined" onClick={() => {
-                            if (vitals) {
-                              setTriageForm(prev => ({
-                                ...prev,
-                                patientId: p.id,
-                                systolic: vitals.systolic || 120,
-                                diastolic: vitals.diastolic || 80,
-                                temperature: vitals.temperature || 37.0,
-                                pulseRate: vitals.pulseRate || 80,
-                                respiratoryRate: vitals.respiratoryRate || 16,
-                                spo2: vitals.spo2 || 98,
-                                weight: vitals.weight || '',
-                                height: vitals.height || '',
-                                presentingComplaints: vitals.presentingComplaints || '',
-                                painScore: vitals.painScore || 0,
-                                consciousnessLevel: vitals.consciousnessLevel || 'ALERT',
-                                mobility: vitals.mobility || 'WALKING',
-                                hydration: vitals.hydration || 'GOOD',
-                                nutrition: vitals.nutrition || 'GOOD',
-                                priority: vitals.priority || 'STANDARD'
-                              }));
-                            } else {
-                              setTriageForm(prev => ({
-                                ...prev,
-                                patientId: p.id,
-                              }));
-                            }
+                            // Always open blank vitals inputs so nurses type actual measured figures (never pre-fill old/default numbers)
+                            setTriageForm({
+                              patientId: p.id,
+                              systolic: '',
+                              diastolic: '',
+                              temperature: '',
+                              pulseRate: '',
+                              respiratoryRate: '',
+                              spo2: '',
+                              weight: '',
+                              height: '',
+                              presentingComplaints: '',
+                              painScore: 0,
+                              consciousnessLevel: 'ALERT',
+                              mobility: 'WALKING',
+                              hydration: 'GOOD',
+                              nutrition: 'GOOD',
+                              priority: 'STANDARD',
+                            });
                             setTriageOpen(true);
                           }}>Perform Triage</Button>
-                          <Button size="small" variant="outlined" color="secondary" onClick={() => navigate('/appointments', { state: { preselectedPatient: p } })}>
-                            Book Appointment
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="success"
+                            onClick={() => p?.id && setVitalsChartTarget({
+                              id: p.id,
+                              name: `${p.firstName || ''} ${p.lastName || ''}`.trim(),
+                              patientNumber: p.patientNumber,
+                              unit: 'OUTPATIENT',
+                            })}
+                          >
+                            Vital Signs Chart
                           </Button>
                         </Stack>
                       </TableCell>
@@ -2923,9 +3009,29 @@ const NursingDashboard = () => {
                         </Stack>
                       </TableCell>
 
-                      {/* Actions: Edit & Delete Icons */}
+                      {/* Actions: Vitals Chart, Edit & Delete Icons */}
                       <TableCell align="right">
                         <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                          <Tooltip title="View / Record Patient Vital Signs Chart (Pre-Medication Check)">
+                            <IconButton
+                              size="small"
+                              color="success"
+                              onClick={() => {
+                                const pid = m.patientId || m.patient?.id;
+                                if (!pid) return;
+                                setVitalsChartTarget({
+                                  id: pid,
+                                  name: m.patient ? `${m.patient.firstName || ''} ${m.patient.lastName || ''}`.trim() : 'Patient',
+                                  patientNumber: m.patient?.patientNumber,
+                                  unit: 'EMAR',
+                                  defaultTab: 'treatment',
+                                });
+                              }}
+                              sx={{ bgcolor: alpha('#0f766e', 0.1), '&:hover': { bgcolor: alpha('#0f766e', 0.2) } }}
+                            >
+                              <MonitorHeart fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
                           <Tooltip title="Edit / Update Administration Record">
                             <IconButton
                               size="small"
@@ -2996,13 +3102,13 @@ const NursingDashboard = () => {
       {/* Tab 3: Ward Beds Map — Fully Functional */}
       {tab === 3 && (() => {
         const BED_STATUS_CONFIG: Record<string, { color: string; bg: string; border: string; label: string }> = {
-          AVAILABLE:      { color: '#16a34a', bg: alpha('#16a34a', 0.07), border: '#16a34a', label: 'AVAILABLE' },
-          OCCUPIED:       { color: '#dc2626', bg: alpha('#dc2626', 0.07), border: '#dc2626', label: 'OCCUPIED' },
-          CLEANING:       { color: '#d97706', bg: alpha('#d97706', 0.07), border: '#d97706', label: 'CLEANING' },
-          MAINTENANCE:    { color: '#ea580c', bg: alpha('#ea580c', 0.07), border: '#ea580c', label: 'MAINTENANCE' },
-          ISOLATION:      { color: '#7c3aed', bg: alpha('#7c3aed', 0.07), border: '#7c3aed', label: 'ISOLATION' },
-          RESERVED:       { color: '#0891b2', bg: alpha('#0891b2', 0.07), border: '#0891b2', label: 'RESERVED' },
-          OUT_OF_SERVICE: { color: '#64748b', bg: alpha('#64748b', 0.07), border: '#64748b', label: 'OUT OF SVC' },
+          AVAILABLE:      { color: '#15803d', bg: '#f0fdf4', border: '#22c55e', label: 'AVAILABLE' },
+          OCCUPIED:       { color: '#b91c1c', bg: '#fef2f2', border: '#ef4444', label: 'OCCUPIED' },
+          CLEANING:       { color: '#b45309', bg: '#fffbeb', border: '#f59e0b', label: 'CLEANING' },
+          MAINTENANCE:    { color: '#c2410c', bg: '#fff7ed', border: '#f97316', label: 'MAINTENANCE' },
+          ISOLATION:      { color: '#6d28d9', bg: '#f5f3ff', border: '#8b5cf6', label: 'ISOLATION' },
+          RESERVED:       { color: '#0e7490', bg: '#ecfeff', border: '#06b6d4', label: 'RESERVED' },
+          OUT_OF_SERVICE: { color: '#475569', bg: '#f8fafc', border: '#94a3b8', label: 'OUT OF SVC' },
         };
         const getStatusCfg = (s: string) => BED_STATUS_CONFIG[s] || BED_STATUS_CONFIG['AVAILABLE'];
 
@@ -3118,7 +3224,18 @@ const NursingDashboard = () => {
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2.5, flexWrap: 'wrap', gap: 1.5 }}>
               <Typography variant="h6" fontWeight={800}>Real-Time Ward Bed Occupancy Grid</Typography>
               <Stack direction="row" spacing={1.5}>
-                <Button variant="outlined" color="secondary" startIcon={<Settings />} onClick={() => setWardSettingsOpen(true)} size="small">Configure Wards</Button>
+                {(() => {
+                  const r = String(user?.role || '').toUpperCase();
+                  const rs = (user?.roles || []).map((x: any) => String(x || '').toUpperCase());
+                  const d = String(user?.designation || '').toLowerCase();
+                  const canConfigureWards =
+                    r === 'SUPER_ADMIN' || r === 'ADMIN' || r === 'HOSPITAL_ADMIN' || r === 'HOSPITAL_ADMINISTRATOR' ||
+                    rs.some((x: string) => ['SUPER_ADMIN', 'ADMIN', 'HOSPITAL_ADMIN', 'HOSPITAL_ADMINISTRATOR'].includes(x)) ||
+                    d.includes('hospital administrator') || d.includes('hospital admin') || d === 'admin' || d.includes('super admin');
+                  return canConfigureWards ? (
+                    <Button variant="outlined" color="secondary" startIcon={<Settings />} onClick={() => setWardSettingsOpen(true)} size="small">Configure Wards</Button>
+                  ) : null;
+                })()}
                 <Button variant="outlined" color="primary" startIcon={<AutoAwesome />} onClick={() => handleAiRecommendBed()} size="small">Smart Bed Placement</Button>
                 <Button variant="outlined" size="small" startIcon={bedsLoading ? <CircularProgress size={14} /> : <CheckCircle />} onClick={fetchBedsData} disabled={bedsLoading}>Refresh</Button>
               </Stack>
@@ -3208,18 +3325,122 @@ const NursingDashboard = () => {
                 {filteredGroups.map(wg => {
                   const wAvail = wg.beds.filter(b => b.status === 'AVAILABLE').length;
                   const wOcc   = wg.beds.filter(b => b.status === 'OCCUPIED').length;
+                  const wOther = wg.beds.length - wAvail - wOcc;
+                  const occPct = wg.beds.length > 0 ? Math.round((wOcc / wg.beds.length) * 100) : 0;
+
+                  const renderVisualBedTile = (bed: any, fallbackCondition = 'STABLE') => {
+                    const cfg = getStatusCfg(bed.status);
+                    const isOcc = bed.status === 'OCCUPIED';
+                    return (
+                      <Tooltip
+                        title={isOcc && bed.patient
+                          ? `${bed.patient.name}${bed.patient.patientId ? ` (${bed.patient.patientId})` : ''} · ${bed.patient.gender || ''} · LOS: ${bed.losDays ?? 0}d · ${bed.clinicalCondition || fallbackCondition}`
+                          : `${bed.number} — ${cfg.label} (Click for actions)`}
+                        arrow
+                      >
+                        <Paper
+                          elevation={0}
+                          onClick={() => { setSelectedBed(bed); setBedDetailOpen(true); }}
+                          sx={{
+                            position: 'relative',
+                            overflow: 'hidden',
+                            p: 1.15,
+                            pt: 1.4,
+                            textAlign: 'center',
+                            cursor: 'pointer',
+                            bgcolor: cfg.bg,
+                            border: `1.5px solid ${cfg.border}`,
+                            borderRadius: 2.2,
+                            transition: 'all 0.18s ease',
+                            '&:hover': {
+                              transform: 'translateY(-2px)',
+                              boxShadow: `0 6px 18px ${alpha(cfg.border, 0.25)}`,
+                            },
+                          }}
+                        >
+                          {/* Top visual bed headboard / status strip */}
+                          <Box
+                            sx={{
+                              position: 'absolute',
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              height: 5,
+                              bgcolor: cfg.border,
+                            }}
+                          />
+                          <Box
+                            sx={{
+                              width: 34,
+                              height: 34,
+                              borderRadius: '10px',
+                              bgcolor: alpha(cfg.border, 0.14),
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              mx: 'auto',
+                              mb: 0.5,
+                            }}
+                          >
+                            <Bed sx={{ fontSize: 20, color: cfg.color }} />
+                          </Box>
+                          <Typography variant="caption" fontWeight={900} display="block" color={cfg.color} sx={{ fontSize: '0.72rem', lineHeight: 1.15 }}>
+                            {bed.number}
+                          </Typography>
+                          <Chip
+                            label={cfg.label}
+                            size="small"
+                            sx={{
+                              mt: 0.4,
+                              height: 16,
+                              fontSize: '0.53rem',
+                              fontWeight: 800,
+                              bgcolor: isOcc ? '#dc2626' : bed.status === 'AVAILABLE' ? '#16a34a' : alpha(cfg.border, 0.2),
+                              color: isOcc || bed.status === 'AVAILABLE' ? '#ffffff' : cfg.color,
+                              '& .MuiChip-label': { px: 0.7 },
+                            }}
+                          />
+                          {isOcc && bed.patient ? (
+                            <Box sx={{ mt: 0.45 }}>
+                              <Typography variant="caption" display="block" sx={{ fontSize: '0.62rem', color: '#7f1d1d', fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', lineHeight: 1.15 }}>
+                                {bed.patient.name}
+                              </Typography>
+                              {bed.patient.patientId && (
+                                <Typography variant="caption" display="block" sx={{ fontSize: '0.54rem', color: '#991b1b', fontWeight: 600, opacity: 0.85 }}>
+                                  {bed.patient.patientId}
+                                </Typography>
+                              )}
+                            </Box>
+                          ) : (
+                            <Typography variant="caption" display="block" sx={{ mt: 0.4, fontSize: '0.56rem', color: cfg.color, opacity: 0.8, fontWeight: 600 }}>
+                              {bed.status === 'AVAILABLE' ? 'Empty · Ready' : 'Tap to update'}
+                            </Typography>
+                          )}
+                        </Paper>
+                      </Tooltip>
+                    );
+                  };
+
                   return (
                     <Grid item xs={12} md={6} key={wg.wardId}>
-                      <Card sx={{ border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.06)', borderRadius: 2.5 }}>
+                      <Card sx={{ border: `1px solid ${alpha(wg.wardColor, 0.22)}`, borderTop: `4px solid ${wg.wardColor}`, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', borderRadius: 2.5, height: '100%' }}>
                         <CardContent sx={{ p: 2.5 }}>
-                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
-                              <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: wg.wardColor }} />
-                              <Typography variant="subtitle1" fontWeight={800} color={wg.wardColor}>{wg.wardName}</Typography>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.2, flexWrap: 'wrap', gap: 1 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.1 }}>
+                              <Box sx={{ width: 11, height: 11, borderRadius: '50%', bgcolor: wg.wardColor }} />
+                              <Box>
+                                <Typography variant="subtitle1" fontWeight={800} color={wg.wardColor} sx={{ lineHeight: 1.15 }}>{wg.wardName}</Typography>
+                                <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                                  {wg.beds.length} Total Beds · {occPct}% Occupied
+                                </Typography>
+                              </Box>
                             </Box>
-                            <Stack direction="row" spacing={0.8} alignItems="center">
-                              <Chip size="small" label={`${wAvail} Free`}   sx={{ bgcolor: alpha('#16a34a',0.1), color: '#16a34a', fontWeight:700, fontSize:'0.66rem', height:22 }} />
-                              <Chip size="small" label={`${wOcc} Occupied`} sx={{ bgcolor: alpha('#dc2626',0.1), color: '#dc2626', fontWeight:700, fontSize:'0.66rem', height:22 }} />
+                            <Stack direction="row" spacing={0.7} alignItems="center">
+                              <Chip size="small" label={`${wAvail} Free`} sx={{ bgcolor: '#dcfce7', color: '#15803d', fontWeight: 800, fontSize: '0.66rem', height: 22 }} />
+                              <Chip size="small" label={`${wOcc} Occupied`} sx={{ bgcolor: '#fee2e2', color: '#b91c1c', fontWeight: 800, fontSize: '0.66rem', height: 22 }} />
+                              {wOther > 0 && (
+                                <Chip size="small" label={`${wOther} Other`} sx={{ bgcolor: '#fef3c7', color: '#b45309', fontWeight: 800, fontSize: '0.66rem', height: 22 }} />
+                              )}
                               <Tooltip title="AI Smart Bed Placement for this ward">
                                 <IconButton size="small" sx={{ p: 0.3 }} onClick={() => handleAiRecommendBed(wg.wardName)}>
                                   <AutoAwesome sx={{ fontSize: 16, color: '#2563eb' }} />
@@ -3227,185 +3448,136 @@ const NursingDashboard = () => {
                               </Tooltip>
                             </Stack>
                           </Box>
+                          <LinearProgress
+                            variant="determinate"
+                            value={occPct}
+                            sx={{
+                              mb: 2,
+                              height: 6,
+                              borderRadius: 3,
+                              bgcolor: '#dcfce7',
+                              '& .MuiLinearProgress-bar': {
+                                bgcolor: occPct >= 85 ? '#dc2626' : occPct >= 60 ? '#f59e0b' : '#2563eb',
+                                borderRadius: 3,
+                              },
+                            }}
+                          />
                           {(wg as any).wardCategory === 'EMERGENCY' || wg.wardName.toLowerCase().includes('emergency') ? (() => {
                             const resusBeds = wg.beds.filter((b: any) => b.bedType === 'RESUSCITATION_BAY' || b.number.startsWith('RESUS'));
                             const trolleyBeds = wg.beds.filter((b: any) => b.bedType === 'TROLLEY' || b.number.startsWith('TRL'));
                             const chairBeds = wg.beds.filter((b: any) => b.bedType === 'RECLINER_CHAIR' || b.number.startsWith('CHR'));
+                            const matchedIds = new Set([...resusBeds, ...trolleyBeds, ...chairBeds].map((b: any) => b.id));
+                            const otherEmBeds = wg.beds.filter((b: any) => !matchedIds.has(b.id));
 
                             const renderBedCards = (bedList: any[]) => (
                               <Grid container spacing={1.2}>
-                                {bedList.map((bed: any) => {
-                                  const cfg = getStatusCfg(bed.status);
-                                  return (
-                                    <Grid item xs={6} sm={4} md={3} key={bed.id}>
-                                      <Tooltip
-                                        title={bed.status === 'OCCUPIED' && bed.patient
-                                          ? `${bed.patient.name} · ${bed.patient.gender || ''} · ${bed.clinicalCondition || 'ESI 1 STAT'}`
-                                          : `${bed.number}: ${cfg.label}`}
-                                        arrow
-                                      >
-                                        <Paper
-                                          onClick={() => { setSelectedBed(bed); setBedDetailOpen(true); }}
-                                          sx={{
-                                            p: 1.2, textAlign: 'center', cursor: 'pointer',
-                                            bgcolor: cfg.bg,
-                                            border: `1.5px solid ${alpha(cfg.border, 0.4)}`,
-                                            borderRadius: 2,
-                                            transition: 'all 0.18s ease',
-                                            '&:hover': { transform: 'translateY(-2px)', boxShadow: `0 6px 20px ${alpha(cfg.color, 0.18)}`, borderColor: cfg.border },
-                                          }}
-                                        >
-                                          <Bed sx={{ fontSize: 20, color: cfg.color, display: 'block', mx: 'auto', mb: 0.3 }} />
-                                          <Typography variant="caption" fontWeight={800} display="block" color={cfg.color} sx={{ fontSize: '0.68rem' }}>{bed.number}</Typography>
-                                          <Typography variant="caption" display="block" sx={{ color: cfg.color, fontSize: '0.58rem', fontWeight: 600, opacity: 0.85 }}>{cfg.label}</Typography>
-                                          {bed.status === 'OCCUPIED' && bed.patient && (
-                                            <Typography variant="caption" display="block" sx={{ fontSize: '0.56rem', color: 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', mt: 0.2, fontWeight: 700 }}>
-                                              {bed.patient.name}
-                                            </Typography>
-                                          )}
-                                        </Paper>
-                                      </Tooltip>
-                                    </Grid>
-                                  );
-                                })}
+                                {bedList.map((bed: any) => (
+                                  <Grid item xs={6} sm={4} md={3} key={bed.id}>
+                                    {renderVisualBedTile(bed, 'ESI 1 STAT')}
+                                  </Grid>
+                                ))}
                               </Grid>
                             );
 
                             return (
                               <Stack spacing={2} sx={{ mt: 0.5 }}>
-                                {/* Resuscitation Bays Section */}
-                                <Box sx={{ p: 1.5, bgcolor: 'rgba(239, 68, 68, 0.04)', borderRadius: 2, border: '1px solid rgba(239, 68, 68, 0.2)' }}>
-                                  <Typography variant="caption" fontWeight={800} color="#dc2626" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                                    🚨 Resuscitation Bays (Critical Red Priority - ESI 1)
-                                  </Typography>
-                                  {resusBeds.length > 0 ? renderBedCards(resusBeds) : <Typography variant="caption" color="text.secondary">No Resuscitation Bays configured.</Typography>}
-                                </Box>
-
-                                {/* A&E Trolleys Section */}
-                                <Box sx={{ p: 1.5, bgcolor: 'rgba(37, 99, 235, 0.04)', borderRadius: 2, border: '1px solid rgba(37, 99, 235, 0.2)' }}>
-                                  <Typography variant="caption" fontWeight={800} color="#2563eb" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                                    🚑 A&E Trolleys & Stretchers (A&E Floor Hall)
-                                  </Typography>
-                                  {trolleyBeds.length > 0 ? renderBedCards(trolleyBeds) : <Typography variant="caption" color="text.secondary">No Trolleys configured.</Typography>}
-                                </Box>
-
-                                {/* Observation Chairs Section */}
-                                <Box sx={{ p: 1.5, bgcolor: 'rgba(217, 119, 6, 0.04)', borderRadius: 2, border: '1px solid rgba(217, 119, 6, 0.2)' }}>
-                                  <Typography variant="caption" fontWeight={800} color="#d97706" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                                    🪑 Observation Chairs & Recliners (Fast-Track / Step-Down Area)
-                                  </Typography>
-                                  {chairBeds.length > 0 ? renderBedCards(chairBeds) : <Typography variant="caption" color="text.secondary">No Observation Chairs configured.</Typography>}
-                                </Box>
+                                {resusBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: 'rgba(239, 68, 68, 0.04)', borderRadius: 2, border: '1px solid rgba(239, 68, 68, 0.2)' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#dc2626" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                                      🚨 Resuscitation Bays (Critical Red Priority - ESI 1)
+                                    </Typography>
+                                    {renderBedCards(resusBeds)}
+                                  </Box>
+                                )}
+                                {trolleyBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: 'rgba(37, 99, 235, 0.04)', borderRadius: 2, border: '1px solid rgba(37, 99, 235, 0.2)' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#2563eb" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                                      🚑 A&E Trolleys & Stretchers (A&E Floor Hall)
+                                    </Typography>
+                                    {renderBedCards(trolleyBeds)}
+                                  </Box>
+                                )}
+                                {chairBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: 'rgba(217, 119, 6, 0.04)', borderRadius: 2, border: '1px solid rgba(217, 119, 6, 0.2)' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#d97706" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                                      🪑 Observation Chairs & Recliners (Fast-Track / Step-Down Area)
+                                    </Typography>
+                                    {renderBedCards(chairBeds)}
+                                  </Box>
+                                )}
+                                {otherEmBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2, border: '1px solid #e2e8f0' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#334155" display="block" mb={1}>
+                                      🏥 General Emergency Bays ({otherEmBeds.length})
+                                    </Typography>
+                                    {renderBedCards(otherEmBeds)}
+                                  </Box>
+                                )}
                               </Stack>
                             );
                           })() : (wg as any).wardCategory === 'LABOUR' || wg.wardName.toLowerCase().includes('labour') || wg.wardName.toLowerCase().includes('delivery') ? (() => {
                             const firstStageBeds = wg.beds.filter((b: any) => b.bedType === 'FIRST_STAGE_OBS' || b.number.includes('OBS'));
                             const suiteBeds = wg.beds.filter((b: any) => b.bedType === 'DELIVERY_SUITE' || b.number.includes('SUITE'));
                             const recoveryBeds = wg.beds.filter((b: any) => b.bedType === 'RECOVERY' || b.number.includes('REC'));
+                            const matchedIds = new Set([...firstStageBeds, ...suiteBeds, ...recoveryBeds].map((b: any) => b.id));
+                            const otherLabourBeds = wg.beds.filter((b: any) => !matchedIds.has(b.id));
 
                             const renderBedCards = (bedList: any[]) => (
                               <Grid container spacing={1.2}>
-                                {bedList.map((bed: any) => {
-                                  const cfg = getStatusCfg(bed.status);
-                                  return (
-                                    <Grid item xs={6} sm={4} md={3} key={bed.id}>
-                                      <Tooltip
-                                        title={bed.status === 'OCCUPIED' && bed.patient
-                                          ? `${bed.patient.name} · ${bed.patient.gender || ''} · ${bed.clinicalCondition || 'ACTIVE LABOUR'}`
-                                          : `${bed.number}: ${cfg.label}`}
-                                        arrow
-                                      >
-                                        <Paper
-                                          onClick={() => { setSelectedBed(bed); setBedDetailOpen(true); }}
-                                          sx={{
-                                            p: 1.2, textAlign: 'center', cursor: 'pointer',
-                                            bgcolor: cfg.bg,
-                                            border: `1.5px solid ${alpha(cfg.border, 0.4)}`,
-                                            borderRadius: 2,
-                                            transition: 'all 0.18s ease',
-                                            '&:hover': { transform: 'translateY(-2px)', boxShadow: `0 6px 20px ${alpha(cfg.color, 0.18)}`, borderColor: cfg.border },
-                                          }}
-                                        >
-                                          <Bed sx={{ fontSize: 20, color: cfg.color, display: 'block', mx: 'auto', mb: 0.3 }} />
-                                          <Typography variant="caption" fontWeight={800} display="block" color={cfg.color} sx={{ fontSize: '0.68rem' }}>{bed.number}</Typography>
-                                          <Typography variant="caption" display="block" sx={{ color: cfg.color, fontSize: '0.58rem', fontWeight: 600, opacity: 0.85 }}>{cfg.label}</Typography>
-                                          {bed.status === 'OCCUPIED' && bed.patient && (
-                                            <Typography variant="caption" display="block" sx={{ fontSize: '0.56rem', color: 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', mt: 0.2, fontWeight: 700 }}>
-                                              {bed.patient.name}
-                                            </Typography>
-                                          )}
-                                        </Paper>
-                                      </Tooltip>
-                                    </Grid>
-                                  );
-                                })}
+                                {bedList.map((bed: any) => (
+                                  <Grid item xs={6} sm={4} md={3} key={bed.id}>
+                                    {renderVisualBedTile(bed, 'ACTIVE LABOUR')}
+                                  </Grid>
+                                ))}
                               </Grid>
                             );
 
                             return (
                               <Stack spacing={2} sx={{ mt: 0.5 }}>
-                                {/* First Stage Room Section */}
-                                <Box sx={{ p: 1.5, bgcolor: 'rgba(194, 37, 92, 0.04)', borderRadius: 2, border: '1px solid rgba(194, 37, 92, 0.2)' }}>
-                                  <Typography variant="caption" fontWeight={800} color="#c2255c" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                                    🛋️ First Stage Room (Observation Beds — Waiting Dilation ≥ 4cm)
-                                  </Typography>
-                                  {firstStageBeds.length > 0 ? renderBedCards(firstStageBeds) : <Typography variant="caption" color="text.secondary">No First Stage Obs Beds configured.</Typography>}
-                                </Box>
-
-                                {/* Delivery Suites Section */}
-                                <Box sx={{ p: 1.5, bgcolor: 'rgba(46, 125, 50, 0.04)', borderRadius: 2, border: '1px solid rgba(46, 125, 50, 0.2)' }}>
-                                  <Typography variant="caption" fontWeight={800} color="#2e7d32" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                                    👶 Delivery Suites / Tables (Active Couches — Locks on Allocation)
-                                  </Typography>
-                                  {suiteBeds.length > 0 ? renderBedCards(suiteBeds) : <Typography variant="caption" color="text.secondary">No Delivery Suites configured.</Typography>}
-                                </Box>
-
-                                {/* Recovery Area Section */}
-                                <Box sx={{ p: 1.5, bgcolor: 'rgba(103, 65, 217, 0.04)', borderRadius: 2, border: '1px solid rgba(103, 65, 217, 0.2)' }}>
-                                  <Typography variant="caption" fontWeight={800} color="#6741d9" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
-                                    🛌 Recovery Area Beds (1–2 Hr Post-Delivery Vital & PPH Check)
-                                  </Typography>
-                                  {recoveryBeds.length > 0 ? renderBedCards(recoveryBeds) : <Typography variant="caption" color="text.secondary">No Recovery Beds configured.</Typography>}
-                                </Box>
+                                {firstStageBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: 'rgba(194, 37, 92, 0.04)', borderRadius: 2, border: '1px solid rgba(194, 37, 92, 0.2)' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#c2255c" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                                      🛋️ First Stage Room (Observation Beds — Waiting Dilation ≥ 4cm)
+                                    </Typography>
+                                    {renderBedCards(firstStageBeds)}
+                                  </Box>
+                                )}
+                                {suiteBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: 'rgba(46, 125, 50, 0.04)', borderRadius: 2, border: '1px solid rgba(46, 125, 50, 0.2)' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#2e7d32" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                                      👶 Delivery Suites / Tables (Active Couches — Locks on Allocation)
+                                    </Typography>
+                                    {renderBedCards(suiteBeds)}
+                                  </Box>
+                                )}
+                                {recoveryBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: 'rgba(103, 65, 217, 0.04)', borderRadius: 2, border: '1px solid rgba(103, 65, 217, 0.2)' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#6741d9" display="block" mb={1} sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
+                                      🛌 Recovery Area Beds (1–2 Hr Post-Delivery Vital & PPH Check)
+                                    </Typography>
+                                    {renderBedCards(recoveryBeds)}
+                                  </Box>
+                                )}
+                                {otherLabourBeds.length > 0 && (
+                                  <Box sx={{ p: 1.5, bgcolor: '#fdf2f8', borderRadius: 2, border: '1px solid #fbcfe8' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#be185d" display="block" mb={1}>
+                                      🛏️ Ward Floor Beds ({otherLabourBeds.length})
+                                    </Typography>
+                                    {renderBedCards(otherLabourBeds)}
+                                  </Box>
+                                )}
                               </Stack>
                             );
                           })() : (
-                            <Grid container spacing={1.2}>
-                              {wg.beds.map((bed: any) => {
-                                const cfg = getStatusCfg(bed.status);
-                                return (
-                                  <Grid item xs={4} key={bed.id}>
-                                    <Tooltip
-                                      title={bed.status === 'OCCUPIED' && bed.patient
-                                        ? `${bed.patient.name} · ${bed.patient.gender || ''} · LOS: ${bed.losDays ?? 0} day(s) · ${bed.clinicalCondition || 'STABLE'}`
-                                        : `${bed.number}: ${cfg.label}`}
-                                      arrow
-                                    >
-                                      <Paper
-                                        onClick={() => { setSelectedBed(bed); setBedDetailOpen(true); }}
-                                        sx={{
-                                          p: 1.2, textAlign: 'center', cursor: 'pointer',
-                                          bgcolor: cfg.bg,
-                                          border: `1.5px solid ${alpha(cfg.border, 0.4)}`,
-                                          borderRadius: 2,
-                                          transition: 'all 0.18s ease',
-                                          '&:hover': { transform: 'translateY(-2px)', boxShadow: `0 6px 20px ${alpha(cfg.color, 0.18)}`, borderColor: cfg.border },
-                                        }}
-                                      >
-                                        <Bed sx={{ fontSize: 22, color: cfg.color, display: 'block', mx: 'auto', mb: 0.3 }} />
-                                        <Typography variant="caption" fontWeight={800} display="block" color={cfg.color} sx={{ fontSize: '0.68rem' }}>{bed.number}</Typography>
-                                        <Typography variant="caption" display="block" sx={{ color: cfg.color, fontSize: '0.58rem', fontWeight: 600, opacity: 0.85 }}>{cfg.label}</Typography>
-                                        {bed.status === 'OCCUPIED' && bed.patient && (
-                                          <Typography variant="caption" display="block" sx={{ fontSize: '0.56rem', color: 'text.secondary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', mt: 0.2 }}>
-                                            {bed.patient.name.split(' ')[0]}
-                                          </Typography>
-                                        )}
-                                      </Paper>
-                                    </Tooltip>
+                            <Box sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2, border: '1px dashed #cbd5e1' }}>
+                              <Grid container spacing={1.2}>
+                                {wg.beds.map((bed: any) => (
+                                  <Grid item xs={6} sm={4} md={3} key={bed.id}>
+                                    {renderVisualBedTile(bed, 'STABLE')}
                                   </Grid>
-                                );
-                              })}
-                            </Grid>
+                                ))}
+                              </Grid>
+                            </Box>
                           )}
                         </CardContent>
                       </Card>
@@ -3797,8 +3969,8 @@ const NursingDashboard = () => {
                   <Table size="small">
                     <TableHead sx={{ bgcolor: alpha('#1e293b', 0.04) }}>
                       <TableRow>
+                        <TableCell sx={{ fontWeight: 700 }}>Ward Type</TableCell>
                         <TableCell sx={{ fontWeight: 700 }}>Ward Name</TableCell>
-                        <TableCell sx={{ fontWeight: 700 }}>Category</TableCell>
                         <TableCell sx={{ fontWeight: 700 }} align="center">Bed Capacity</TableCell>
                         <TableCell sx={{ fontWeight: 700 }}>Description</TableCell>
                         <TableCell sx={{ fontWeight: 700 }} align="center">Status</TableCell>
@@ -3812,13 +3984,13 @@ const NursingDashboard = () => {
                         wards.map((w: any) => (
                           <TableRow key={w.id} hover>
                             <TableCell>
+                              <Chip label={w.wardCategory || w.type || 'GENERAL'} size="small" variant="outlined" color="primary" sx={{ fontWeight: 700 }} />
+                            </TableCell>
+                            <TableCell>
                               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                 <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: w.color || '#3f51b5' }} />
                                 <Typography variant="body2" fontWeight={700}>{w.name}</Typography>
                               </Box>
-                            </TableCell>
-                            <TableCell>
-                              <Chip label={w.wardCategory || w.type || 'GENERAL'} size="small" variant="outlined" color="primary" />
                             </TableCell>
                             <TableCell align="center">
                               <Chip label={`${w.capacity || w.totalBeds || 0} Beds`} size="small" color="secondary" />
@@ -3867,21 +4039,29 @@ const NursingDashboard = () => {
               <DialogTitle sx={{ fontWeight: 800 }}>Add New Hospital Ward</DialogTitle>
               <DialogContent>
                 <Stack spacing={2} sx={{ mt: 1 }}>
-                  <TextField label="Ward Name *" value={wardForm.name} onChange={e => setWardForm(f => ({ ...f, name: e.target.value }))} fullWidth placeholder="e.g. Emergency Ward" />
                   <FormControl fullWidth>
-                    <InputLabel>Ward Category *</InputLabel>
-                    <Select value={wardForm.wardCategory} label="Ward Category *" onChange={e => setWardForm(f => ({ ...f, wardCategory: e.target.value, type: e.target.value }))}>
+                    <InputLabel>Ward Type *</InputLabel>
+                    <Select value={wardForm.wardCategory} label="Ward Type *" onChange={e => setWardForm(f => ({ ...f, wardCategory: e.target.value, type: e.target.value }))}>
                       <MenuItem value="GENERAL">General Ward</MenuItem>
-                      <MenuItem value="ICU">ICU (Intensive Care)</MenuItem>
-                      <MenuItem value="THEATRE">Operating Theatre & Surgical Suites</MenuItem>
-                      <MenuItem value="MATERNITY">Maternity Ward</MenuItem>
-                      <MenuItem value="LABOUR">Labour & Delivery Ward</MenuItem>
+                      <MenuItem value="MEDICAL">Medical Ward</MenuItem>
+                      <MenuItem value="SURGICAL">Surgical Ward</MenuItem>
+                      <MenuItem value="PRIVATE">Private Ward (VIP)</MenuItem>
                       <MenuItem value="PAEDIATRIC">Paediatric Ward</MenuItem>
-                      <MenuItem value="EMERGENCY">Emergency Ward</MenuItem>
-                      <MenuItem value="SURGICAL">Surgical Recovery</MenuItem>
-                      <MenuItem value="PRIVATE">Private VIP Suite</MenuItem>
+                      <MenuItem value="MATERNITY">Maternity Ward</MenuItem>
+                      <MenuItem value="ICU">ICU (Intensive Care)</MenuItem>
+                      <MenuItem value="EMERGENCY">Emergency Ward (A&E)</MenuItem>
+                      <MenuItem value="LABOUR">Labour &amp; Delivery Ward</MenuItem>
+                      <MenuItem value="THEATRE">Operating Theatre &amp; Surgical Suites</MenuItem>
                     </Select>
                   </FormControl>
+                  <TextField
+                    label="Ward Name *"
+                    value={wardForm.name}
+                    onChange={e => setWardForm(f => ({ ...f, name: e.target.value }))}
+                    fullWidth
+                    placeholder="e.g. Private Ward 1, Private Ward 2, Male Medical Ward"
+                    helperText="Patients moved to this ward will appear under the selected Ward Type page in IPD."
+                  />
 
                   {wardForm.wardCategory === 'EMERGENCY' && (
                     <Paper variant="outlined" sx={{ p: 2, bgcolor: alpha('#ea580c', 0.04), borderColor: alpha('#ea580c', 0.3), borderRadius: 2 }}>
@@ -4021,21 +4201,29 @@ const NursingDashboard = () => {
               <DialogTitle sx={{ fontWeight: 800 }}>Edit Ward Configuration</DialogTitle>
               <DialogContent>
                 <Stack spacing={2} sx={{ mt: 1 }}>
-                  <TextField label="Ward Name *" value={wardForm.name} onChange={e => setWardForm(f => ({ ...f, name: e.target.value }))} fullWidth />
                   <FormControl fullWidth>
-                    <InputLabel>Ward Category *</InputLabel>
-                    <Select value={wardForm.wardCategory} label="Ward Category *" onChange={e => setWardForm(f => ({ ...f, wardCategory: e.target.value, type: e.target.value }))}>
+                    <InputLabel>Ward Type *</InputLabel>
+                    <Select value={wardForm.wardCategory} label="Ward Type *" onChange={e => setWardForm(f => ({ ...f, wardCategory: e.target.value, type: e.target.value }))}>
                       <MenuItem value="GENERAL">General Ward</MenuItem>
-                      <MenuItem value="ICU">ICU (Intensive Care)</MenuItem>
-                      <MenuItem value="THEATRE">Operating Theatre & Surgical Suites</MenuItem>
-                      <MenuItem value="MATERNITY">Maternity Ward</MenuItem>
-                      <MenuItem value="LABOUR">Labour & Delivery Ward</MenuItem>
+                      <MenuItem value="MEDICAL">Medical Ward</MenuItem>
+                      <MenuItem value="SURGICAL">Surgical Ward</MenuItem>
+                      <MenuItem value="PRIVATE">Private Ward (VIP)</MenuItem>
                       <MenuItem value="PAEDIATRIC">Paediatric Ward</MenuItem>
-                      <MenuItem value="EMERGENCY">Emergency Ward</MenuItem>
-                      <MenuItem value="SURGICAL">Surgical Recovery</MenuItem>
-                      <MenuItem value="PRIVATE">Private VIP Suite</MenuItem>
+                      <MenuItem value="MATERNITY">Maternity Ward</MenuItem>
+                      <MenuItem value="ICU">ICU (Intensive Care)</MenuItem>
+                      <MenuItem value="EMERGENCY">Emergency Ward (A&E)</MenuItem>
+                      <MenuItem value="LABOUR">Labour &amp; Delivery Ward</MenuItem>
+                      <MenuItem value="THEATRE">Operating Theatre &amp; Surgical Suites</MenuItem>
                     </Select>
                   </FormControl>
+                  <TextField
+                    label="Ward Name *"
+                    value={wardForm.name}
+                    onChange={e => setWardForm(f => ({ ...f, name: e.target.value }))}
+                    fullWidth
+                    placeholder="e.g. Private Ward 1, Private Ward 2, Male Medical Ward"
+                    helperText="Patients moved to this ward will appear under the selected Ward Type page in IPD."
+                  />
 
                   {wardForm.wardCategory === 'EMERGENCY' && (
                     <Paper variant="outlined" sx={{ p: 2, bgcolor: alpha('#ea580c', 0.04), borderColor: alpha('#ea580c', 0.3), borderRadius: 2 }}>
@@ -4965,7 +5153,30 @@ const NursingDashboard = () => {
 
       {/* Dialog: Triage and Vital Signs */}
       <Dialog open={triageOpen} onClose={() => setTriageOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ fontWeight: 800 }}>Record Patient Triage & Vitals</DialogTitle>
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>Record Patient Triage &amp; Vitals</span>
+          {triageForm.patientId && (
+            <Button
+              size="small"
+              variant="outlined"
+              color="success"
+              startIcon={<MonitorHeart />}
+              onClick={() => {
+                const match = [...triageVisits.map((v: any) => v.patient).filter(Boolean), ...patientsList, ...allPatients].find((pt: any) => pt.id === triageForm.patientId);
+                setVitalsChartTarget({
+                  id: triageForm.patientId,
+                  name: match ? `${match.firstName || ''} ${match.lastName || ''}`.trim() : 'Patient',
+                  patientNumber: match?.patientNumber,
+                  unit: 'OUTPATIENT',
+                  defaultTab: 'vitals',
+                });
+              }}
+              sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+            >
+              View Previous Vitals Chart
+            </Button>
+          )}
+        </DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             {/* Commented out Smart Voice & Text Vitals Extractor as requested
@@ -5037,8 +5248,15 @@ const NursingDashboard = () => {
             </Box>
             */}
 
-            {/* Real-time NEWS2 Score Classifier */}
+            {/* Real-time NEWS2 Score Classifier (only shown once nurse enters at least one vital sign) */}
             {(() => {
+              const hasAnyVital =
+                String(triageForm.systolic).trim() !== '' ||
+                String(triageForm.temperature).trim() !== '' ||
+                String(triageForm.pulseRate).trim() !== '' ||
+                String(triageForm.respiratoryRate).trim() !== '' ||
+                String(triageForm.spo2).trim() !== '';
+              if (!hasAnyVital) return null;
               const score = calculateNews2Score(triageForm);
               const risk = getNews2RiskCategory(score);
               return (
@@ -5074,16 +5292,17 @@ const NursingDashboard = () => {
               </Select>
             </FormControl>
             <Grid container spacing={2}>
-              <Grid item xs={6}><TextField type="number" label="Systolic BP (mmHg)" value={triageForm.systolic} onChange={e => setTriageForm(prev => ({ ...prev, systolic: Number(e.target.value) }))} fullWidth /></Grid>
-              <Grid item xs={6}><TextField type="number" label="Diastolic BP (mmHg)" value={triageForm.diastolic} onChange={e => setTriageForm(prev => ({ ...prev, diastolic: Number(e.target.value) }))} fullWidth /></Grid>
-              <Grid item xs={4}><TextField type="number" label="Temp (°C)" value={triageForm.temperature} onChange={e => setTriageForm(prev => ({ ...prev, temperature: Number(e.target.value) }))} fullWidth /></Grid>
-              <Grid item xs={4}><TextField type="number" label="Pulse (bpm)" value={triageForm.pulseRate} onChange={e => setTriageForm(prev => ({ ...prev, pulseRate: Number(e.target.value) }))} fullWidth /></Grid>
-              <Grid item xs={4}><TextField type="number" label="Resp Rate" value={triageForm.respiratoryRate} onChange={e => setTriageForm(prev => ({ ...prev, respiratoryRate: Number(e.target.value) }))} fullWidth /></Grid>
-              <Grid item xs={6}><TextField type="number" label="SpO2 (%)" value={triageForm.spo2} onChange={e => setTriageForm(prev => ({ ...prev, spo2: Number(e.target.value) }))} fullWidth /></Grid>
+              <Grid item xs={6}><TextField type="number" label="Systolic BP (mmHg) *" placeholder="e.g. 120" value={triageForm.systolic} onChange={e => setTriageForm(prev => ({ ...prev, systolic: e.target.value }))} fullWidth /></Grid>
+              <Grid item xs={6}><TextField type="number" label="Diastolic BP (mmHg) *" placeholder="e.g. 80" value={triageForm.diastolic} onChange={e => setTriageForm(prev => ({ ...prev, diastolic: e.target.value }))} fullWidth /></Grid>
+              <Grid item xs={4}><TextField type="number" inputProps={{ step: '0.1' }} label="Temp (°C) *" placeholder="e.g. 36.8" value={triageForm.temperature} onChange={e => setTriageForm(prev => ({ ...prev, temperature: e.target.value }))} fullWidth /></Grid>
+              <Grid item xs={4}><TextField type="number" label="Pulse (bpm) *" placeholder="e.g. 76" value={triageForm.pulseRate} onChange={e => setTriageForm(prev => ({ ...prev, pulseRate: e.target.value }))} fullWidth /></Grid>
+              <Grid item xs={4}><TextField type="number" label="Resp Rate (/min) *" placeholder="e.g. 18" value={triageForm.respiratoryRate} onChange={e => setTriageForm(prev => ({ ...prev, respiratoryRate: e.target.value }))} fullWidth /></Grid>
+              <Grid item xs={6}><TextField type="number" label="SpO2 (%) *" placeholder="e.g. 98" value={triageForm.spo2} onChange={e => setTriageForm(prev => ({ ...prev, spo2: e.target.value }))} fullWidth /></Grid>
               <Grid item xs={3}>
                 <TextField
                   type="number"
                   label="Weight (kg)"
+                  placeholder="Optional"
                   value={triageForm.weight}
                   onChange={e => setTriageForm(prev => ({ ...prev, weight: e.target.value }))}
                   error={Boolean(triageForm.weight && (Number(triageForm.weight) <= 0 || Number(triageForm.weight) > 250))}
@@ -5101,6 +5320,7 @@ const NursingDashboard = () => {
                 <TextField
                   type="number"
                   label="Height (cm)"
+                  placeholder="Optional"
                   value={triageForm.height}
                   onChange={e => setTriageForm(prev => ({ ...prev, height: e.target.value }))}
                   error={Boolean(triageForm.height && (Number(triageForm.height) <= 0 || Number(triageForm.height) > 250))}
@@ -5115,56 +5335,6 @@ const NursingDashboard = () => {
                 />
               </Grid>
             </Grid>
-            <Box sx={{ position: 'relative' }}>
-              <TextField
-                label="Presenting Complaints (Mandatory)"
-                multiline
-                rows={2.8}
-                value={triageForm.presentingComplaints}
-                onChange={e => setTriageForm(prev => ({ ...prev, presentingComplaints: e.target.value }))}
-                fullWidth
-                placeholder="Type or click mic to dictate complaints. Spoken text is automatically rewritten into professional clinical SOAP notes..."
-                InputProps={{
-                  endAdornment: (
-                    <InputAdornment position="end" sx={{ alignSelf: 'flex-start', mt: 0.5, display: 'flex', gap: 0.5 }}>
-                      <Tooltip title={isListeningComplaints ? "Pause Voice Dictation" : "Start Voice Dictation (Live Clinical Transcribe)"}>
-                        <IconButton
-                          size="small"
-                          color={isListeningComplaints ? "error" : "primary"}
-                          onClick={toggleComplaintsVoiceRecording}
-                          sx={{
-                            bgcolor: isListeningComplaints ? alpha('#ef4444', 0.15) : alpha('#2563eb', 0.12),
-                            border: `1px solid ${isListeningComplaints ? '#ef4444' : '#2563eb'}`,
-                            '&:hover': { bgcolor: isListeningComplaints ? alpha('#ef4444', 0.25) : alpha('#2563eb', 0.22) }
-                          }}
-                        >
-                          {isListeningComplaints ? <MicOff fontSize="small" /> : <Mic fontSize="small" />}
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Rewrite text into professional clinical SOAP presentation format">
-                        <IconButton
-                          size="small"
-                          color="secondary"
-                          onClick={() => handleClinicalRewriteComplaint()}
-                          sx={{
-                            bgcolor: alpha('#7c3aed', 0.12),
-                            border: '1px solid #7c3aed',
-                            '&:hover': { bgcolor: alpha('#7c3aed', 0.22) }
-                          }}
-                        >
-                          <AutoAwesome fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                    </InputAdornment>
-                  )
-                }}
-              />
-              {isListeningComplaints && (
-                <Typography variant="caption" color="error.main" fontWeight={700} sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
-                  <Mic fontSize="small" sx={{ animation: 'pulse 1.2s infinite' }} /> 🎤 Live Dictation Active — Auto-converting spoken speech into professional SOAP note...
-                </Typography>
-              )}
-            </Box>
             <FormControl fullWidth>
               <InputLabel>Consciousness Level (AVPU)</InputLabel>
               <Select
@@ -5177,15 +5347,6 @@ const NursingDashboard = () => {
                 ))}
               </Select>
             </FormControl>
-            <Typography variant="body2" color="text.secondary">Pain Score Intensity (0 - 10): {triageForm.painScore}</Typography>
-            <Slider
-              value={triageForm.painScore}
-              onChange={(_, val) => setTriageForm(prev => ({ ...prev, painScore: val as number }))}
-              min={0}
-              max={10}
-              marks
-              valueLabelDisplay="auto"
-            />
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -6377,6 +6538,17 @@ const NursingDashboard = () => {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* Unified Patient Clinical Charts & Referral Suite Dialog */}
+      <ClinicalChartsHubDialog
+        open={Boolean(vitalsChartTarget)}
+        onClose={() => setVitalsChartTarget(null)}
+        patientId={vitalsChartTarget?.id || null}
+        patientName={vitalsChartTarget?.name}
+        patientNumber={vitalsChartTarget?.patientNumber}
+        defaultTab={vitalsChartTarget?.defaultTab || 'vitals'}
+        defaultUnit={vitalsChartTarget?.unit || 'OUTPATIENT'}
+      />
 
       {/* OpenMed Clinical CoPilot Widget — Commented out per user request */}
       {/* <OpenMedUnitCoPilot unitName="Inpatient Ward" /> */}

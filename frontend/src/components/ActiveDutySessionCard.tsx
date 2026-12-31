@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Card,
   Box,
@@ -30,13 +30,22 @@ import {
   Mic,
   MicOff,
   AutoAwesome,
+  VolumeUp,
+  Stop,
+  Assignment,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { api } from '../services/api';
 import { useAttendanceStatus, ATTENDANCE_EVENT } from '../hooks/useAttendanceStatus';
-import { startOfflineVoiceSession, OfflineVoiceSession } from '../utils/offlineVoiceDictation';
+import {
+  startOfflineVoiceSession,
+  OfflineVoiceSession,
+  blobToDataUrl,
+  playNigerianHandoverVoice,
+  stopHandoverAudioPlayback,
+} from '../utils/offlineVoiceDictation';
 
 function rewriteHandoverProfessionally(rawText: string, mode: 'IN' | 'OUT'): string {
   if (!rawText || !rawText.trim()) return '';
@@ -81,12 +90,33 @@ function rewriteHandoverProfessionally(rawText: string, mode: 'IN' | 'OUT'): str
     .replace(/\bwas brought\b(?!\s+in)/gi, 'was brought in for clinical management')
     .replace(/\s*;\s*;/g, ';')
     .replace(/^\s*;\s*/, '')
-    .replace(/\s+/g, ' ')
+    .replace(/[ \t]+/g, ' ')
     .trim();
 
   if (!text) return '';
 
-  // Split into clean clinical sentences
+  // Preserve structured multi-line / bullet-point handover reports without flattening them into one paragraph
+  if (text.includes('\n')) {
+    return text
+      .split('\n')
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return '';
+        if (/^(SHIFT HANDOVER REPORT|Staff Name:|Designation:|Shift:|Clock-In Time:|Activities Completed|Pending \/ Remarks)/i.test(trimmed)) {
+          return trimmed;
+        }
+        if (/^[•\-*]/.test(trimmed)) {
+          const content = trimmed.replace(/^[•\-*]\s*/, '');
+          const cap = content ? content.charAt(0).toUpperCase() + content.slice(1) : '';
+          return cap ? `• ${/[.!?]$/.test(cap) ? cap : `${cap}.`}` : '';
+        }
+        const cap = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+        return /[.!?:]$/.test(cap) ? cap : `${cap}.`;
+      })
+      .join('\n');
+  }
+
+  // Single-line dictated text: split into clean clinical sentences
   const sentences = text
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
@@ -96,12 +126,7 @@ function rewriteHandoverProfessionally(rawText: string, mode: 'IN' | 'OUT'): str
       return /[.!?]$/.test(cap) ? cap : `${cap}.`;
     });
 
-  const leadIn = mode === 'IN' ? 'Upon resumption of duty:' : 'Shift handover summary:';
-  const body = sentences.join(' ');
-  if (/^(upon resumption of duty:|shift handover summary:)/i.test(body)) {
-    return body;
-  }
-  return `${leadIn} ${body}`;
+  return sentences.join(' ');
 }
 
 const PRIMARY = '#1e3a8a';
@@ -130,14 +155,61 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
   const [actionLoading, setActionLoading] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
     open: boolean;
-    type: 'IN' | 'OUT';
+    type: 'IN' | 'OUT' | 'HANDOVER';
   }>({ open: false, type: 'IN' });
   const [clockNote, setClockNote] = useState('');
+  const [handoverAudioData, setHandoverAudioData] = useState<string | null>(null);
+  const [savedHandoverId, setSavedHandoverId] = useState<string | null>(null);
+  const [savingHandover, setSavingHandover] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [isRewriting, setIsRewriting] = useState(false);
+  const [incomingHandovers, setIncomingHandovers] = useState<any[]>([]);
+  const [loadingHandovers, setLoadingHandovers] = useState(false);
+  const [loadingDraft, setLoadingDraft] = useState(false);
+  const [speakingNoteId, setSpeakingNoteId] = useState<string | null>(null);
   const voiceSessionRef = useRef<OfflineVoiceSession | null>(null);
   const latestSpokenRef = useRef<string>('');
+  const baseNoteBeforeMicRef = useRef<string>('');
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopReadingAloud = () => {
+    stopHandoverAudioPlayback();
+    setSpeakingNoteId(null);
+  };
+
+  const handleToggleReadAloud = async (noteId: string, text: string, audioUrl?: string | null) => {
+    if (speakingNoteId === noteId) {
+      stopReadingAloud();
+      return;
+    }
+    setSpeakingNoteId(noteId);
+    try {
+      await playNigerianHandoverVoice({
+        audioUrl,
+        text,
+        onEnd: () => setSpeakingNoteId(null),
+      });
+    } catch {
+      setSpeakingNoteId(null);
+      enqueueSnackbar('Audio playback is unavailable on this browser.', { variant: 'warning' });
+    }
+  };
+
+  const QUICK_HANDOVER_CHIPS = [
+    'All shift tasks completed smoothly with no pending issues.',
+    'Pending items handed over clearly to the incoming shift.',
+    'Equipment / supply replenishment needed at duty station.',
+    'Urgent patient / unit follow-up required by incoming staff.',
+  ];
+
+  const handleAppendQuickChip = (snippet: string) => {
+    setClockNote((prev) => {
+      const trimmed = prev.trim();
+      if (trimmed.includes(snippet)) return prev;
+      return trimmed ? `${trimmed}\n• ${snippet}` : `• ${snippet}`;
+    });
+  };
 
   const clearSilenceTimer = () => {
     if (silenceTimerRef.current) {
@@ -159,53 +231,75 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
       if (aiSummary && typeof aiSummary === 'string' && aiSummary.trim().length > 5) {
         setClockNote(aiSummary.trim());
       } else {
-        setClockNote(rewriteHandoverProfessionally(raw, confirmModal.type));
+        setClockNote(rewriteHandoverProfessionally(raw, confirmModal.type === 'IN' ? 'IN' : 'OUT'));
       }
-      enqueueSnackbar('Handover note automatically rewritten clinically & professionally.', { variant: 'success' });
+      enqueueSnackbar('Handover note polished cleanly.', { variant: 'success' });
     } catch {
-      setClockNote(rewriteHandoverProfessionally(raw, confirmModal.type));
+      setClockNote(rewriteHandoverProfessionally(raw, confirmModal.type === 'IN' ? 'IN' : 'OUT'));
     } finally {
       setIsRewriting(false);
     }
   };
 
-  const finishDictationAndAutoRewrite = () => {
+  const appendSpokenToBase = (spokenText: string) => {
+    const cleaned = spokenText.trim();
+    const base = baseNoteBeforeMicRef.current.trim();
+    if (!cleaned) return base;
+    return base ? `${base}\n• ${cleaned}` : cleaned;
+  };
+
+  const finishDictationAndAutoRewrite = async () => {
     clearSilenceTimer();
-    try {
-      voiceSessionRef.current?.stop();
-    } catch {}
+    const activeSession = voiceSessionRef.current;
     voiceSessionRef.current = null;
     setIsDictating(false);
-    const spoken = latestSpokenRef.current.trim();
-    if (spoken) {
-      handleRewriteHandover(spoken);
+    if (!activeSession) return;
+    setIsTranscribing(true);
+    try {
+      const transcribed = (await activeSession.stop())?.trim() || latestSpokenRef.current.trim();
+      if (transcribed) {
+        latestSpokenRef.current = transcribed;
+        setClockNote(appendSpokenToBase(transcribed));
+        enqueueSnackbar('Voice dictation added to your handover note.', { variant: 'success' });
+      } else {
+        enqueueSnackbar('No speech detected. Please speak clearly near the microphone and try again.', { variant: 'warning' });
+      }
+    } catch (err: any) {
+      enqueueSnackbar(err?.message || 'Could not transcribe voice note.', { variant: 'warning' });
+    } finally {
+      setIsTranscribing(false);
     }
   };
 
   const handleToggleHandoverMic = async () => {
     if (isDictating) {
-      finishDictationAndAutoRewrite();
+      await finishDictationAndAutoRewrite();
       return;
     }
 
     try {
       latestSpokenRef.current = '';
+      baseNoteBeforeMicRef.current = clockNote;
       clearSilenceTimer();
       setIsDictating(true);
       const session = await startOfflineVoiceSession({
         onInterimText: (text) => {
           if (text?.trim()) {
             latestSpokenRef.current = text.trim();
-            // Rewrite continuously in real time as the staff member speaks (never auto-stop the mic)
-            setClockNote(rewriteHandoverProfessionally(text, confirmModal.type));
+            setClockNote(appendSpokenToBase(text.trim()));
           }
         },
         onFinalText: (text) => {
           const finalRaw = (text || latestSpokenRef.current || '').trim();
           if (finalRaw) {
             latestSpokenRef.current = finalRaw;
-            setClockNote(rewriteHandoverProfessionally(finalRaw, confirmModal.type));
+            setClockNote(appendSpokenToBase(finalRaw));
           }
+        },
+        onAudioRecorded: (blob) => {
+          blobToDataUrl(blob).then((dataUrl) => {
+            if (dataUrl) setHandoverAudioData(dataUrl);
+          }).catch(() => {});
         },
         onError: (errMsg) => {
           enqueueSnackbar(typeof errMsg === 'string' ? errMsg : 'Voice dictation unavailable on this browser.', { variant: 'warning' });
@@ -214,7 +308,7 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
         },
       });
       voiceSessionRef.current = session;
-      enqueueSnackbar('Listening continuously... Speak freely; click the red mic button when done.', { variant: 'info' });
+      enqueueSnackbar('🎙️ Listening now... Speak freely, then tap the red Stop button when finished.', { variant: 'info' });
     } catch (err: any) {
       setIsDictating(false);
       enqueueSnackbar(err?.message || 'Could not start microphone dictation.', { variant: 'error' });
@@ -249,6 +343,322 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
     const rawDept = (user as any)?.department || (user as any)?.departments?.[0];
     return safeStr(rawDept, 'Clinical Operations');
   }, [user]);
+
+  // Auto-load Incoming Handover Notes on Clock-In OR Auto-Generated Shift Report Draft on Clock-Out
+  // Reset per-user handover state immediately whenever the active user switches (e.g. 1-Click Switch User)
+  useEffect(() => {
+    setSavedHandoverId(null);
+    setClockNote('');
+    setIncomingHandovers([]);
+    setConfirmModal((prev) => ({ ...prev, open: false }));
+  }, [loggedInEmpId]);
+
+  useEffect(() => {
+    if (!confirmModal.open) {
+      stopReadingAloud();
+      if (voiceSessionRef.current) {
+        try { voiceSessionRef.current.cancel(); } catch {}
+        voiceSessionRef.current = null;
+        setIsDictating(false);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    if (confirmModal.type === 'IN') {
+      setLoadingHandovers(true);
+      api.get('/hr/attendance/incoming-handovers', {
+        params: {
+          role: loggedInRole,
+          department: loggedInDept,
+          empId: loggedInEmpId,
+          staffName: loggedInName,
+        },
+      })
+        .then((res) => {
+          if (!cancelled) {
+            setIncomingHandovers(Array.isArray(res.data?.data) ? res.data.data : []);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setIncomingHandovers([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingHandovers(false);
+        });
+    } else if (confirmModal.type === 'OUT' || confirmModal.type === 'HANDOVER') {
+      setLoadingDraft(true);
+      api.get('/hr/attendance/handover-draft', {
+        params: {
+          empId: loggedInEmpId,
+          staffName: loggedInName,
+          role: loggedInRole,
+          department: loggedInDept,
+        },
+      })
+        .then((res) => {
+          if (!cancelled) {
+            setSavedHandoverId(res.data?.handoverId || null);
+            if (res.data?.draft) {
+              setClockNote(res.data.draft);
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoadingDraft(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [confirmModal.open, confirmModal.type, loggedInEmpId, loggedInName, loggedInRole, loggedInDept]);
+
+  // Shared Dialog Body for both Compact (Sidebar) and Default (Dashboard) Clock-In / Clock-Out Modals
+  const renderHandoverDialogBody = () => {
+    if (confirmModal.type === 'IN') {
+      return (
+        <Box>
+          <Box sx={{ p: 1.5, mb: 2, borderRadius: 2, bgcolor: '#f0fdf4', border: '1px solid #bbf7d0' }}>
+            <Typography variant="body2" fontWeight={800} color="#166534">
+              Ready to begin duty session for {attendance.shiftName}?
+            </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+              Staff ID: <strong>{user?.username || loggedInEmpId}</strong> · Role: <strong>{loggedInRole}</strong> · Dept: <strong>{loggedInDept}</strong>
+            </Typography>
+          </Box>
+
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1 }}>
+            <Stack direction="row" spacing={0.8} alignItems="center">
+              <Assignment sx={{ fontSize: 18, color: PRIMARY }} />
+              <Typography variant="subtitle2" fontWeight={800} color={PRIMARY}>
+                Incoming Handover Briefing from Previous Shift
+              </Typography>
+            </Stack>
+            {incomingHandovers.length > 0 && (
+              <Chip
+                size="small"
+                label={`${incomingHandovers.length} Note${incomingHandovers.length === 1 ? '' : 's'}`}
+                color="primary"
+                sx={{ fontWeight: 800, height: 22, fontSize: '0.7rem' }}
+              />
+            )}
+          </Stack>
+
+          {loadingHandovers ? (
+            <Box sx={{ py: 3, textAlign: 'center' }}>
+              <CircularProgress size={22} />
+              <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 1 }}>
+                Checking handover notes from outgoing staff...
+              </Typography>
+            </Box>
+          ) : incomingHandovers.length === 0 ? (
+            <Alert severity="success" sx={{ borderRadius: 2 }}>
+              <Typography variant="body2" fontWeight={700}>
+                No pending handover notes from the previous shift.
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Tap <strong>Clock In Now</strong> below to begin your duty session.
+              </Typography>
+            </Alert>
+          ) : (
+            <Stack spacing={1.5} sx={{ maxHeight: 320, overflowY: 'auto', pr: 0.5 }}>
+              {incomingHandovers.map((h: any) => {
+                const isReading = speakingNoteId === h.id;
+                return (
+                  <Box
+                    key={h.id}
+                    sx={{
+                      p: 1.6,
+                      borderRadius: 2,
+                      bgcolor: '#eff6ff',
+                      border: '1.5px solid #bfdbfe',
+                    }}
+                  >
+                    <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1} sx={{ mb: 1 }}>
+                      <Box>
+                        <Typography variant="body2" fontWeight={800} color="#1e3a8a">
+                          From: {h.staffName} ({h.role})
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                          {h.shiftName} · {h.date} ({h.clockIn} → {h.clockOut})
+                        </Typography>
+                      </Box>
+                      <Button
+                        size="small"
+                        variant={isReading ? 'contained' : 'outlined'}
+                        color={isReading ? 'error' : 'primary'}
+                        startIcon={isReading ? <Stop sx={{ fontSize: 15 }} /> : <VolumeUp sx={{ fontSize: 15 }} />}
+                        onClick={() => handleToggleReadAloud(h.id, `Handover note from ${h.staffName}. ${h.handoverNote}`, h.handoverAudioUrl)}
+                        sx={{ textTransform: 'none', fontWeight: 800, fontSize: '0.72rem', py: 0.3, px: 1.1, borderRadius: 1.5, flexShrink: 0 }}
+                      >
+                        {isReading ? 'Stop Audio' : h.handoverAudioUrl ? 'Play Voice Note' : 'Listen (NG)'}
+                      </Button>
+                    </Stack>
+                    <Typography
+                      variant="body2"
+                      sx={{
+                        whiteSpace: 'pre-line',
+                        color: '#0f172a',
+                        bgcolor: '#ffffff',
+                        p: 1.2,
+                        borderRadius: 1.5,
+                        border: '1px solid #dbeafe',
+                        fontSize: '0.8rem',
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      {h.handoverNote}
+                    </Typography>
+                  </Box>
+                );
+              })}
+            </Stack>
+          )}
+        </Box>
+      );
+    }
+
+    // OUTGOING SHIFT CLOCK-OUT OR STANDALONE HANDOVER WRITING
+    const isStandaloneHandover = confirmModal.type === 'HANDOVER';
+    return (
+      <Box>
+        {savedHandoverId && (
+          <Alert severity="success" sx={{ mb: 1.5, borderRadius: 2, py: 0.4 }}>
+            <Typography variant="body2" fontWeight={800}>
+              Handover Linked to Active Shift — ID: {savedHandoverId}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {isStandaloneHandover
+                ? 'Your handover note is saved and linked to this shift. You can update it anytime before clocking out.'
+                : 'Your saved handover note is already linked to this shift. Review or click Submit Handover & Clock Out.'}
+            </Typography>
+          </Alert>
+        )}
+        <Box sx={{ p: 1.5, mb: 1.5, borderRadius: 2, bgcolor: isStandaloneHandover ? '#eff6ff' : '#fef2f2', border: `1px solid ${isStandaloneHandover ? '#bfdbfe' : '#fecaca'}` }}>
+          <Typography variant="body2" fontWeight={800} color={isStandaloneHandover ? '#1e3a8a' : '#991b1b'}>
+            {isStandaloneHandover
+              ? `Prepare Shift Handover Note — ${loggedInName}`
+              : `Closing active duty session for ${loggedInName}`}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.4 }}>
+            {isStandaloneHandover
+              ? 'Write or dictate your handover note now. It will be saved with a Handover ID tied to your current shift and automatically attached when you clock out.'
+              : 'Your full shift activity report has been auto-drafted below. You can edit it, tap a quick status, or speak to add remarks before clocking out.'}
+          </Typography>
+        </Box>
+
+        {/* Big, accessible Voice-to-Text & AI Polish Controls for low-tech / busy staff */}
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mb: 1.2 }}>
+          <Button
+            variant="contained"
+            color={isDictating ? 'error' : 'success'}
+            startIcon={
+              isTranscribing ? (
+                <CircularProgress size={16} color="inherit" />
+              ) : isDictating ? (
+                <MicOff />
+              ) : (
+                <Mic />
+              )
+            }
+            disabled={isTranscribing}
+            onClick={handleToggleHandoverMic}
+            sx={{
+              textTransform: 'none',
+              fontWeight: 800,
+              fontSize: '0.82rem',
+              px: 2,
+              py: 0.75,
+              borderRadius: 2,
+              boxShadow: isDictating ? '0 0 0 3px rgba(239,68,68,0.28)' : 'none',
+            }}
+          >
+            {isTranscribing
+              ? 'Transcribing Voice...'
+              : isDictating
+              ? 'Listening... Tap When Done'
+              : 'Tap to Speak (Voice-to-Text)'}
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={isRewriting ? <CircularProgress size={14} /> : <AutoAwesome sx={{ fontSize: 16 }} />}
+            disabled={isRewriting || isDictating || !clockNote.trim()}
+            onClick={() => handleRewriteHandover()}
+            sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.76rem', py: 0.65, px: 1.4, borderRadius: 2 }}
+          >
+            {isRewriting ? 'Polishing...' : 'Polish Note'}
+          </Button>
+        </Stack>
+
+        {/* One-Tap Quick Status Chips (Zero Typing Needed) */}
+        <Stack direction="row" spacing={0.7} flexWrap="wrap" useFlexGap sx={{ mb: 1.4 }}>
+          {QUICK_HANDOVER_CHIPS.map((chipText) => (
+            <Chip
+              key={chipText}
+              label={`+ ${chipText.split(' ').slice(0, 5).join(' ')}…`}
+              size="small"
+              clickable
+              variant="outlined"
+              color="primary"
+              onClick={() => handleAppendQuickChip(chipText)}
+              sx={{ fontSize: '0.68rem', fontWeight: 700, bgcolor: '#f8fafc' }}
+            />
+          ))}
+        </Stack>
+
+        {loadingDraft ? (
+          <Box sx={{ py: 3, textAlign: 'center', bgcolor: '#f8fafc', borderRadius: 2, border: '1px dashed #cbd5e1' }}>
+            <CircularProgress size={22} />
+            <Typography variant="caption" display="block" color="text.secondary" sx={{ mt: 1 }}>
+              Generating your full shift activity report (including overnight activities)...
+            </Typography>
+          </Box>
+        ) : (
+          <TextField
+            label="Auto-Generated Shift Activity & Handover Report (Editable)"
+            placeholder="Speak or type any additional handover remarks for the incoming staff..."
+            value={clockNote}
+            onChange={(e) => setClockNote(e.target.value)}
+            multiline
+            minRows={6}
+            maxRows={12}
+            fullWidth
+            size="small"
+            InputProps={{ sx: { fontSize: '0.82rem', lineHeight: 1.5 } }}
+          />
+        )}
+      </Box>
+    );
+  };
+
+  // Save Handover Note tied to active shift (with Handover ID) without clocking out yet
+  const handleSaveHandoverDraft = async () => {
+    const clean = clockNote.trim();
+    if (!clean) {
+      enqueueSnackbar('Please enter or dictate your handover note before saving.', { variant: 'warning' });
+      return;
+    }
+    setSavingHandover(true);
+    try {
+      const res = await api.post('/hr/attendance/handover-draft', {
+        empId: loggedInEmpId,
+        staffName: loggedInName,
+        handoverNote: clean,
+        handoverAudioData,
+      });
+      const hid = res.data?.data?.handoverId || null;
+      if (hid) setSavedHandoverId(hid);
+      enqueueSnackbar(res.data?.message || `Handover note saved (${hid || 'linked to shift'}).`, { variant: 'success' });
+      setConfirmModal({ open: false, type: 'HANDOVER' });
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to save handover note', { variant: 'error' });
+    } finally {
+      setSavingHandover(false);
+    }
+  };
 
   // Instant Clock In
   const handleClockIn = async () => {
@@ -301,6 +711,7 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
         staffName: loggedInName,
         role: loggedInRole,
         notes: clockNote || 'Dashboard 1-Click Handover Punch Out',
+        handoverAudioData,
         autoCloseShift: true,
       });
 
@@ -425,24 +836,49 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
 
           {/* Action Button */}
           {attendance.isClockedIn ? (
-            <Button
-              variant="contained"
-              color="error"
-              size="small"
-              fullWidth
-              startIcon={<ExitToApp sx={{ fontSize: '0.9rem !important' }} />}
-              onClick={() => setConfirmModal({ open: true, type: 'OUT' })}
-              sx={{
-                borderRadius: 2,
-                fontWeight: 800,
-                fontSize: '0.72rem',
-                textTransform: 'none',
-                py: 0.6,
-                boxShadow: '0 4px 12px rgba(220, 38, 38, 0.35)',
-              }}
-            >
-              Clock Out
-            </Button>
+            <Stack spacing={0.8}>
+              <Button
+                variant="contained"
+                color="error"
+                size="small"
+                fullWidth
+                startIcon={<ExitToApp sx={{ fontSize: '0.9rem !important' }} />}
+                onClick={() => setConfirmModal({ open: true, type: 'OUT' })}
+                sx={{
+                  borderRadius: 2,
+                  fontWeight: 800,
+                  fontSize: '0.72rem',
+                  textTransform: 'none',
+                  py: 0.6,
+                  boxShadow: '0 4px 12px rgba(220, 38, 38, 0.35)',
+                }}
+              >
+                Clock Out
+              </Button>
+              <Button
+                variant="outlined"
+                size="small"
+                fullWidth
+                startIcon={<Assignment sx={{ fontSize: '0.88rem !important', color: savedHandoverId ? '#86efac' : '#93c5fd' }} />}
+                onClick={() => setConfirmModal({ open: true, type: 'HANDOVER' })}
+                sx={{
+                  borderRadius: 2,
+                  fontWeight: 700,
+                  fontSize: '0.7rem',
+                  textTransform: 'none',
+                  py: 0.45,
+                  color: savedHandoverId ? '#bbf7d0' : '#dbeafe',
+                  borderColor: savedHandoverId ? 'rgba(134, 239, 172, 0.45)' : 'rgba(147, 197, 253, 0.38)',
+                  bgcolor: savedHandoverId ? 'rgba(22, 163, 74, 0.16)' : 'rgba(37, 99, 235, 0.16)',
+                  '&:hover': {
+                    bgcolor: savedHandoverId ? 'rgba(22, 163, 74, 0.28)' : 'rgba(37, 99, 235, 0.28)',
+                    borderColor: savedHandoverId ? '#86efac' : '#93c5fd',
+                  },
+                }}
+              >
+                {savedHandoverId ? `Handover Saved (${savedHandoverId.slice(-4)})` : 'Write Shift Handover'}
+              </Button>
+            </Stack>
           ) : attendance.isOnApprovedLeave ? (
             <Button
               variant="contained"
@@ -462,6 +898,29 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
             >
               Leave Active
             </Button>
+          ) : (attendance.shiftAccess?.reason === 'PENDING_MATRON_APPROVAL' || attendance.scheduledShift?.status === 'PENDING_MATRON_APPROVAL') ? (
+            <Tooltip title="Your nursing duty roster is awaiting approval from the Nursing Unit Lead before clock-in is enabled." arrow>
+              <span>
+                <Button
+                  variant="contained"
+                  size="small"
+                  fullWidth
+                  disabled
+                  startIcon={<Lock sx={{ fontSize: '0.85rem !important', color: '#fde68a !important' }} />}
+                  sx={{
+                    borderRadius: 2,
+                    fontWeight: 800,
+                    fontSize: '0.7rem',
+                    textTransform: 'none',
+                    py: 0.6,
+                    bgcolor: 'rgba(217, 119, 6, 0.45) !important',
+                    color: '#fde68a !important',
+                  }}
+                >
+                  Awaiting Approval
+                </Button>
+              </span>
+            </Tooltip>
           ) : (
             <Button
               variant="contained"
@@ -486,55 +945,52 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
         </Box>
 
         {/* Modal Dialog */}
-        <Dialog
-          open={confirmModal.open}
-          onClose={() => setConfirmModal({ open: false, type: 'IN' })}
-          maxWidth="xs"
-          fullWidth
-        >
-          <DialogTitle sx={{ fontWeight: 900, color: PRIMARY, display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Fingerprint sx={{ color: confirmModal.type === 'IN' ? SUCCESS : '#dc2626' }} />
-            {confirmModal.type === 'IN' ? 'Confirm Shift Clock-In' : 'Confirm Shift Clock-Out & Handover'}
-          </DialogTitle>
-          <DialogContent dividers>
-            <Box sx={{ p: 1.5, mb: 2, borderRadius: 2, bgcolor: confirmModal.type === 'IN' ? '#f0fdf4' : '#fef2f2', border: `1px solid ${confirmModal.type === 'IN' ? '#bbf7d0' : '#fecaca'}` }}>
-              <Typography variant="body2" fontWeight={800} color={confirmModal.type === 'IN' ? '#166534' : '#991b1b'}>
-                {confirmModal.type === 'IN'
-                  ? `Ready to begin duty session for ${attendance.shiftName}?`
-                  : `Closing active duty session for ${loggedInName}?`}
-              </Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-                Staff ID: <strong>{loggedInEmpId}</strong> · Role: <strong>{loggedInRole}</strong> · Dept: <strong>{loggedInDept}</strong>
-              </Typography>
-            </Box>
-
-            <TextField
-              label="Handover Notes / Duty Memo (Optional)"
-              placeholder={confirmModal.type === 'IN' ? 'e.g., Resumed OPD desk, till float counted' : 'e.g., Handed over Ward 3 beds to incoming staff'}
-              value={clockNote}
-              onChange={(e) => setClockNote(e.target.value)}
-              multiline
-              rows={2}
-              fullWidth
-              size="small"
-            />
-          </DialogContent>
-          <DialogActions sx={{ p: 2 }}>
-            <Button onClick={() => setConfirmModal({ open: false, type: 'IN' })} color="inherit" disabled={actionLoading}>
-              Cancel
-            </Button>
-            <Button
-              variant="contained"
-              color={confirmModal.type === 'IN' ? 'success' : 'error'}
-              onClick={confirmModal.type === 'IN' ? handleClockIn : handleClockOut}
-              disabled={actionLoading}
-              startIcon={actionLoading ? <CircularProgress size={16} color="inherit" /> : confirmModal.type === 'IN' ? <CheckCircle /> : <ExitToApp />}
-              sx={{ fontWeight: 800, px: 2.5 }}
-            >
-              {actionLoading ? 'Recording...' : confirmModal.type === 'IN' ? 'Clock In Now' : 'Confirm Clock Out'}
-            </Button>
-          </DialogActions>
-        </Dialog>
+        {/* ── Quick Clock In / Out Confirmation Dialog (Sidebar Compact Mode) ── */}
+      <Dialog
+        open={confirmModal.open}
+        onClose={() => setConfirmModal({ open: false, type: 'IN' })}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 900, color: PRIMARY, display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Fingerprint sx={{ color: confirmModal.type === 'IN' ? SUCCESS : confirmModal.type === 'HANDOVER' ? PRIMARY : '#dc2626' }} />
+          {confirmModal.type === 'IN'
+            ? 'Confirm Shift Clock-In & Incoming Handover'
+            : confirmModal.type === 'HANDOVER'
+            ? 'Write Shift Handover Note'
+            : 'Confirm Shift Clock-Out & Handover Report'}
+        </DialogTitle>
+        <DialogContent dividers>
+          {renderHandoverDialogBody()}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setConfirmModal({ open: false, type: 'IN' })} color="inherit" disabled={actionLoading || savingHandover || isTranscribing}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color={confirmModal.type === 'IN' ? 'success' : confirmModal.type === 'HANDOVER' ? 'primary' : 'error'}
+            onClick={
+              confirmModal.type === 'IN'
+                ? handleClockIn
+                : confirmModal.type === 'HANDOVER'
+                ? handleSaveHandoverDraft
+                : handleClockOut
+            }
+            disabled={actionLoading || savingHandover || isTranscribing}
+            startIcon={(actionLoading || savingHandover) ? <CircularProgress size={16} color="inherit" /> : confirmModal.type === 'IN' ? <CheckCircle /> : confirmModal.type === 'HANDOVER' ? <Assignment /> : <ExitToApp />}
+            sx={{ fontWeight: 800, px: 2.5 }}
+          >
+            {actionLoading || savingHandover
+              ? 'Saving...'
+              : confirmModal.type === 'IN'
+              ? (incomingHandovers.length > 0 ? 'Acknowledge & Clock In' : 'Clock In Now')
+              : confirmModal.type === 'HANDOVER'
+              ? (savedHandoverId ? 'Update Handover Note' : 'Save Handover Note')
+              : 'Submit Handover & Clock Out'}
+          </Button>
+        </DialogActions>
+      </Dialog>
       </>
     );
   }
@@ -833,92 +1289,45 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
       <Dialog
         open={confirmModal.open}
         onClose={() => setConfirmModal({ open: false, type: 'IN' })}
-        maxWidth="xs"
+        maxWidth="sm"
         fullWidth
       >
         <DialogTitle sx={{ fontWeight: 900, color: PRIMARY, display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Fingerprint sx={{ color: confirmModal.type === 'IN' ? SUCCESS : '#dc2626' }} />
-          {confirmModal.type === 'IN' ? 'Confirm Shift Clock-In' : 'Confirm Shift Clock-Out & Handover'}
+          <Fingerprint sx={{ color: confirmModal.type === 'IN' ? SUCCESS : confirmModal.type === 'HANDOVER' ? PRIMARY : '#dc2626' }} />
+          {confirmModal.type === 'IN'
+            ? 'Confirm Shift Clock-In & Incoming Handover'
+            : confirmModal.type === 'HANDOVER'
+            ? 'Write Shift Handover Note'
+            : 'Confirm Shift Clock-Out & Handover Report'}
         </DialogTitle>
         <DialogContent dividers>
-          <Box sx={{ p: 1.5, mb: 2, borderRadius: 2, bgcolor: confirmModal.type === 'IN' ? '#f0fdf4' : '#fef2f2', border: `1px solid ${confirmModal.type === 'IN' ? '#bbf7d0' : '#fecaca'}` }}>
-            <Typography variant="body2" fontWeight={800} color={confirmModal.type === 'IN' ? '#166534' : '#991b1b'}>
-              {confirmModal.type === 'IN'
-                ? `Ready to begin duty session for ${attendance.shiftName}?`
-                : `Closing active duty session for ${loggedInName}?`}
-            </Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
-              Staff ID: <strong>{user?.username || loggedInEmpId}</strong> · Role: <strong>{loggedInRole}</strong> · Dept: <strong>{loggedInDept}</strong>
-            </Typography>
-          </Box>
-
-          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
-            <Typography variant="caption" fontWeight={700} color="text.secondary">
-              {isDictating ? '🎙️ Listening... Speak your handover note' : 'Dictate or type your handover note'}
-            </Typography>
-            <Stack direction="row" spacing={0.8} alignItems="center">
-              <Tooltip title={isDictating ? 'Stop Voice Dictation' : 'Dictate Handover Note (Auto Clinical Rewrite)'}>
-                <IconButton
-                  size="small"
-                  color={isDictating ? 'error' : 'primary'}
-                  onClick={handleToggleHandoverMic}
-                  sx={{
-                    bgcolor: isDictating ? '#fee2e2' : '#eff6ff',
-                    border: isDictating ? '1px solid #ef4444' : '1px solid #bfdbfe',
-                    '&:hover': { bgcolor: isDictating ? '#fecaca' : '#dbeafe' },
-                  }}
-                >
-                  {isDictating ? <MicOff fontSize="small" /> : <Mic fontSize="small" />}
-                </IconButton>
-              </Tooltip>
-              <Tooltip title="Clinically & Professionally Rewrite Note">
-                <span>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={isRewriting ? <CircularProgress size={13} /> : <AutoAwesome sx={{ fontSize: 15 }} />}
-                    disabled={isRewriting || !clockNote.trim()}
-                    onClick={() => handleRewriteHandover()}
-                    sx={{
-                      textTransform: 'none',
-                      fontWeight: 700,
-                      fontSize: '0.72rem',
-                      py: 0.3,
-                      px: 1,
-                      borderRadius: 1.5,
-                    }}
-                  >
-                    {isRewriting ? 'Rewriting...' : 'Rewrite'}
-                  </Button>
-                </span>
-              </Tooltip>
-            </Stack>
-          </Stack>
-
-          <TextField
-            label="Handover Notes / Duty Memo (Optional)"
-            placeholder={confirmModal.type === 'IN' ? 'e.g., Resumed OPD desk, received 4 patients from previous shift' : 'e.g., Handed over Ward 3 beds and pending vitals to incoming staff'}
-            value={clockNote}
-            onChange={(e) => setClockNote(e.target.value)}
-            multiline
-            rows={3}
-            fullWidth
-            size="small"
-          />
+          {renderHandoverDialogBody()}
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setConfirmModal({ open: false, type: 'IN' })} color="inherit" disabled={actionLoading}>
+          <Button onClick={() => setConfirmModal({ open: false, type: 'IN' })} color="inherit" disabled={actionLoading || savingHandover || isTranscribing}>
             Cancel
           </Button>
           <Button
             variant="contained"
-            color={confirmModal.type === 'IN' ? 'success' : 'error'}
-            onClick={confirmModal.type === 'IN' ? handleClockIn : handleClockOut}
-            disabled={actionLoading}
-            startIcon={actionLoading ? <CircularProgress size={16} color="inherit" /> : confirmModal.type === 'IN' ? <CheckCircle /> : <ExitToApp />}
+            color={confirmModal.type === 'IN' ? 'success' : confirmModal.type === 'HANDOVER' ? 'primary' : 'error'}
+            onClick={
+              confirmModal.type === 'IN'
+                ? handleClockIn
+                : confirmModal.type === 'HANDOVER'
+                ? handleSaveHandoverDraft
+                : handleClockOut
+            }
+            disabled={actionLoading || savingHandover || isTranscribing}
+            startIcon={(actionLoading || savingHandover) ? <CircularProgress size={16} color="inherit" /> : confirmModal.type === 'IN' ? <CheckCircle /> : confirmModal.type === 'HANDOVER' ? <Assignment /> : <ExitToApp />}
             sx={{ fontWeight: 800, px: 2.5 }}
           >
-            {actionLoading ? 'Recording...' : confirmModal.type === 'IN' ? 'Clock In Now' : 'Confirm Clock Out'}
+            {actionLoading || savingHandover
+              ? 'Saving...'
+              : confirmModal.type === 'IN'
+              ? (incomingHandovers.length > 0 ? 'Acknowledge & Clock In' : 'Clock In Now')
+              : confirmModal.type === 'HANDOVER'
+              ? (savedHandoverId ? 'Update Handover Note' : 'Save Handover Note')
+              : 'Submit Handover & Clock Out'}
           </Button>
         </DialogActions>
       </Dialog>

@@ -24,11 +24,22 @@ router.get('/events', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
 
   clients.push(res);
 
+  // Keep-alive heartbeat every 25s so LAN routers/browsers never silently drop SSE
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+    }
+  }, 25000);
+
   req.on('close', () => {
+    clearInterval(heartbeat);
     clients = clients.filter(c => c !== res);
   });
 });
@@ -108,7 +119,7 @@ router.get('/wards', authMiddleware, async (req, res, next) => {
 router.get('/', authMiddleware, async (req, res, next) => {
   try {
     const { status, type, page = '1', limit = '50' } = req.query;
-    
+
     const p = parseInt(page as string) || 1;
     const l = parseInt(limit as string) || 50;
     const skip = (p - 1) * l;
@@ -169,15 +180,45 @@ router.get('/', authMiddleware, async (req, res, next) => {
         ]);
         if (unpaidCount === 0 && paidCount > 0) {
           console.log(`[Visits] Auto-advancing visit ${v.id} from AWAITING_PAYMENT via PAYMENT_CONFIRMED (follows active workflow)`);
-          await autoAdvanceVisitToStatus(v.id, 'PAYMENT_CONFIRMED', 'System (Auto-Heal)').catch(() => {});
+          await autoAdvanceVisitToStatus(v.id, 'PAYMENT_CONFIRMED', 'System (Auto-Heal)').catch(() => { });
           const refreshed = await prisma.visit.findUnique({ where: { id: v.id }, select: { status: true } });
           if (refreshed) v.status = refreshed.status;
         }
       }
     }
 
+    // Resolve readable staff names for `createdBy` (supports both full names and legacy usernames/employeeIds)
+    const allStaffForNames = await prisma.staff.findMany({
+      select: {
+        firstName: true,
+        lastName: true,
+        employeeId: true,
+        userId: true,
+        user: { select: { username: true } },
+      },
+    }).catch(() => []);
+    const staffLookup = new Map<string, string>();
+    for (const st of allStaffForNames) {
+      const fullName = `${st.firstName || ''} ${st.lastName || ''}`.trim();
+      if (!fullName) continue;
+      if (st.employeeId) staffLookup.set(st.employeeId.toLowerCase(), fullName);
+      if (st.userId) staffLookup.set(st.userId.toLowerCase(), fullName);
+      if (st.user?.username) staffLookup.set(st.user.username.toLowerCase(), fullName);
+    }
+
+    const enrichedVisits = visits.map((v: any) => {
+      const rawCreator = String(v.createdBy || '').trim();
+      const resolvedCreator = rawCreator
+        ? (staffLookup.get(rawCreator.toLowerCase()) || rawCreator)
+        : null;
+      return {
+        ...v,
+        checkedInByName: resolvedCreator,
+      };
+    });
+
     res.json({
-      data: visits,
+      data: enrichedVisits,
       pagination: {
         total,
         page: p,
@@ -200,6 +241,20 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
       return res.status(404).json({ message: 'Patient not found' });
     }
 
+    // Hard clinical-safety gate: block check-in for any non-ACTIVE patient (e.g. DECEASED, TRANSFERRED, INACTIVE, SUSPENDED)
+    const patStatus = String(patient.status || 'ACTIVE').toUpperCase();
+    if (patStatus !== 'ACTIVE' || patient.isActive === false) {
+      const effectiveStatus = patStatus !== 'ACTIVE' ? patStatus : 'INACTIVE';
+      return res.status(403).json({
+        code: 'PATIENT_NOT_ACTIVE',
+        patientStatus: effectiveStatus,
+        message:
+          effectiveStatus === 'DECEASED'
+            ? `Check-in BLOCKED: ${patient.firstName} ${patient.lastName} (${patient.patientNumber}) is recorded as DECEASED. Clinical check-in is permanently restricted (contact Hospital Administrator if recorded in error).`
+            : `Check-in BLOCKED: ${patient.firstName} ${patient.lastName} (${patient.patientNumber}) status is currently ${effectiveStatus}. Please open the patient's MPI profile and update their status to ACTIVE before checking them in.`,
+      });
+    }
+
     // Generate unique Visit number
     const count = await prisma.visit.count();
     const visitNum = `VIS-${new Date().getFullYear()}-${(count + 1).toString().padStart(6, '0')}`;
@@ -213,6 +268,24 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
       selectedSvc = await prisma.consultationService.findUnique({ where: { id: consultationServiceId } });
     }
 
+    // Resolve the logged-in staff member's full display name for "Checked In By"
+    let checkedInByName = req.user?.username || null;
+    if (req.user?.userId) {
+      const staffRec = await prisma.staff.findFirst({
+        where: { userId: String(req.user.userId) },
+        select: { firstName: true, lastName: true, user: { select: { username: true } } },
+      }).catch(() => null);
+      if (staffRec) {
+        checkedInByName = `${staffRec.firstName || ''} ${staffRec.lastName || ''}`.trim() || staffRec.user?.username || checkedInByName;
+      } else {
+        const userRec = await prisma.user.findUnique({
+          where: { id: String(req.user.userId) },
+          select: { username: true },
+        }).catch(() => null);
+        if (userRec?.username) checkedInByName = userRec.username;
+      }
+    }
+
     const visit = await prisma.visit.create({
       data: {
         visitNumber: visitNum,
@@ -221,7 +294,7 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
         status: 'REGISTERED',
         chiefComplaint: chiefComplaint || customServiceName || null,
         consultationServiceId: selectedSvc ? selectedSvc.id : null,
-        createdBy: req.user.username,
+        createdBy: checkedInByName || 'Hospital Staff',
       },
     });
 
@@ -287,42 +360,76 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
       let activeCoverage: any = null;
       let patientPortion = servicePrice;
       let insurancePortion = 0;
+      let isPrimaryCapitated = false;
+      let isSecondaryFfs = false;
 
       activeCoverage = await prisma.patientInsurancePolicy.findFirst({
         where: { patientId, isActive: true },
-        include: { plan: true },
+        include: { plan: true, provider: true },
       });
 
-      if (activeCoverage && selectedSvc) {
-        const benefitItem = await prisma.insuranceBenefitCatalogItem.findFirst({
-          where: {
-            planId: activeCoverage.planId,
-            serviceCode: selectedSvc.code,
-          },
-        });
-        if (benefitItem) {
-          if (benefitItem.coverageType === 'FULL') {
-            patientPortion = 0;
-            insurancePortion = servicePrice;
-          } else if (benefitItem.coverageType === 'PARTIAL') {
-            const pct = Number(benefitItem.coveragePct || 0) / 100;
-            insurancePortion = servicePrice * pct;
-            patientPortion = servicePrice - insurancePortion;
-          } else if (benefitItem.coverageType === 'EXCLUDED') {
-            patientPortion = servicePrice;
-            insurancePortion = 0;
+      if (activeCoverage) {
+        const svcHay = `${finalVisitType} ${serviceName} ${serviceCode}`.toLowerCase();
+        const looksSecondary =
+          ['INPATIENT', 'MATERNITY', 'LABOUR_DELIVERY', 'RADIOLOGY_ONLY'].includes(finalVisitType) ||
+          /(surg|theatre|operation|admiss|inpatient|ct\s|mri|ultrasound|dialysis|transfus|c-section|caesarean|procedure|endoscop|biopsy)/.test(svcHay);
+
+        isPrimaryCapitated = !looksSecondary;
+        isSecondaryFfs = looksSecondary;
+
+        if (isPrimaryCapitated) {
+          // Primary Care (Capitated HMO): 100% covered under monthly capitation, ₦0 patient payment, auto-cleared from Cashier
+          patientPortion = 0;
+          insurancePortion = servicePrice;
+        } else {
+          // Secondary Care (Fee-For-Service): default 90% HMO / 10% patient co-pay, awaits HMO PA Code
+          const copayPct = Number(activeCoverage.plan?.copayPercentage ?? 10);
+          patientPortion = Math.round((servicePrice * copayPct) / 100);
+          insurancePortion = Math.max(0, servicePrice - patientPortion);
+        }
+
+        if (selectedSvc) {
+          const benefitItem = await prisma.insuranceBenefitCatalogItem.findFirst({
+            where: {
+              planId: activeCoverage.planId,
+              serviceCode: selectedSvc.code,
+            },
+          });
+          if (benefitItem) {
+            if (benefitItem.coverageType === 'FULL') {
+              patientPortion = 0;
+              insurancePortion = servicePrice;
+              isPrimaryCapitated = true;
+              isSecondaryFfs = false;
+            } else if (benefitItem.coverageType === 'PARTIAL') {
+              const pct = Number(benefitItem.coveragePct || 90) / 100;
+              insurancePortion = Math.round(servicePrice * pct);
+              patientPortion = Math.max(0, servicePrice - insurancePortion);
+              isPrimaryCapitated = false;
+              isSecondaryFfs = true;
+            } else if (benefitItem.coverageType === 'EXCLUDED') {
+              patientPortion = servicePrice;
+              insurancePortion = 0;
+              isPrimaryCapitated = false;
+            }
           }
         }
       }
+
+      const autoClearedAtCheckIn = finalVisitType === 'EMERGENCY' || isPrimaryCapitated;
 
       // Create database Invoice
       const dbInvoice = await prisma.invoice.create({
         data: {
           patientId,
-          status: finalVisitType === 'EMERGENCY' ? 'PAID' : 'ISSUED',
+          status: autoClearedAtCheckIn ? 'PAID' : 'ISSUED',
           total: servicePrice,
-          amountPaid: finalVisitType === 'EMERGENCY' ? servicePrice : 0,
-          reasonText: `Consultation fee: ${serviceName}`,
+          amountPaid: autoClearedAtCheckIn ? servicePrice : 0,
+          reasonText: isPrimaryCapitated
+            ? `Primary Care (Capitated HMO · ${activeCoverage?.provider?.code || 'HMO'} Auto-Cleared): ${serviceName}`
+            : isSecondaryFfs
+              ? `Secondary Care (FFS · Awaiting HMO PA Code): ${serviceName}`
+              : `Consultation fee: ${serviceName}`,
         },
       });
 
@@ -336,11 +443,13 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
           patientId,
           patientName: `${patient.firstName} ${patient.lastName}`,
           visitId: visit.id,
+          serviceTier: isPrimaryCapitated ? 'PRIMARY_CAPITATED' : isSecondaryFfs ? 'SECONDARY_FFS' : 'SELF_PAY',
+          hmoAuthStatus: isPrimaryCapitated ? 'CAPITATED_AUTO_CLEARED' : isSecondaryFfs ? 'AWAITING_PA_CODE' : null,
           items: [
             {
               chargeCode: serviceCode,
               name: serviceName,
-              category: 'Consultation',
+              category: isSecondaryFfs ? 'Secondary FFS' : 'Consultation',
               quantity: 1,
               unitPrice: servicePrice,
               vat: 0,
@@ -351,17 +460,24 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
           discountAmount: 0,
           totalAmount: servicePrice,
           patientAmount: patientPortion,
+          insuranceAmount: insurancePortion,
           donorAmount: 0,
           fundingSource: activeCoverage ? 'HMO' : 'SELF_PAY',
           payerId: activeCoverage?.planId || null,
-          status: finalVisitType === 'EMERGENCY' ? 'PAID' : 'ISSUED',
-          amountPaid: finalVisitType === 'EMERGENCY' ? servicePrice : 0,
-          outstanding: finalVisitType === 'EMERGENCY' ? 0 : servicePrice,
+          schemeCode: activeCoverage?.provider?.code || null,
+          status: autoClearedAtCheckIn ? 'PAID' : 'ISSUED',
+          amountPaid: autoClearedAtCheckIn ? servicePrice : 0,
+          outstanding: autoClearedAtCheckIn ? 0 : servicePrice,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
       } catch (e) {
         console.error('[Visits Checkin] In-memory billing push failed:', e);
+      }
+
+      // If Primary Care Capitated HMO, bypass Cashier billing gate immediately
+      if (isPrimaryCapitated) {
+        servicePrice = 0;
       }
     }
 
@@ -461,8 +577,11 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
       resourceId: visit.id,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
-      changes: { visitNumber: visitNum, patientId, visitType: finalVisitType },
+      changes: { visitNumber: visitNum, patientId, visitType: finalVisitType, checkedInBy: checkedInByName },
     });
+
+    // Instantly broadcast check-in to all connected client laptops via SSE
+    notifyVisitsChange();
 
     res.status(201).json({ success: true, visit });
   } catch (error) {
@@ -1080,7 +1199,7 @@ router.post('/:id/return-to-doctor', authMiddleware, async (req: any, res, next)
           currentStatus: 'WAITING_CONSULTATION',
           currentStepOrder: consultStep?.stepOrder ?? wfState.currentStepOrder,
         },
-      }).catch(() => {});
+      }).catch(() => { });
     }
 
     // Reactivate existing CONSULTATION queue ticket or create a fresh one
@@ -1117,7 +1236,7 @@ router.post('/:id/return-to-doctor', authMiddleware, async (req: any, res, next)
     await prisma.encounter.updateMany({
       where: { visitId },
       data: { status: 'ARRIVED', reasonText: reason },
-    }).catch(() => {});
+    }).catch(() => { });
 
     notifyVisitsChange();
 
@@ -1129,7 +1248,7 @@ router.post('/:id/return-to-doctor', authMiddleware, async (req: any, res, next)
       changes: { visitNumber: visit.visitNumber, reason, feeCharged: 0 },
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],
-    }).catch(() => {});
+    }).catch(() => { });
 
     res.json({
       success: true,
@@ -1181,7 +1300,7 @@ export async function runEndOfDayVisitSweep(): Promise<{ closedCount: number; en
           department: { notIn: ['IPD', 'INPATIENT', 'ICU', 'MATERNITY', 'LABOUR_WARD'] },
         },
         data: { status: 'COMPLETED', completedAt: new Date() },
-      }).catch(() => {});
+      }).catch(() => { });
       console.log(`[Visits] End-of-day sweep auto-ended ${endedOpdEncounters} prior-day OPD encounter(s) (Inpatient wards untouched).`);
     }
 
@@ -1270,7 +1389,7 @@ export async function runEndOfDayVisitSweep(): Promise<{ closedCount: number; en
           await prisma.patientQueue.updateMany({
             where: { visitId: v.id, status: { in: ['WAITING', 'CALLED'] } },
             data: { status: 'COMPLETED', completedAt: new Date() },
-          }).catch(() => {});
+          }).catch(() => { });
           closedCount++;
         }
       }

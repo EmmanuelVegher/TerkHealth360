@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, powerSaveBlocker, shell, nativeImage, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, Tray, powerSaveBlocker, shell, nativeImage, ipcMain, session, systemPreferences } = require('electron');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -572,6 +572,42 @@ if (!gotSingleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
+  // Enable full Camera & Microphone access inside the compiled Electron app (Windows, macOS, Linux)
+  // for Patient Photo Capture, AI Paper Folder Camera Scanning, Biometric Voice Handover, and Voice Dictation.
+  try {
+    const allowedMediaPermissions = new Set([
+      'media',
+      'audioCapture',
+      'videoCapture',
+      'mediaKeySystem',
+      'notifications',
+      'clipboard-read',
+      'clipboard-sanitized-write',
+    ]);
+
+    session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+      if (allowedMediaPermissions.has(permission)) return true;
+      return true;
+    });
+
+    session.defaultSession.setPermissionRequestHandler(async (_webContents, permission, callback) => {
+      if (allowedMediaPermissions.has(permission)) {
+        if (process.platform === 'darwin' && permission === 'media') {
+          try {
+            await systemPreferences.askForMediaAccess('camera');
+            await systemPreferences.askForMediaAccess('microphone');
+          } catch (_) {}
+        }
+        callback(true);
+        return;
+      }
+      callback(true);
+    });
+    console.log('[Electron] Camera & Microphone permission handlers enabled.');
+  } catch (permErr) {
+    console.warn('[Electron] Could not register media permission handlers:', permErr.message);
+  }
+
   // Prevent the OS from putting the host PC to sleep while the hospital server is running
   // (The display/monitor can still turn off normally to save power.)
   try {

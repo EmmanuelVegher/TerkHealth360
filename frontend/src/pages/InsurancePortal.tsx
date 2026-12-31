@@ -18,7 +18,7 @@ import {
   AccountBalance, MonetizationOn, EventNote, FolderShared, ReceiptLong,
   Assessment, Description, Settings, ContactPhone, PhoneInTalk, Public,
   PhoneCallback, HelpOutline, ArrowForward, ContentCopy, LockReset,
-  Link as LinkIcon, FamilyRestroom, Person, Group, PersonAdd, PersonSearch
+  Link as LinkIcon, FamilyRestroom, Person, Group, PersonAdd, PersonSearch, SwapHoriz, ChevronLeft, ChevronRight, PowerSettingsNew
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
@@ -70,7 +70,7 @@ export default function InsurancePortal() {
   // 2: Monthly Capitation
   // 3: Fee-For-Service (FFS) Claims
   // 4: Authorization Codes & Bill Chart
-  // 5: Accredited Hospital Units
+  // [Commented out Tab 5: Accredited Hospital Units - Superseded by live Tariffs & Code Master]
   // 6: Insurance Audit & Daily Receipts
   // 7: Tariffs & Code Master
   const [tabValue, setTabValue] = useState(0);
@@ -84,7 +84,7 @@ export default function InsurancePortal() {
     else if (path.includes('/capitation')) setTabValue(2);
     else if (path.includes('/fee-for-service')) setTabValue(3);
     else if (path.includes('/authorizations')) setTabValue(4);
-    else if (path.includes('/accredited-units')) setTabValue(5);
+    else if (path.includes('/accredited-units')) setTabValue(7); // Redirect hidden Accredited Units route to Tariffs & Code Master
     else if (path.includes('/audit')) setTabValue(6);
     else if (path.includes('/tariffs')) setTabValue(7);
     else setTabValue(0);
@@ -92,18 +92,16 @@ export default function InsurancePortal() {
 
   const handleTabChange = (_: any, newValue: number) => {
     setTabValue(newValue);
-    const routes = [
-      '/insurance-portal',
-      '/insurance-portal/schemes-config',
-      // '/insurance-portal/coverage-verification', // Handled at Cashier Billing desk
-      // '/insurance-portal/monthly-register', // Merged into /insurance-portal
-      '/insurance-portal/capitation',
-      '/insurance-portal/fee-for-service',
-      '/insurance-portal/authorizations',
-      '/insurance-portal/accredited-units',
-      '/insurance-portal/audit',
-      '/insurance-portal/tariffs',
-    ];
+    const routes: Record<number, string> = {
+      0: '/insurance-portal',
+      1: '/insurance-portal/schemes-config',
+      2: '/insurance-portal/capitation',
+      3: '/insurance-portal/fee-for-service',
+      4: '/insurance-portal/authorizations',
+      // 5: '/insurance-portal/accredited-units', // Hidden — superseded by Tariffs & Code Master
+      6: '/insurance-portal/audit',
+      7: '/insurance-portal/tariffs',
+    };
     if (routes[newValue]) navigate(routes[newValue]);
   };
 
@@ -169,10 +167,15 @@ export default function InsurancePortal() {
 
   // Tariffs & Code Master State
   const [tariffs, setTariffs] = useState<any[]>([]);
-  const [tariffsSummary, setTariffsSummary] = useState<any>({ totalItems: 0, categoriesCount: 0, preAuthItemsCount: 0 });
+  const [tariffsSummary, setTariffsSummary] = useState<any>({ totalItems: 0, categoriesCount: 0, primaryCount: 0, secondaryCount: 0, preAuthItemsCount: 0 });
   const [tariffCategories, setTariffCategories] = useState<string[]>([]);
   const [tariffCategoryFilter, setTariffCategoryFilter] = useState('ALL');
+  const [tariffTierFilter, setTariffTierFilter] = useState<'ALL' | 'PRIMARY' | 'SECONDARY'>('ALL');
+  const [togglingTierId, setTogglingTierId] = useState<string | null>(null);
+  const [togglingSchemeId, setTogglingSchemeId] = useState<string | null>(null);
   const [tariffSearch, setTariffSearch] = useState('');
+  const [tariffPage, setTariffPage] = useState(0);
+  const [tariffRowsPerPage, setTariffRowsPerPage] = useState(25);
   const [syncingChargeMaster, setSyncingChargeMaster] = useState(false);
   const [openAddTariffDialog, setOpenAddTariffDialog] = useState(false);
   const [openEditTariffDialog, setOpenEditTariffDialog] = useState(false);
@@ -182,10 +185,11 @@ export default function InsurancePortal() {
   const [savingTariff, setSavingTariff] = useState(false);
 
   const [tariffForm, setTariffForm] = useState<any>({
-    category: 'Consultation',
+    category: 'General Consultation',
     serviceCode: '',
     serviceName: '',
     privateFee: 5000,
+    serviceTier: 'PRIMARY',
     nhiaTariff: 0,
     esauhcTariff: 0,
     mutualTariff: 0,
@@ -276,6 +280,36 @@ export default function InsurancePortal() {
   const [depPatientToLink, setDepPatientToLink] = useState<any | null>(null);
   const [depReconcileLoading, setDepReconcileLoading] = useState(false);
   const [cardPreviewClient, setCardPreviewClient] = useState<any | null>(null);
+  const schemeCarouselRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollSchemeCarousel = (direction: 'left' | 'right') => {
+    const el = schemeCarouselRef.current;
+    if (!el) return;
+    const step = Math.max(280, Math.round(el.clientWidth * 0.75));
+    el.scrollBy({ left: direction === 'left' ? -step : step, behavior: 'smooth' });
+  };
+  const [statusModalClient, setStatusModalClient] = useState<any | null>(null);
+  const [newClientStatus, setNewClientStatus] = useState<string>('ACTIVE');
+  const [statusChangeReason, setStatusChangeReason] = useState<string>('');
+  const [savingStatusChange, setSavingStatusChange] = useState<boolean>(false);
+
+  const handleConfirmClientStatusChange = async () => {
+    if (!statusModalClient) return;
+    setSavingStatusChange(true);
+    try {
+      const res = await api.patch(`/insurance/clients/${statusModalClient.id}/status`, {
+        status: newClientStatus,
+        reason: statusChangeReason.trim(),
+      });
+      enqueueSnackbar(res.data?.message || `Enrollee status updated to ${newClientStatus}.`, { variant: 'success' });
+      setStatusModalClient(null);
+      setStatusChangeReason('');
+      fetchAllData();
+    } catch (err: any) {
+      enqueueSnackbar(err.response?.data?.message || 'Failed to update enrollee status', { variant: 'error' });
+    } finally {
+      setSavingStatusChange(false);
+    }
+  };
   const [cardPrintFormat, setCardPrintFormat] = useState<'CR80_PVC' | 'PAPER_CARD'>('CR80_PVC');
   const [newDepForm, setNewDepForm] = useState<{
     name: string;
@@ -401,27 +435,55 @@ export default function InsurancePortal() {
     notes: 'Prior authorization code approved and validated against benefit schedule.',
   });
 
-  // ── Fetch All Live Data ───────────────────────────────────────────────────
+  // ── Fast Tariffs-Only Refresh (avoids re-fetching 10 unrelated tabs) ──────
+  const fetchTariffsOnly = useCallback(async () => {
+    try {
+      const [schemesRes, tariffsRes] = await Promise.all([
+        api.get('/insurance/schemes').catch(() => ({ data: { data: [] } })),
+        api.get('/insurance/tariffs').catch(() => ({ data: { data: [], summary: {}, categories: [] } })),
+      ]);
+      setSchemes(schemesRes.data?.data || []);
+      setTariffs(tariffsRes.data?.data || []);
+      setTariffsSummary(tariffsRes.data?.summary || {});
+      setTariffCategories(tariffsRes.data?.categories || []);
+    } catch (err) {
+      console.error('Failed refreshing tariffs:', err);
+    }
+  }, []);
+
+  // ── Fetch All Live Data (Priority-loads Schemes + Tariffs immediately) ────
   const fetchAllData = useCallback(async () => {
     setLoading(true);
     try {
-      const [
-        schemesRes, clientsRes, monthlyRes, capRes, ffsRes, authRes, billRes, unitsRes, auditRes, verifRes, tariffsRes
-      ] = await Promise.all([
+      // Phase 1: Priority-load lightweight Schemes & Tariffs first so /tariffs renders immediately
+      const [schemesRes, tariffsRes] = await Promise.all([
         api.get('/insurance/schemes').catch(() => ({ data: { data: [] } })),
+        api.get('/insurance/tariffs').catch(() => ({ data: { data: [], summary: {}, categories: [] } })),
+      ]);
+      setSchemes(schemesRes.data?.data || []);
+      setTariffs(tariffsRes.data?.data || []);
+      setTariffsSummary(tariffsRes.data?.summary || {});
+      setTariffCategories(tariffsRes.data?.categories || []);
+
+      // Stop blocking spinner immediately when viewing Tariffs or Schemes Config
+      if (location.pathname.toLowerCase().includes('/tariffs') || location.pathname.toLowerCase().includes('/schemes-config')) {
+        setLoading(false);
+      }
+
+      // Phase 2: Hydrate remaining tabs in parallel in the background
+      const [
+        clientsRes, monthlyRes, capRes, ffsRes, authRes, billRes, auditRes, verifRes
+      ] = await Promise.all([
         api.get('/insurance/clients').catch(() => ({ data: { data: [] } })),
         api.get('/insurance/monthly-register').catch(() => ({ data: { data: [] } })),
         api.get('/insurance/capitation').catch(() => ({ data: { data: [], summary: {} } })),
         api.get('/insurance/fee-for-service').catch(() => ({ data: { data: [], summary: {} } })),
         api.get('/insurance/authorizations').catch(() => ({ data: { data: [] } })),
         api.get('/insurance/bill-charts').catch(() => ({ data: { data: { items: [], summary: {} } } })),
-        api.get('/insurance/accredited-units').catch(() => ({ data: { data: [] } })),
         api.get('/insurance/audit-summary').catch(() => ({ data: { data: {} } })),
         api.get('/insurance/verifications').catch(() => ({ data: { data: [] } })),
-        api.get('/insurance/tariffs').catch(() => ({ data: { data: [], summary: {}, categories: [] } })),
       ]);
 
-      setSchemes(schemesRes.data?.data || []);
       setClients(clientsRes.data?.data || []);
       setMonthlyRegisters(monthlyRes.data?.data || []);
       setCapitationLedger(capRes.data?.data || []);
@@ -430,19 +492,15 @@ export default function InsurancePortal() {
       setFfsSummary(ffsRes.data?.summary || {});
       setAuthorizations(authRes.data?.data || []);
       setBillChartData(billRes.data?.data || { items: [], summary: {} });
-      setAccreditedUnits(unitsRes.data?.data || []);
       setAuditData(auditRes.data?.data || {});
       setVerificationLogs(verifRes.data?.data || []);
-      setTariffs(tariffsRes.data?.data || []);
-      setTariffsSummary(tariffsRes.data?.summary || {});
-      setTariffCategories(tariffsRes.data?.categories || []);
     } catch (err) {
       console.error('Failed fetching insurance module data:', err);
       enqueueSnackbar('Error loading insurance module data', { variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [enqueueSnackbar]);
+  }, [enqueueSnackbar, location.pathname]);
 
   useEffect(() => {
     fetchAllData();
@@ -1156,8 +1214,18 @@ export default function InsurancePortal() {
     setEditingAuthId(auth.id);
     setSelectedAuthPatient(null);
     const tariff = Number(auth.tariffAmount) || 0;
-    const copay = Number(auth.patientCopay) || 0;
-    const copayPct = tariff > 0 ? Math.round((copay / tariff) * 100) : 10;
+    const svcHay = `${auth.category || ''} ${auth.serviceName || ''}`.toLowerCase();
+    const isSecondaryFfs =
+      /(surg|theatre|operation|admiss|inpatient|ct\s|mri|ultrasound|radiol|dialysis|transfus|c-section|caesarean|procedure|endoscop|biopsy|icu|specialist|secondary)/.test(svcHay) ||
+      ['SURGERY', 'IMAGING', 'RADIOLOGY', 'ADMISSION', 'INPATIENT', 'MATERNITY', 'PROCEDURE', 'SPECIALIST'].includes(String(auth.category || '').toUpperCase());
+
+    // Primary care (Capitated) defaults to 0% co-pay (100% HMO); Secondary FFS defaults to 10% co-pay (90% HMO)
+    const defaultCopayPct = isSecondaryFfs ? 10 : 0;
+    const rawCopay = auth.status === 'PENDING' ? Math.round((tariff * defaultCopayPct) / 100) : (Number(auth.patientCopay) || 0);
+    const copayPct = tariff > 0 ? Math.round((rawCopay / tariff) * 100) : defaultCopayPct;
+    const rawPaCode = String(auth.paCode || '');
+    // Clear temporary REQ- placeholder on Secondary Care so Insurance Officer enters the official HMO PA Code
+    const initialPaCode = (isSecondaryFfs && /^REQ-/i.test(rawPaCode)) ? '' : rawPaCode;
 
     setAuthForm({
       schemeCode: auth.schemeCode || 'NHIA',
@@ -1168,9 +1236,9 @@ export default function InsurancePortal() {
       requestingDoctor: auth.requestingDoctor || 'Attending Physician',
       tariffAmount: String(tariff),
       copayPct: String(copayPct),
-      patientCopay: String(copay),
-      coverageAmount: String(auth.coverageAmount || (tariff - copay)),
-      paCode: auth.paCode || '',
+      patientCopay: String(rawCopay),
+      coverageAmount: String(Math.max(0, tariff - rawCopay)),
+      paCode: initialPaCode,
       requestDate: auth.requestDate || new Date().toISOString().slice(0, 10),
       expiryDate: auth.expiryDate || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
       status: auth.status || 'APPROVED',
@@ -1431,7 +1499,7 @@ export default function InsurancePortal() {
 
   const handleAddAllSchemesToTariff = () => {
     const existingCodes = (tariffForm.schemeTariffs || []).map((st: any) => st.schemeCode);
-    const unaddedSchemes = schemes.filter(s => !existingCodes.includes(s.code));
+    const unaddedSchemes = schemes.filter(s => s.isActive !== false && !existingCodes.includes(s.code));
     if (unaddedSchemes.length === 0) {
       enqueueSnackbar('All configured health schemes are already added to this tariff item', { variant: 'info' });
       return;
@@ -1485,13 +1553,19 @@ export default function InsurancePortal() {
     setEditingTariffId(t.id);
     let initialSchemes: any[] = [];
     if (Array.isArray(t.schemeTariffs) && t.schemeTariffs.length > 0) {
-      initialSchemes = t.schemeTariffs.map((item: any) => ({
-        schemeCode: item.schemeCode,
-        schemeName: item.schemeName || schemes.find(s => s.code === item.schemeCode)?.name || item.schemeCode,
-        tariffAmount: Number(item.tariffAmount || 0),
-        isCapitated: item.isCapitated !== undefined ? Boolean(item.isCapitated) : (Number(item.tariffAmount || 0) === 0),
-        copayPercentage: Number(item.copayPercentage ?? t.copayPercentage ?? 10),
-      }));
+      initialSchemes = t.schemeTariffs
+        .filter((item: any) => schemes.some(s => s.code === item.schemeCode))
+        .map((item: any) => {
+          const matchedScheme = schemes.find(s => s.code === item.schemeCode);
+          return {
+            schemeCode: item.schemeCode,
+            schemeName: item.schemeName || matchedScheme?.name || item.schemeCode,
+            tariffAmount: Number(item.tariffAmount || 0),
+            isCapitated: item.isCapitated !== undefined ? Boolean(item.isCapitated) : (Number(item.tariffAmount || 0) === 0),
+            copayPercentage: Number(item.copayPercentage ?? t.copayPercentage ?? 10),
+            isSchemeActive: matchedScheme ? matchedScheme.isActive !== false : true,
+          };
+        });
     } else {
       // Synthesize from configured schemes and fallback columns
       initialSchemes = schemes.map(s => {
@@ -1515,6 +1589,7 @@ export default function InsurancePortal() {
       serviceCode: t.serviceCode,
       serviceName: t.serviceName,
       privateFee: t.privateFee,
+      serviceTier: t.serviceTier || 'PRIMARY',
       nhiaTariff: t.nhiaTariff,
       esauhcTariff: t.esauhcTariff,
       mutualTariff: t.mutualTariff,
@@ -1524,6 +1599,49 @@ export default function InsurancePortal() {
       copayPercentage: t.copayPercentage,
     });
     setOpenEditTariffDialog(true);
+  };
+
+  const handleToggleSchemeActive = async (scheme: any) => {
+    const nextActive = scheme.isActive === false;
+    if (!nextActive) {
+      const confirmed = window.confirm(
+        `Deactivate "${scheme.name}"?\n\nDeactivating hides this HMO from active billing while keeping all patient history and showing it as "Deactivated" in Edit Tariff so you can reactivate it later.`
+      );
+      if (!confirmed) return;
+    }
+    const targetId = scheme.id || scheme.code;
+    setTogglingSchemeId(targetId);
+    try {
+      await api.put(`/insurance/schemes/${targetId}`, { isActive: nextActive });
+      enqueueSnackbar(
+        nextActive
+          ? `Scheme "${scheme.name}" reactivated successfully.`
+          : `Scheme "${scheme.name}" deactivated. Historical records preserved.`,
+        { variant: nextActive ? 'success' : 'info' }
+      );
+      await fetchTariffsOnly();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to update scheme status', { variant: 'error' });
+    } finally {
+      setTogglingSchemeId(null);
+    }
+  };
+
+  const handleToggleServiceTier = async (tariff: any) => {
+    const nextTier = tariff.serviceTier === 'SECONDARY' ? 'PRIMARY' : 'SECONDARY';
+    setTogglingTierId(tariff.id);
+    try {
+      const res = await api.patch(`/insurance/tariffs/${tariff.id}/tier`, { serviceTier: nextTier });
+      enqueueSnackbar(
+        res.data?.message || `Switched "${tariff.serviceName}" to ${nextTier === 'PRIMARY' ? 'Primary (Capitated)' : 'Secondary (PA Required)'}.`,
+        { variant: 'success' }
+      );
+      await fetchTariffsOnly();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to update service tier', { variant: 'error' });
+    } finally {
+      setTogglingTierId(null);
+    }
   };
 
   const handleUpdateTariff = async () => {
@@ -1537,7 +1655,7 @@ export default function InsurancePortal() {
       enqueueSnackbar('Tariff updated successfully in PostgreSQL', { variant: 'success' });
       setOpenEditTariffDialog(false);
       setEditingTariffId(null);
-      fetchAllData();
+      fetchTariffsOnly();
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.message || 'Failed to update tariff', { variant: 'error' });
     } finally {
@@ -1552,7 +1670,7 @@ export default function InsurancePortal() {
       enqueueSnackbar('Tariff deleted successfully from database', { variant: 'success' });
       setOpenDeleteTariffDialog(false);
       setDeletingTariff(null);
-      fetchAllData();
+      fetchTariffsOnly();
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.message || 'Failed to delete tariff', { variant: 'error' });
     }
@@ -1563,7 +1681,7 @@ export default function InsurancePortal() {
     try {
       const res = await api.post('/insurance/tariffs/sync-charge-master');
       enqueueSnackbar(res.data?.message || 'Synced Cashier Charge Master items into Insurance Tariffs.', { variant: 'success' });
-      await fetchAllData();
+      await fetchTariffsOnly();
     } catch (err: any) {
       enqueueSnackbar(err?.response?.data?.message || 'Failed to sync from Charge Master', { variant: 'error' });
     } finally {
@@ -1576,7 +1694,7 @@ export default function InsurancePortal() {
       enqueueSnackbar('No tariffs available to export', { variant: 'info' });
       return;
     }
-    const headers = ['Category', 'Service Code', 'Service / Procedure Name', 'Private Fee (NGN)', 'Configured Scheme Tariffs', 'Co-Pay %', 'Pre-Auth Rule'];
+    const headers = ['Category', 'Service Code', 'Service / Procedure Name', 'Service Tier', 'Hospital Fee Amount (NGN)', 'Configured Scheme Tariffs', 'Co-Pay %', 'Pre-Auth Rule'];
     const rows = tariffs.map(t => {
       const schemeRatesStr = (t.schemeTariffs && t.schemeTariffs.length > 0)
         ? t.schemeTariffs.map((st: any) => `${st.schemeCode}: ${st.isCapitated || Number(st.tariffAmount) === 0 ? 'Capitated (NGN 0)' : `NGN ${Number(st.tariffAmount).toLocaleString()}`}`).join('; ')
@@ -1585,6 +1703,7 @@ export default function InsurancePortal() {
         `"${t.category}"`,
         `"${t.serviceCode}"`,
         `"${(t.serviceName || '').replace(/"/g, '""')}"`,
+        `"${t.serviceTier === 'SECONDARY' ? 'Secondary (PA Required)' : 'Primary (Capitated)'}"`,
         t.privateFee,
         `"${schemeRatesStr.replace(/"/g, '""')}"`,
         t.copayPercentage,
@@ -1604,11 +1723,14 @@ export default function InsurancePortal() {
     enqueueSnackbar(`Exported ${tariffs.length} tariff items to CSV successfully`, { variant: 'success' });
   };
 
-  // Filtered Tariffs (Category + Search Query)
+  // Filtered Tariffs (Category + Service Tier + Search Query)
   const filteredTariffs = useMemo(() => {
     let res = [...tariffs];
     if (tariffCategoryFilter !== 'ALL') {
       res = res.filter(t => t.category === tariffCategoryFilter);
+    }
+    if (tariffTierFilter !== 'ALL') {
+      res = res.filter(t => (t.serviceTier || 'PRIMARY') === tariffTierFilter);
     }
     if (tariffSearch.trim()) {
       const q = tariffSearch.toLowerCase();
@@ -1616,11 +1738,23 @@ export default function InsurancePortal() {
         t.serviceName?.toLowerCase().includes(q) ||
         t.serviceCode?.toLowerCase().includes(q) ||
         t.category?.toLowerCase().includes(q) ||
-        t.preAuthRule?.toLowerCase().includes(q)
+        t.preAuthRule?.toLowerCase().includes(q) ||
+        (t.serviceTier || '').toLowerCase().includes(q)
       );
     }
     return res;
-  }, [tariffs, tariffCategoryFilter, tariffSearch]);
+  }, [tariffs, tariffCategoryFilter, tariffTierFilter, tariffSearch]);
+
+  // Reset pagination to page 0 whenever filters/search change
+  useEffect(() => {
+    setTariffPage(0);
+  }, [tariffCategoryFilter, tariffTierFilter, tariffSearch, tariffRowsPerPage]);
+
+  const paginatedTariffs = useMemo(() => {
+    if (tariffRowsPerPage <= 0) return filteredTariffs;
+    const start = tariffPage * tariffRowsPerPage;
+    return filteredTariffs.slice(start, start + tariffRowsPerPage);
+  }, [filteredTariffs, tariffPage, tariffRowsPerPage]);
 
   // ── Accredited Units Actions ──────────────────────────────────────────────
   const handleOpenAddUnit = () => {
@@ -1862,59 +1996,117 @@ export default function InsurancePortal() {
       </Box>
 
       {/* ══════════════════════════════════════════════════════════════════════
-          DYNAMIC SCHEMES OVERVIEW METRIC CARDS
+          DYNAMIC SCHEMES OVERVIEW METRIC CARDS (Scrollable Carousel with Left/Right Arrows)
          ══════════════════════════════════════════════════════════════════════ */}
-      <Grid container spacing={2} sx={{ mb: 2.5 }}>
-        {schemes.slice(0, 4).map((s) => {
-          const schemeClients = clients.filter(c => c.schemeCode === s.code);
-          return (
-            <Grid item xs={12} sm={6} md={3} key={s.code}>
-              <Card
-                onClick={() => {
-                  setSelectedSchemeFilter(s.code);
-                  setTabValue(0);
-                }}
+      <Box sx={{ position: 'relative', mb: 2.5 }}>
+        {schemes.length > 4 && (
+          <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 1 }}>
+            <Typography variant="caption" color="text.secondary" fontWeight={700}>
+              Active Insurance Schemes ({schemes.length} configured) — use arrows to view all schemes
+            </Typography>
+            <Stack direction="row" spacing={0.8}>
+              <Tooltip title="Scroll Left (Previous Schemes)">
+                <IconButton
+                  size="small"
+                  onClick={() => scrollSchemeCarousel('left')}
+                  sx={{
+                    bgcolor: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.06)',
+                    '&:hover': { bgcolor: '#eff6ff', borderColor: C.blue, color: C.blue },
+                  }}
+                >
+                  <ChevronLeft fontSize="small" />
+                </IconButton>
+              </Tooltip>
+              <Tooltip title="Scroll Right (More Schemes)">
+                <IconButton
+                  size="small"
+                  onClick={() => scrollSchemeCarousel('right')}
+                  sx={{
+                    bgcolor: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    boxShadow: '0 2px 6px rgba(0,0,0,0.06)',
+                    '&:hover': { bgcolor: '#eff6ff', borderColor: C.blue, color: C.blue },
+                  }}
+                >
+                  <ChevronRight fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            </Stack>
+          </Stack>
+        )}
+
+        <Box
+          ref={schemeCarouselRef}
+          sx={{
+            display: 'flex',
+            gap: 2,
+            overflowX: 'auto',
+            scrollBehavior: 'smooth',
+            pb: 0.5,
+            '&::-webkit-scrollbar': { height: 6 },
+            '&::-webkit-scrollbar-thumb': { bgcolor: '#cbd5e1', borderRadius: 3 },
+          }}
+        >
+          {schemes.map((s) => {
+            const schemeClients = clients.filter(c => c.schemeCode === s.code);
+            return (
+              <Box
+                key={s.code}
                 sx={{
-                  borderRadius: 3,
-                  p: 2,
-                  bgcolor: '#fff',
-                  border: `1.5px solid ${selectedSchemeFilter === s.code ? s.color || C.blue : '#e2e8f0'}`,
-                  boxShadow: selectedSchemeFilter === s.code ? `0 8px 24px ${alpha(s.color || C.blue, 0.18)}` : '0 1px 3px rgba(0,0,0,0.05)',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s ease',
-                  '&:hover': { transform: 'translateY(-2px)', borderColor: s.color || C.blue }
+                  flex: { xs: '0 0 85%', sm: '0 0 calc(50% - 8px)', md: '0 0 calc(25% - 12px)' },
+                  minWidth: { xs: 240, md: 220 },
                 }}
               >
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
-                  <Chip
-                    label={s.badge || 'Health Scheme'}
-                    size="small"
-                    sx={{ bgcolor: alpha(s.color || C.blue, 0.12), color: s.color || C.blue, fontWeight: 700, fontSize: '0.7rem' }}
-                  />
-                  <Avatar sx={{ bgcolor: alpha(s.color || C.blue, 0.15), color: s.color || C.blue, width: 32, height: 32 }}>
-                    <HealthAndSafety sx={{ fontSize: 18 }} />
-                  </Avatar>
-                </Box>
-                <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy, lineHeight: 1.25, height: 36, overflow: 'hidden' }}>
-                  {s.shortName || s.name}
-                </Typography>
-                <Typography variant="caption" sx={{ color: C.gray, display: 'block', mt: 0.5 }}>
-                  Capitation: ₦{s.defaultCapitationRate?.toLocaleString()}/head · Co-Pay: {s.defaultCopayPercentage}%
-                </Typography>
-                <Divider sx={{ my: 1.2 }} />
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Typography variant="body2" sx={{ color: C.gray, fontSize: '0.78rem' }}>
-                    Active Enrollees
+                <Card
+                  onClick={() => {
+                    setSelectedSchemeFilter(s.code);
+                    setTabValue(0);
+                  }}
+                  sx={{
+                    borderRadius: 3,
+                    p: 2,
+                    height: '100%',
+                    bgcolor: '#fff',
+                    border: `1.5px solid ${selectedSchemeFilter === s.code ? s.color || C.blue : '#e2e8f0'}`,
+                    boxShadow: selectedSchemeFilter === s.code ? `0 8px 24px ${alpha(s.color || C.blue, 0.18)}` : '0 1px 3px rgba(0,0,0,0.05)',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s ease',
+                    '&:hover': { transform: 'translateY(-2px)', borderColor: s.color || C.blue }
+                  }}
+                >
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
+                    <Chip
+                      label={s.badge || 'Health Scheme'}
+                      size="small"
+                      sx={{ bgcolor: alpha(s.color || C.blue, 0.12), color: s.color || C.blue, fontWeight: 700, fontSize: '0.7rem' }}
+                    />
+                    <Avatar sx={{ bgcolor: alpha(s.color || C.blue, 0.15), color: s.color || C.blue, width: 32, height: 32 }}>
+                      <HealthAndSafety sx={{ fontSize: 18 }} />
+                    </Avatar>
+                  </Box>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy, lineHeight: 1.25, height: 36, overflow: 'hidden' }}>
+                    {s.shortName || s.name}
                   </Typography>
-                  <Typography variant="h6" sx={{ fontWeight: 800, color: s.color || C.blue }}>
-                    {schemeClients.length.toLocaleString()}
+                  <Typography variant="caption" sx={{ color: C.gray, display: 'block', mt: 0.5 }}>
+                    Capitation: ₦{s.defaultCapitationRate?.toLocaleString()}/head · Co-Pay: {s.defaultCopayPercentage}%
                   </Typography>
-                </Box>
-              </Card>
-            </Grid>
-          );
-        })}
-      </Grid>
+                  <Divider sx={{ my: 1.2 }} />
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Typography variant="body2" sx={{ color: C.gray, fontSize: '0.78rem' }}>
+                      Active Enrollees
+                    </Typography>
+                    <Typography variant="h6" sx={{ fontWeight: 800, color: s.color || C.blue }}>
+                      {schemeClients.length.toLocaleString()}
+                    </Typography>
+                  </Box>
+                </Card>
+              </Box>
+            );
+          })}
+        </Box>
+      </Box>
 
       {/* ══════════════════════════════════════════════════════════════════════
           MAIN TABS CONTAINER
@@ -1932,16 +2124,16 @@ export default function InsurancePortal() {
               '& .MuiTabs-indicator': { bgcolor: C.blue, height: 3 }
             }}
           >
-            <Tab icon={<PolicyIcon sx={{ fontSize: 16 }} />} iconPosition="start" label={`Schemes & Client Registry (${clients.length})`} />
-            <Tab icon={<Settings sx={{ fontSize: 16 }} />} iconPosition="start" label={`Schemes Configuration (${schemes.length})`} />
+            <Tab value={0} icon={<PolicyIcon sx={{ fontSize: 16 }} />} iconPosition="start" label={`Schemes & Client Registry (${clients.length})`} />
+            <Tab value={1} icon={<Settings sx={{ fontSize: 16 }} />} iconPosition="start" label={`Schemes Configuration (${schemes.length})`} />
             {/* <Tab icon={<ContactPhone sx={{ fontSize: 16 }} />} iconPosition="start" label="Coverage Verification & HMO Desk" /> */}
             {/* <Tab icon={<DateRange sx={{ fontSize: 16 }} />} iconPosition="start" label={`Monthly Enrollee Register (${monthlyRegisters.length})`} /> // Merged into Tab 0 */}
-            <Tab icon={<LocalAtm sx={{ fontSize: 16 }} />} iconPosition="start" label="Monthly Capitation" />
-            <Tab icon={<Receipt sx={{ fontSize: 16 }} />} iconPosition="start" label={`Fee-For-Service (FFS) Claims (${ffsClaims.length})`} />
-            <Tab icon={<Assignment sx={{ fontSize: 16 }} />} iconPosition="start" label={`Authorization Codes & Bill Chart (${authorizations.length})`} />
-            <Tab icon={<Business sx={{ fontSize: 16 }} />} iconPosition="start" label={`Accredited Hospital Units (${accreditedUnits.length})`} />
-            <Tab icon={<Assessment sx={{ fontSize: 16 }} />} iconPosition="start" label="Insurance Audit & Daily Receipts" />
-            <Tab icon={<Description sx={{ fontSize: 16 }} />} iconPosition="start" label="Tariffs & Code Master" />
+            <Tab value={2} icon={<LocalAtm sx={{ fontSize: 16 }} />} iconPosition="start" label="Monthly Capitation" />
+            <Tab value={3} icon={<Receipt sx={{ fontSize: 16 }} />} iconPosition="start" label={`Fee-For-Service (FFS) Claims (${ffsClaims.length})`} />
+            <Tab value={4} icon={<Assignment sx={{ fontSize: 16 }} />} iconPosition="start" label={`Authorization Codes & Bill Chart (${authorizations.length})`} />
+            {/* <Tab value={5} icon={<Business sx={{ fontSize: 16 }} />} iconPosition="start" label={`Accredited Hospital Units (${accreditedUnits.length})`} /> // Hidden — superseded by Tariffs & Code Master */}
+            <Tab value={6} icon={<Assessment sx={{ fontSize: 16 }} />} iconPosition="start" label="Insurance Audit & Daily Receipts" />
+            <Tab value={7} icon={<Description sx={{ fontSize: 16 }} />} iconPosition="start" label="Tariffs & Code Master" />
           </Tabs>
         </Box>
 
@@ -2199,12 +2391,33 @@ export default function InsurancePortal() {
                               <Chip
                                 label={client.status}
                                 size="small"
-                                color={client.status === 'ACTIVE' ? 'success' : 'warning'}
+                                color={
+                                  client.status === 'ACTIVE'
+                                    ? 'success'
+                                    : client.status === 'DECEASED'
+                                    ? 'error'
+                                    : client.status === 'TRANSFERRED'
+                                    ? 'info'
+                                    : 'warning'
+                                }
                                 sx={{ fontWeight: 700, fontSize: '0.62rem', height: 20 }}
                               />
                             </TableCell>
                             <TableCell align="right">
                               <Stack direction="row" spacing={0.3} justifyContent="flex-end" alignItems="center">
+                                <Tooltip title="Change Enrollee Status (Syncs to Patient MPI & Notifies Records)">
+                                  <IconButton
+                                    size="small"
+                                    onClick={() => {
+                                      setStatusModalClient(client);
+                                      setNewClientStatus(client.status || 'ACTIVE');
+                                      setStatusChangeReason('');
+                                    }}
+                                    sx={{ color: C.teal, '&:hover': { bgcolor: '#f0fdfa' } }}
+                                  >
+                                    <SwapHoriz fontSize="small" />
+                                  </IconButton>
+                                </Tooltip>
                                 <Tooltip title="Print Preview & Print Insurance Hand Card (Plastic / Paper)">
                                   <IconButton
                                     size="small"
@@ -2248,6 +2461,52 @@ export default function InsurancePortal() {
                     )}
                   </TableBody>
                 </Table>
+                {filteredTariffs.length > 25 && (
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 2, py: 1.25, bgcolor: '#f8fafc', borderTop: '1px solid #e2e8f0', flexWrap: 'wrap', gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: C.gray, fontWeight: 700 }}>
+                      Showing {tariffRowsPerPage <= 0 ? `1–${filteredTariffs.length}` : `${tariffPage * tariffRowsPerPage + 1}–${Math.min((tariffPage + 1) * tariffRowsPerPage, filteredTariffs.length)}`} of {filteredTariffs.length} tariff items
+                    </Typography>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <FormControl size="small" sx={{ minWidth: 96 }}>
+                        <Select
+                          value={tariffRowsPerPage}
+                          onChange={(e) => setTariffRowsPerPage(Number(e.target.value))}
+                          sx={{ fontSize: '0.75rem', height: 28 }}
+                        >
+                          <MenuItem value={25}>25 / page</MenuItem>
+                          <MenuItem value={50}>50 / page</MenuItem>
+                          <MenuItem value={100}>100 / page</MenuItem>
+                          <MenuItem value={0}>Show All</MenuItem>
+                        </Select>
+                      </FormControl>
+                      {tariffRowsPerPage > 0 && (
+                        <>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={tariffPage === 0}
+                            onClick={() => setTariffPage(p => Math.max(0, p - 1))}
+                            sx={{ textTransform: 'none', minWidth: 68, height: 28, fontSize: '0.74rem' }}
+                          >
+                            Previous
+                          </Button>
+                          <Typography variant="caption" sx={{ fontWeight: 700, color: C.navy }}>
+                            Page {tariffPage + 1} / {Math.max(1, Math.ceil(filteredTariffs.length / tariffRowsPerPage))}
+                          </Typography>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={(tariffPage + 1) * tariffRowsPerPage >= filteredTariffs.length}
+                            onClick={() => setTariffPage(p => p + 1)}
+                            sx={{ textTransform: 'none', minWidth: 68, height: 28, fontSize: '0.74rem' }}
+                          >
+                            Next
+                          </Button>
+                        </>
+                      )}
+                    </Stack>
+                  </Box>
+                )}
               </TableContainer>
             </Box>
           )}
@@ -2298,12 +2557,36 @@ export default function InsurancePortal() {
                           </Stack>
                           <Stack direction="row" spacing={0.8} alignItems="center">
                             <Chip
-                              label={scheme.isActive ? 'ACTIVE' : 'INACTIVE'}
-                              color={scheme.isActive ? 'success' : 'default'}
+                              label={scheme.isActive !== false ? 'ACTIVE' : 'DEACTIVATED'}
+                              color={scheme.isActive !== false ? 'success' : 'error'}
+                              variant={scheme.isActive !== false ? 'filled' : 'outlined'}
                               size="small"
                               sx={{ fontWeight: 700, fontSize: '0.68rem' }}
                             />
-                            <Tooltip title="Edit Scheme Configuration">
+                            <Tooltip
+                              title={scheme.isActive !== false ? 'Deactivate Scheme' : 'Reactivate Scheme'}
+                              arrow
+                              enterDelay={150}
+                            >
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  disabled={togglingSchemeId === (scheme.id || scheme.code)}
+                                  onClick={() => handleToggleSchemeActive(scheme)}
+                                  sx={{
+                                    bgcolor: scheme.isActive !== false ? '#fffbeb' : '#f0fdf4',
+                                    color: scheme.isActive !== false ? '#d97706' : C.green,
+                                    border: `1px solid ${scheme.isActive !== false ? '#fde68a' : '#bbf7d0'}`,
+                                    '&:hover': { bgcolor: scheme.isActive !== false ? '#fef3c7' : '#dcfce7' },
+                                    width: 32,
+                                    height: 32,
+                                  }}
+                                >
+                                  <PowerSettingsNew sx={{ fontSize: 16 }} />
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                            <Tooltip title="Edit Scheme" arrow enterDelay={150}>
                               <IconButton
                                 size="small"
                                 onClick={() => handleOpenEditScheme(scheme)}
@@ -2319,7 +2602,7 @@ export default function InsurancePortal() {
                                 <Edit sx={{ fontSize: 16 }} />
                               </IconButton>
                             </Tooltip>
-                            <Tooltip title="Delete Scheme">
+                            <Tooltip title="Delete Scheme" arrow enterDelay={150}>
                               <IconButton
                                 size="small"
                                 onClick={() => handleOpenDeleteScheme(scheme)}
@@ -2495,6 +2778,7 @@ export default function InsurancePortal() {
                     </Typography>
                   )}
                 </Box>
+                {/* Record Monthly Capitation button commented out here — capitation is recorded in the Finance Management module
                 {canRecordCapitation ? (
                   <Button
                     variant="contained"
@@ -2504,13 +2788,13 @@ export default function InsurancePortal() {
                   >
                     Record Monthly Capitation
                   </Button>
-                ) : (
-                  <Chip
-                    label="Read-Only · Recorded by Finance Office"
-                    size="small"
-                    sx={{ bgcolor: '#eff6ff', color: C.blue, fontWeight: 700, border: '1px solid #bfdbfe' }}
-                  />
-                )}
+                ) : null}
+                */}
+                <Chip
+                  label="Read-Only · Recorded by Finance Management"
+                  size="small"
+                  sx={{ bgcolor: '#eff6ff', color: C.blue, fontWeight: 700, border: '1px solid #bfdbfe' }}
+                />
               </Box>
 
               <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
@@ -3482,9 +3766,9 @@ export default function InsurancePortal() {
              ══════════════════════════════════════════════════════════════════ */}
           {tabValue === 7 && (
             <Box>
-              {/* Category Filter Chips Bar */}
-              <Stack direction="row" spacing={1} sx={{ mb: 2.5, overflowX: 'auto', pb: 0.5 }} alignItems="center">
-                <Typography variant="body2" sx={{ fontWeight: 700, color: C.navy, mr: 1 }}>Filter Category:</Typography>
+              {/* Live Hospital Category Filter Chips Bar */}
+              <Stack direction="row" spacing={1} sx={{ mb: 1.5, overflowX: 'auto', pb: 0.5 }} alignItems="center">
+                <Typography variant="body2" sx={{ fontWeight: 700, color: C.navy, mr: 1, flexShrink: 0 }}>Hospital Units:</Typography>
                 <Chip
                   label={`All Categories (${tariffs.length})`}
                   clickable
@@ -3492,7 +3776,7 @@ export default function InsurancePortal() {
                   color={tariffCategoryFilter === 'ALL' ? 'primary' : 'default'}
                   sx={{ fontWeight: 700 }}
                 />
-                {['Consultation', 'Laboratory', 'Radiology', 'Surgery', 'Maternity', 'Inpatient', 'Dental', 'Ophthalmology', ...tariffCategories.filter(c => !['Consultation', 'Laboratory', 'Radiology', 'Surgery', 'Maternity', 'Inpatient', 'Dental', 'Ophthalmology'].includes(c))].map(cat => {
+                {Array.from(new Set([...tariffCategories, ...tariffs.map(t => t.category).filter(Boolean)])).sort().map(cat => {
                   const count = tariffs.filter(t => t.category === cat).length;
                   if (count === 0 && tariffCategoryFilter !== cat) return null;
                   return (
@@ -3507,6 +3791,40 @@ export default function InsurancePortal() {
                     />
                   );
                 })}
+              </Stack>
+
+              {/* Service Tier (Primary vs Secondary) Filter Bar */}
+              <Stack direction="row" spacing={1} sx={{ mb: 2.5, flexWrap: 'wrap', gap: 1 }} alignItems="center">
+                <Typography variant="body2" sx={{ fontWeight: 700, color: C.navy, mr: 1 }}>Service Tier:</Typography>
+                <Chip
+                  label={`All Tiers (${tariffs.length})`}
+                  size="small"
+                  clickable
+                  onClick={() => setTariffTierFilter('ALL')}
+                  color={tariffTierFilter === 'ALL' ? 'primary' : 'default'}
+                  sx={{ fontWeight: 700 }}
+                />
+                <Chip
+                  label={`Primary · Capitated / Auto-Clear (${tariffs.filter(t => (t.serviceTier || 'PRIMARY') === 'PRIMARY').length})`}
+                  size="small"
+                  clickable
+                  onClick={() => setTariffTierFilter('PRIMARY')}
+                  color={tariffTierFilter === 'PRIMARY' ? 'success' : 'default'}
+                  variant={tariffTierFilter === 'PRIMARY' ? 'filled' : 'outlined'}
+                  sx={{ fontWeight: 700 }}
+                />
+                <Chip
+                  label={`Secondary · PA Code & 10% Co-Pay (${tariffs.filter(t => t.serviceTier === 'SECONDARY').length})`}
+                  size="small"
+                  clickable
+                  onClick={() => setTariffTierFilter('SECONDARY')}
+                  color={tariffTierFilter === 'SECONDARY' ? 'warning' : 'default'}
+                  variant={tariffTierFilter === 'SECONDARY' ? 'filled' : 'outlined'}
+                  sx={{ fontWeight: 700 }}
+                />
+                <Typography variant="caption" sx={{ color: C.gray, ml: 1 }}>
+                  Tip: Click any <strong>Service Tier</strong> badge in the table to switch between Primary &amp; Secondary in 1 click.
+                </Typography>
               </Stack>
 
               {/* Search, Stats & Action Bar */}
@@ -3540,7 +3858,7 @@ export default function InsurancePortal() {
                     sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
                     onClick={handleSyncFromChargeMaster}
                   >
-                    {syncingChargeMaster ? 'Syncing Charge Master…' : 'Sync from Charge Master'}
+                    {syncingChargeMaster ? 'Syncing Hospital Services…' : 'Sync All Hospital Services'}
                   </Button>
                   <Button
                     variant="outlined"
@@ -3584,25 +3902,24 @@ export default function InsurancePortal() {
                 </Stack>
               </Box>
 
-              {/* Live Tariffs Table */}
-              <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
-                <Table size="small">
+              {/* Live Tariffs Table (Compact 100%-Width No-Scroll Layout) */}
+              <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2, overflowX: 'hidden' }}>
+                <Table size="small" sx={{ tableLayout: 'fixed', width: '100%' }}>
                   <TableHead sx={{ bgcolor: '#f8fafc' }}>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 800 }}>Category</TableCell>
-                      <TableCell sx={{ fontWeight: 800 }}>Code</TableCell>
-                      <TableCell sx={{ fontWeight: 800 }}>Service / Procedure Name</TableCell>
-                      <TableCell sx={{ fontWeight: 800 }}>Private Fee (₦)</TableCell>
-                      <TableCell sx={{ fontWeight: 800 }}>Configured Scheme Tariffs</TableCell>
-                      <TableCell sx={{ fontWeight: 800 }}>Co-Pay</TableCell>
-                      <TableCell sx={{ fontWeight: 800 }}>Pre-Auth Rule</TableCell>
-                      <TableCell align="right" sx={{ fontWeight: 800 }}>Actions</TableCell>
+                    <TableRow sx={{ '& th': { px: 1, py: 1, fontSize: '0.74rem', fontWeight: 800, lineHeight: 1.25 } }}>
+                      <TableCell sx={{ width: '24%' }}>Service / Unit &amp; Code</TableCell>
+                      <TableCell sx={{ width: '13%' }}>Service Tier</TableCell>
+                      <TableCell sx={{ width: '10%' }}>Hospital Fee (₦)</TableCell>
+                      <TableCell sx={{ width: '27%' }}>Configured Scheme Tariffs</TableCell>
+                      <TableCell sx={{ width: '6%', textAlign: 'center' }}>Co-Pay</TableCell>
+                      <TableCell sx={{ width: '12%' }}>Pre-Auth Rule</TableCell>
+                      <TableCell align="right" sx={{ width: '8%' }}>Actions</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
                     {filteredTariffs.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={8} sx={{ textAlign: 'center', py: 4 }}>
+                        <TableCell colSpan={7} sx={{ textAlign: 'center', py: 4 }}>
                           <Typography variant="body2" sx={{ color: C.gray, mb: 1 }}>
                             No tariff records found matching your search.
                           </Typography>
@@ -3619,17 +3936,18 @@ export default function InsurancePortal() {
                                 copayPercentage: 10,
                               }));
                               setTariffForm({
-                                category: tariffCategoryFilter !== 'ALL' ? tariffCategoryFilter : 'Consultation',
+                                category: tariffCategoryFilter !== 'ALL' ? tariffCategoryFilter : 'General Consultation',
                                 serviceCode: '',
                                 serviceName: '',
                                 privateFee: 5000,
+                                serviceTier: 'PRIMARY',
                                 nhiaTariff: 0,
                                 esauhcTariff: 0,
                                 mutualTariff: 0,
                                 hmoTariff: 4000,
                                 schemeTariffs: initialSchemes,
-                                preAuthRule: 'Covered under Primary Plan',
-                                copayPercentage: 10,
+                                preAuthRule: 'Covered under Capitation',
+                                copayPercentage: 0,
                               });
                               setOpenAddTariffDialog(true);
                             }}
@@ -3640,44 +3958,78 @@ export default function InsurancePortal() {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      filteredTariffs.map((t: any) => (
-                        <TableRow key={t.id} hover>
+                      paginatedTariffs.map((t: any) => (
+                        <TableRow key={t.id} hover sx={{ '& td': { px: 1, py: 0.9, verticalAlign: 'middle' } }}>
+                          <TableCell sx={{ overflowWrap: 'anywhere' }}>
+                            <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.8rem', lineHeight: 1.25, color: C.navy, mb: 0.5 }}>
+                              {t.serviceName}
+                            </Typography>
+                            <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                              <Chip
+                                label={t.category}
+                                size="small"
+                                variant="outlined"
+                                sx={{
+                                  height: 18,
+                                  fontSize: '0.63rem',
+                                  fontWeight: 700,
+                                  '& .MuiChip-label': { px: 0.75 },
+                                  borderColor: t.category === 'Surgery' ? C.red : t.category === 'Laboratory' ? C.teal : t.category === 'Radiology' ? C.purple : t.category.includes('Maternity') ? C.amber : C.blue,
+                                  color: t.category === 'Surgery' ? C.red : t.category === 'Laboratory' ? C.teal : t.category === 'Radiology' ? C.purple : t.category.includes('Maternity') ? C.amber : C.blue,
+                                }}
+                              />
+                              <Typography component="span" sx={{ fontFamily: 'monospace', fontWeight: 700, color: C.blue, fontSize: '0.68rem' }}>
+                                {t.serviceCode}
+                              </Typography>
+                            </Stack>
+                          </TableCell>
                           <TableCell>
-                            <Chip
-                              label={t.category}
-                              size="small"
-                              variant="outlined"
-                              sx={{
-                                fontWeight: 700,
-                                borderColor: t.category === 'Surgery' ? C.red : t.category === 'Laboratory' ? C.teal : t.category === 'Radiology' ? C.purple : t.category === 'Maternity' ? C.amber : C.blue,
-                                color: t.category === 'Surgery' ? C.red : t.category === 'Laboratory' ? C.teal : t.category === 'Radiology' ? C.purple : t.category === 'Maternity' ? C.amber : C.blue,
-                              }}
-                            />
+                            <Tooltip title={`Click to switch to ${t.serviceTier === 'SECONDARY' ? 'Primary (Capitated · Auto-Clear)' : 'Secondary (PA Required · 10% Co-Pay)'}`}>
+                              <Chip
+                                label={togglingTierId === t.id ? 'Updating…' : (t.serviceTier === 'SECONDARY' ? 'Secondary (PA)' : 'Primary (Cap.)')}
+                                size="small"
+                                clickable
+                                disabled={togglingTierId === t.id}
+                                onClick={() => handleToggleServiceTier(t)}
+                                sx={{
+                                  fontWeight: 800,
+                                  fontSize: '0.66rem',
+                                  height: 22,
+                                  maxWidth: '100%',
+                                  '& .MuiChip-label': { px: 0.8 },
+                                  bgcolor: t.serviceTier === 'SECONDARY' ? alpha(C.amber, 0.14) : alpha(C.green, 0.12),
+                                  color: t.serviceTier === 'SECONDARY' ? '#b45309' : C.green,
+                                  border: `1px solid ${t.serviceTier === 'SECONDARY' ? alpha(C.amber, 0.45) : alpha(C.green, 0.35)}`,
+                                }}
+                              />
+                            </Tooltip>
                           </TableCell>
-                          <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: C.blue, fontSize: '0.8rem' }}>
-                            {t.serviceCode}
-                          </TableCell>
-                          <TableCell sx={{ fontWeight: 700 }}>
-                            {t.serviceName}
-                          </TableCell>
-                          <TableCell sx={{ fontWeight: 700 }}>
+                          <TableCell sx={{ fontWeight: 800, fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
                             ₦{Number(t.privateFee || 0).toLocaleString()}
                           </TableCell>
                           <TableCell>
-                            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.6, maxWidth: 380 }}>
+                            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.4 }}>
                               {Array.isArray(t.schemeTariffs) && t.schemeTariffs.length > 0 ? (
-                                t.schemeTariffs.map((st: any) => {
+                                t.schemeTariffs
+                                  .filter((st: any) => {
+                                    const schemeMatch = schemes.find(s => s.code === st.schemeCode);
+                                    if (!schemeMatch) return false;
+                                    return st.isSchemeActive !== false && schemeMatch.isActive !== false;
+                                  })
+                                  .map((st: any) => {
                                   const schemeMatch = schemes.find(s => s.code === st.schemeCode);
                                   const color = schemeMatch?.color || C.blue;
                                   const isCap = st.isCapitated || Number(st.tariffAmount) === 0;
                                   return (
                                     <Chip
                                       key={st.schemeCode}
-                                      label={`${st.schemeCode}: ${isCap ? 'Capitated (₦0)' : `₦${Number(st.tariffAmount).toLocaleString()}`}`}
+                                      label={`${st.schemeCode}: ${isCap ? 'Cap.(₦0)' : `₦${Number(st.tariffAmount).toLocaleString()}`}`}
                                       size="small"
                                       sx={{
+                                        height: 19,
                                         fontWeight: 700,
-                                        fontSize: '0.68rem',
+                                        fontSize: '0.62rem',
+                                        '& .MuiChip-label': { px: 0.65 },
                                         bgcolor: alpha(color, 0.08),
                                         color: color,
                                         border: `1px solid ${alpha(color, 0.3)}`,
@@ -3686,16 +4038,16 @@ export default function InsurancePortal() {
                                   );
                                 })
                               ) : (
-                                <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', gap: 0.5 }}>
-                                  <Chip label={`NHIA: ${Number(t.nhiaTariff) === 0 ? 'Capitated' : `₦${Number(t.nhiaTariff).toLocaleString()}`}`} size="small" sx={{ fontSize: '0.68rem', fontWeight: 700, color: C.green }} />
-                                  <Chip label={`ESAUHC: ${Number(t.esauhcTariff) === 0 ? 'Capitated' : `₦${Number(t.esauhcTariff).toLocaleString()}`}`} size="small" sx={{ fontSize: '0.68rem', fontWeight: 700, color: C.teal }} />
-                                  <Chip label={`HMO: ₦${Number(t.hmoTariff || 0).toLocaleString()}`} size="small" sx={{ fontSize: '0.68rem', fontWeight: 700, color: C.indigo }} />
+                                <Stack direction="row" spacing={0.4} sx={{ flexWrap: 'wrap', gap: 0.4 }}>
+                                  <Chip label={`NHIA: ${Number(t.nhiaTariff) === 0 ? 'Cap.' : `₦${Number(t.nhiaTariff).toLocaleString()}`}`} size="small" sx={{ height: 19, fontSize: '0.62rem', fontWeight: 700, color: C.green }} />
+                                  <Chip label={`ESAUHC: ${Number(t.esauhcTariff) === 0 ? 'Cap.' : `₦${Number(t.esauhcTariff).toLocaleString()}`}`} size="small" sx={{ height: 19, fontSize: '0.62rem', fontWeight: 700, color: C.teal }} />
+                                  <Chip label={`HMO: ₦${Number(t.hmoTariff || 0).toLocaleString()}`} size="small" sx={{ height: 19, fontSize: '0.62rem', fontWeight: 700, color: C.indigo }} />
                                 </Stack>
                               )}
                             </Box>
                           </TableCell>
-                          <TableCell>
-                            <Chip label={`${t.copayPercentage || 10}%`} size="small" sx={{ fontWeight: 700, height: 20, fontSize: '0.7rem' }} />
+                          <TableCell align="center">
+                            <Chip label={`${t.copayPercentage ?? 10}%`} size="small" sx={{ fontWeight: 700, height: 20, fontSize: '0.66rem', '& .MuiChip-label': { px: 0.7 } }} />
                           </TableCell>
                           <TableCell>
                             <Chip
@@ -3703,7 +4055,11 @@ export default function InsurancePortal() {
                               size="small"
                               sx={{
                                 fontWeight: 700,
-                                fontSize: '0.7rem',
+                                fontSize: '0.64rem',
+                                height: 'auto',
+                                py: 0.35,
+                                maxWidth: '100%',
+                                '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.2, px: 0.75 },
                                 bgcolor: (t.preAuthRule || '').toLowerCase().includes('auth') || (t.preAuthRule || '').toLowerCase().includes('pa')
                                   ? alpha(C.red, 0.1)
                                   : (t.preAuthRule || '').toLowerCase().includes('capitat')
@@ -3718,16 +4074,17 @@ export default function InsurancePortal() {
                             />
                           </TableCell>
                           <TableCell align="right">
-                            <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                            <Stack direction="row" spacing={0.25} justifyContent="flex-end">
                               <Tooltip title="Edit Tariff">
-                                <IconButton size="small" color="primary" onClick={() => handleOpenEditTariff(t)}>
-                                  <Edit fontSize="small" />
+                                <IconButton size="small" color="primary" onClick={() => handleOpenEditTariff(t)} sx={{ p: 0.5 }}>
+                                  <Edit sx={{ fontSize: 16 }} />
                                 </IconButton>
                               </Tooltip>
                               <Tooltip title="Delete Tariff">
                                 <IconButton
                                   size="small"
                                   color="error"
+                                  sx={{ p: 0.5 }}
                                   onClick={() => {
                                     setDeletingTariff(t);
                                     setOpenDeleteTariffDialog(true);
@@ -3743,6 +4100,52 @@ export default function InsurancePortal() {
                     )}
                   </TableBody>
                 </Table>
+                {filteredTariffs.length > 25 && (
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', px: 2, py: 1.25, bgcolor: '#f8fafc', borderTop: '1px solid #e2e8f0', flexWrap: 'wrap', gap: 1 }}>
+                    <Typography variant="caption" sx={{ color: C.gray, fontWeight: 700 }}>
+                      Showing {tariffRowsPerPage <= 0 ? `1–${filteredTariffs.length}` : `${tariffPage * tariffRowsPerPage + 1}–${Math.min((tariffPage + 1) * tariffRowsPerPage, filteredTariffs.length)}`} of {filteredTariffs.length} tariff items
+                    </Typography>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <FormControl size="small" sx={{ minWidth: 96 }}>
+                        <Select
+                          value={tariffRowsPerPage}
+                          onChange={(e) => setTariffRowsPerPage(Number(e.target.value))}
+                          sx={{ fontSize: '0.75rem', height: 28 }}
+                        >
+                          <MenuItem value={25}>25 / page</MenuItem>
+                          <MenuItem value={50}>50 / page</MenuItem>
+                          <MenuItem value={100}>100 / page</MenuItem>
+                          <MenuItem value={0}>Show All</MenuItem>
+                        </Select>
+                      </FormControl>
+                      {tariffRowsPerPage > 0 && (
+                        <>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={tariffPage === 0}
+                            onClick={() => setTariffPage(p => Math.max(0, p - 1))}
+                            sx={{ textTransform: 'none', minWidth: 68, height: 28, fontSize: '0.74rem' }}
+                          >
+                            Previous
+                          </Button>
+                          <Typography variant="caption" sx={{ fontWeight: 700, color: C.navy }}>
+                            Page {tariffPage + 1} / {Math.max(1, Math.ceil(filteredTariffs.length / tariffRowsPerPage))}
+                          </Typography>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={(tariffPage + 1) * tariffRowsPerPage >= filteredTariffs.length}
+                            onClick={() => setTariffPage(p => p + 1)}
+                            sx={{ textTransform: 'none', minWidth: 68, height: 28, fontSize: '0.74rem' }}
+                          >
+                            Next
+                          </Button>
+                        </>
+                      )}
+                    </Stack>
+                  </Box>
+                )}
               </TableContainer>
             </Box>
           )}
@@ -6205,7 +6608,7 @@ export default function InsurancePortal() {
         <DialogContent dividers>
           <Alert severity="info" sx={{ mb: 2.5, borderRadius: 2 }}>
             <Typography variant="body2">
-              Configure standard hospital private fees alongside health scheme tariffs (NHIA, State Agency, Mutual Risk Pools, and HMOs). Add or remove scheme rates dynamically as configured in your insurance schemes registry.
+              Configure the <strong>Hospital Fee Amount</strong> alongside health scheme tariffs (NHIA, State Agency, Mutual Risk Pools, and HMOs), and classify each service as <strong>Primary (Capitated · Auto-Clear)</strong> or <strong>Secondary (PA Code Required · 10% Co-Pay)</strong>.
             </Typography>
           </Alert>
 
@@ -6218,7 +6621,28 @@ export default function InsurancePortal() {
                   label="Service Category"
                   onChange={(e) => setTariffForm({ ...tariffForm, category: e.target.value })}
                 >
-                  {['Consultation', 'Laboratory', 'Radiology', 'Surgery', 'Maternity', 'Inpatient', 'Dental', 'Ophthalmology', 'Physiotherapy', 'Pharmacy', 'General'].map(cat => (
+                  {Array.from(
+                    new Set([
+                      ...tariffCategories,
+                      ...tariffs.map(t => t.category).filter(Boolean),
+                      ...(tariffForm.category ? [tariffForm.category] : []),
+                      'General Consultation',
+                      'Specialist Consultation',
+                      'ANC & Maternity',
+                      'Emergency',
+                      'Laboratory',
+                      'Radiology',
+                      'Pharmacy',
+                      'Surgery',
+                      'Inpatient',
+                      'Dental',
+                      'Ophthalmology',
+                      'Physiotherapy',
+                      'Procedures',
+                      'Diagnostics',
+                      'General',
+                    ])
+                  ).sort().map(cat => (
                     <MenuItem key={cat} value={cat}>{cat}</MenuItem>
                   ))}
                 </Select>
@@ -6237,26 +6661,28 @@ export default function InsurancePortal() {
             </Grid>
 
             <Grid item xs={12} sm={4}>
-              <FormControl fullWidth size="small">
-                <InputLabel>Pre-Authorization Rule</InputLabel>
+              <FormControl fullWidth size="small" required>
+                <InputLabel>Service Tier (Primary / Secondary)</InputLabel>
                 <Select
-                  value={tariffForm.preAuthRule}
-                  label="Pre-Authorization Rule"
-                  onChange={(e) => setTariffForm({ ...tariffForm, preAuthRule: e.target.value })}
+                  value={tariffForm.serviceTier || 'PRIMARY'}
+                  label="Service Tier (Primary / Secondary)"
+                  onChange={(e) => {
+                    const nextTier = e.target.value as 'PRIMARY' | 'SECONDARY';
+                    setTariffForm({
+                      ...tariffForm,
+                      serviceTier: nextTier,
+                      preAuthRule: nextTier === 'SECONDARY' ? 'Mandatory Prior Authorization' : 'Covered under Capitation',
+                      copayPercentage: nextTier === 'SECONDARY' ? 10 : 0,
+                    });
+                  }}
                 >
-                  <MenuItem value="Covered under Primary Plan">Covered under Primary Plan</MenuItem>
-                  <MenuItem value="Covered under Capitation">Covered under Capitation</MenuItem>
-                  <MenuItem value="Primary Cover (10% Co-Pay)">Primary Cover (10% Co-Pay)</MenuItem>
-                  <MenuItem value="Mandatory Prior Authorization">Mandatory Prior Authorization</MenuItem>
-                  <MenuItem value="Requires PA Code">Requires PA Code</MenuItem>
-                  <MenuItem value="Referral Letter Required">Referral Letter Required</MenuItem>
-                  <MenuItem value="100% Covered Maternal Window">100% Covered Maternal Window</MenuItem>
-                  <MenuItem value="Specialist Pre-Auth Required">Specialist Pre-Auth Required</MenuItem>
+                  <MenuItem value="PRIMARY">Primary Service (Capitated · Auto-Clear · 0% Co-Pay)</MenuItem>
+                  <MenuItem value="SECONDARY">Secondary Service (PA Code Required · 10% Co-Pay)</MenuItem>
                 </Select>
               </FormControl>
             </Grid>
 
-            <Grid item xs={12}>
+            <Grid item xs={12} sm={8}>
               <TextField
                 fullWidth
                 size="small"
@@ -6268,12 +6694,32 @@ export default function InsurancePortal() {
               />
             </Grid>
 
+            <Grid item xs={12} sm={4}>
+              <FormControl fullWidth size="small">
+                <InputLabel>Pre-Authorization Rule</InputLabel>
+                <Select
+                  value={tariffForm.preAuthRule}
+                  label="Pre-Authorization Rule"
+                  onChange={(e) => setTariffForm({ ...tariffForm, preAuthRule: e.target.value })}
+                >
+                  <MenuItem value="Covered under Capitation">Covered under Capitation</MenuItem>
+                  <MenuItem value="Covered under Primary Plan">Covered under Primary Plan</MenuItem>
+                  <MenuItem value="Primary Cover (10% Co-Pay)">Primary Cover (10% Co-Pay)</MenuItem>
+                  <MenuItem value="Mandatory Prior Authorization">Mandatory Prior Authorization</MenuItem>
+                  <MenuItem value="Requires PA Code">Requires PA Code</MenuItem>
+                  <MenuItem value="Referral Letter Required">Referral Letter Required</MenuItem>
+                  <MenuItem value="100% Covered Maternal Window">100% Covered Maternal Window</MenuItem>
+                  <MenuItem value="Specialist Pre-Auth Required">Specialist Pre-Auth Required</MenuItem>
+                </Select>
+              </FormControl>
+            </Grid>
+
             <Grid item xs={12} sm={6}>
               <TextField
                 fullWidth
                 size="small"
                 type="number"
-                label="Standard Hospital Private Fee (₦)"
+                label="Hospital Fee Amount (₦)"
                 value={tariffForm.privateFee}
                 onChange={(e) => setTariffForm({ ...tariffForm, privateFee: Number(e.target.value) })}
                 InputProps={{
@@ -6351,8 +6797,21 @@ export default function InsurancePortal() {
                   <Stack spacing={1.5}>
                     {tariffForm.schemeTariffs.map((st: any, idx: number) => {
                       const schemeObj = schemes.find(s => s.code === st.schemeCode);
+                      // Skip any deleted scheme that no longer exists in schemes-config
+                      if (!schemeObj) return null;
+                      const isDeactivated = schemeObj.isActive === false || st.isSchemeActive === false;
                       return (
-                        <Paper key={idx} variant="outlined" sx={{ p: 1.5, borderRadius: 1.5, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
+                        <Paper
+                          key={idx}
+                          variant="outlined"
+                          sx={{
+                            p: 1.5,
+                            borderRadius: 1.5,
+                            bgcolor: isDeactivated ? '#f8fafc' : '#ffffff',
+                            borderColor: isDeactivated ? '#fca5a5' : '#e2e8f0',
+                            opacity: isDeactivated ? 0.85 : 1,
+                          }}
+                        >
                           <Grid container spacing={1.5} alignItems="center">
                             {/* Scheme Selector */}
                             <Grid item xs={12} sm={4.5}>
@@ -6365,9 +6824,18 @@ export default function InsurancePortal() {
                                 >
                                   {schemes.map(s => (
                                     <MenuItem key={s.code} value={s.code}>
-                                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                        <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: s.color || C.blue }} />
-                                        <Typography variant="body2" sx={{ fontWeight: 600 }}>{s.shortName || s.name}</Typography>
+                                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
+                                        <Box sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: s.isActive === false ? '#94a3b8' : (s.color || C.blue) }} />
+                                        <Typography variant="body2" sx={{ fontWeight: 600, color: s.isActive === false ? '#64748b' : 'inherit' }}>
+                                          {s.shortName || s.name}
+                                        </Typography>
+                                        {s.isActive === false && (
+                                          <Chip
+                                            label="Deactivated"
+                                            size="small"
+                                            sx={{ ml: 'auto', height: 18, fontSize: '0.62rem', fontWeight: 800, bgcolor: '#fee2e2', color: '#b91c1c' }}
+                                          />
+                                        )}
                                       </Box>
                                     </MenuItem>
                                   ))}
@@ -6765,6 +7233,80 @@ export default function InsurancePortal() {
             sx={{ textTransform: 'none', fontWeight: 700 }}
           >
             Permanently Delete
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ── Change Enrollee Status Dialog (Syncs to Patient MPI & Alerts All Record Officers) ── */}
+      <Dialog
+        open={Boolean(statusModalClient)}
+        onClose={() => !savingStatusChange && setStatusModalClient(null)}
+        maxWidth="xs"
+        fullWidth
+        PaperProps={{ sx: { borderRadius: 3 } }}
+      >
+        <DialogTitle sx={{ fontWeight: 800, color: C.navy, display: 'flex', alignItems: 'center', gap: 1 }}>
+          <SwapHoriz sx={{ color: C.teal }} />
+          Change Enrollee Status
+        </DialogTitle>
+        <DialogContent dividers>
+          {statusModalClient && (
+            <Stack spacing={2}>
+              <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 800, color: C.navy }}>
+                  {statusModalClient.fullName || statusModalClient.clientName}
+                </Typography>
+                <Typography variant="caption" sx={{ color: C.gray, display: 'block', fontFamily: 'monospace' }}>
+                  ID / Folder: {statusModalClient.folderNumber || statusModalClient.membershipNumber} · {statusModalClient.schemeName}
+                </Typography>
+              </Paper>
+
+              <Alert severity="info" sx={{ borderRadius: 2, py: 0.4 }}>
+                <Typography variant="caption">
+                  Changing this status immediately updates the patient&apos;s record on the <strong>Patient (MPI)</strong> page and sends a notification + direct message to all <strong>Record Officers</strong>.
+                </Typography>
+              </Alert>
+
+              <FormControl fullWidth size="small">
+                <InputLabel>New Enrollee Status</InputLabel>
+                <Select
+                  label="New Enrollee Status"
+                  value={newClientStatus}
+                  onChange={(e) => setNewClientStatus(e.target.value)}
+                >
+                  <MenuItem value="ACTIVE">✅ Active (Enrolled & Covered)</MenuItem>
+                  <MenuItem value="INACTIVE">⏸️ Inactive / Deactivated</MenuItem>
+                  <MenuItem value="DECEASED">🕊️ Deceased</MenuItem>
+                  <MenuItem value="TRANSFERRED">🏥 Transferred to Another Facility</MenuItem>
+                  <MenuItem value="SUSPENDED">⛔ Suspended / Expired Policy</MenuItem>
+                </Select>
+              </FormControl>
+
+              <TextField
+                label="Reason / Clinical or HMO Note (Optional)"
+                placeholder="e.g., Enrollee transferred to another primary provider, or confirmed deceased..."
+                value={statusChangeReason}
+                onChange={(e) => setStatusChangeReason(e.target.value)}
+                multiline
+                rows={2}
+                fullWidth
+                size="small"
+              />
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setStatusModalClient(null)} disabled={savingStatusChange} sx={{ textTransform: 'none' }}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color={newClientStatus === 'DECEASED' || newClientStatus === 'SUSPENDED' ? 'error' : 'primary'}
+            onClick={handleConfirmClientStatusChange}
+            disabled={savingStatusChange}
+            sx={{ textTransform: 'none', fontWeight: 800 }}
+          >
+            {savingStatusChange ? 'Updating & Notifying...' : 'Update Status & Notify Records'}
           </Button>
         </DialogActions>
       </Dialog>

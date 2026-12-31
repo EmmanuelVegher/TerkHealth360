@@ -13,11 +13,60 @@
 
 import pg from 'pg';
 const { Pool } = pg;
+import dns from 'dns';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getLayer, getPoolForLayer, connectionEvents, type DbLayer } from './connectionManager.js';
 import { logFailoverEvent } from '../utils/failoverLog.js';
+
+// ── Offline-First Cloud Reachability Guard ─────────────────────────────────
+// Skips Neon completely when there is no internet, keeping the app 100% on
+// the Hospital Local Primary PostgreSQL server without connection errors or timeouts.
+let _cloudHostCached: string | null | undefined = undefined;
+let _lastOfflineCheckAt = 0;
+let _cloudCurrentlyOffline = false;
+
+function getNeonHostname(): string | null {
+  if (_cloudHostCached !== undefined) return _cloudHostCached;
+  try {
+    const rawUrl = process.env.NEON_DATABASE_URL || '';
+    if (!rawUrl) {
+      _cloudHostCached = null;
+      return null;
+    }
+    _cloudHostCached = new URL(rawUrl).hostname || null;
+  } catch {
+    _cloudHostCached = null;
+  }
+  return _cloudHostCached;
+}
+
+async function isCloudInternetReachable(): Promise<boolean> {
+  const host = getNeonHostname();
+  if (!host) return false;
+
+  // If offline was already detected within the last 45s, immediately skip Neon
+  if (_cloudCurrentlyOffline && Date.now() - _lastOfflineCheckAt < 45_000) {
+    return false;
+  }
+
+  try {
+    await dns.promises.lookup(host);
+    if (_cloudCurrentlyOffline) {
+      console.log('[SyncService] 🌐 Internet restored — resuming Neon cloud sync.');
+      _cloudCurrentlyOffline = false;
+    }
+    return true;
+  } catch {
+    _lastOfflineCheckAt = Date.now();
+    if (!_cloudCurrentlyOffline) {
+      console.log('[SyncService] 🏥 Offline mode — skipping Neon cloud and running strictly on Hospital Local Primary server.');
+      _cloudCurrentlyOffline = true;
+    }
+    return false;
+  }
+}
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -279,6 +328,8 @@ async function runSyncCycle(): Promise<void> {
   if (!SYNC_ONLINE) return;
   // If currently in cloud fallback mode, skip outbox sync (cloud IS the source)
   if (getLayer() === 'CLOUD' || getLayer() === 'OFFLINE') return;
+  // Offline-first guard: immediately skip Neon when there is no internet
+  if (!(await isCloudInternetReachable())) return;
   // Back off if cloud database quota is exceeded (pause sync attempts for 5 minutes)
   if (Date.now() - lastCloudQuotaPauseTime < 300_000) return;
   if (isSyncing) return;
@@ -391,8 +442,11 @@ async function runSyncCycle(): Promise<void> {
 }
 
 export async function initialCloudSync(): Promise<void> {
+  if (!SYNC_ONLINE) return;
   const activeLayer = getLayer();
   if (activeLayer === 'OFFLINE' || activeLayer === 'CLOUD') return;
+  // Offline-first guard: stay on Hospital Local Primary when there is no internet
+  if (!(await isCloudInternetReachable())) return;
   const localPool   = getPoolForLayer(activeLayer as Exclude<DbLayer, 'OFFLINE'>);
   let localClient;
   let cloudClient;
@@ -536,8 +590,9 @@ export async function initialCloudSync(): Promise<void> {
     }
 
     console.log('[SyncService] ✓ Initial baseline sync complete.');
-  } catch (err) {
-    console.warn('[SyncService] Baseline sync failed (cloud or local may be unavailable):', err);
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    console.warn(`[SyncService] Baseline sync deferred (cloud offline or waking up): ${msg}`);
   } finally {
     if (localClient) {
       localClient.removeAllListeners('error');
@@ -570,6 +625,8 @@ export async function pullCloudExecutiveApprovals(): Promise<{
   if (!SYNC_ONLINE) return { pulled: 0, keysUpdated: [] };
   const activeLayer = getLayer();
   if (activeLayer === 'OFFLINE' || activeLayer === 'CLOUD') return { pulled: 0, keysUpdated: [] };
+  // Offline-first guard: skip Neon pull when there is no internet
+  if (!(await isCloudInternetReachable())) return { pulled: 0, keysUpdated: [] };
   if (Date.now() - lastCloudQuotaPauseTime < 300_000) return { pulled: 0, keysUpdated: [] };
   if (isPullingCloud) return { pulled: 0, keysUpdated: [] };
 

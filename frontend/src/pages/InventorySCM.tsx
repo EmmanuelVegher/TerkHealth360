@@ -1919,7 +1919,22 @@ const InventorySCM = () => {
                         )}
                       </Box>
                     </TableCell>
-                    <TableCell sx={{ fontWeight: 600 }}>{formatNGN(item.valuationPrice)}</TableCell>
+                    <TableCell sx={{ fontWeight: 600 }}>
+                      <Typography variant="body2" fontWeight={700}>{formatNGN(item.valuationPrice)}</Typography>
+                      {item.allowSplitDispensing && Number(item.unitsPerPack || 1) > 1 ? (
+                        <Chip
+                          size="small"
+                          color="success"
+                          variant="outlined"
+                          label={`₦${Math.round((Number(item.valuationPrice) || 0) / Number(item.unitsPerPack || 1)).toLocaleString()} / ${item.baseDispensingUnit || 'Unit'} (${item.unitsPerPack}/${item.uom || 'Pack'})`}
+                          sx={{ mt: 0.4, height: 19, fontSize: '0.62rem', fontWeight: 700 }}
+                        />
+                      ) : Number(item.unitsPerPack || 1) > 1 ? (
+                        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.64rem' }}>
+                          Whole pack ({item.unitsPerPack} {item.baseDispensingUnit || 'Unit'}s)
+                        </Typography>
+                      ) : null}
+                    </TableCell>
                     <TableCell>
                       {item.donorFunded ? <Chip label={item.donorProgramme} size="small" color="warning" sx={{ fontSize: '0.65rem' }} /> : '—'}
                     </TableCell>

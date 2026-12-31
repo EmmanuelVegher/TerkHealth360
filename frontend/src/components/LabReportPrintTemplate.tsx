@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Box, Typography } from '@mui/material';
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from '../services/api';
+import { parsePanelParameters } from '../utils/labPanelTemplates';
 
 // --- Hook: Load hospital info from backend config ---
 const useHospitalInfo = () => {
@@ -253,28 +254,75 @@ const FaithFoundationTemplate = ({ order, p, logoLeft, logoRight }: { order: any
           </Typography>
           
           {unrenderedItems.length > 0 && (
-            <table className="ff-table">
-              <thead>
-                <tr>
-                  <th style={{ width: '12%', textAlign: 'center' }}>REQUESTED</th>
-                  <th style={{ width: '44%' }}>TEST NAME / INVESTIGATION</th>
-                  <th style={{ width: '44%' }}>STATUS / FINDINGS</th>
-                </tr>
-              </thead>
-              <tbody>
-                {unrenderedItems.map((item: any, idx: number) => {
-                  const tName = item.test?.testName || item.testName || 'External Investigation';
-                  const resVal = item.result?.resultValue || (item.isExternal ? 'Outsourced (Pending Result)' : '☑ [ ✓ ] Test Requested');
-                  return (
-                    <tr key={item.id || idx}>
-                      <td style={{ textAlign: 'center', fontWeight: 'bold', fontSize: '14px' }}>☑ [ ✓ ]</td>
-                      <td style={{ fontWeight: 'bold', fontSize: '12px' }}>{tName}</td>
-                      <td style={{ fontSize: '12px' }}>{resVal}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <>
+              <table className="ff-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: '12%', textAlign: 'center' }}>REQUESTED</th>
+                    <th style={{ width: '44%' }}>TEST NAME / INVESTIGATION</th>
+                    <th style={{ width: '44%' }}>STATUS / FINDINGS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {unrenderedItems.map((item: any, idx: number) => {
+                    const tName = item.test?.testName || item.testName || 'External Investigation';
+                    const resVal = item.result?.resultValue || (item.isExternal ? 'Outsourced (Pending Result)' : '☑ [ ✓ ] Test Requested');
+                    return (
+                      <tr key={item.id || idx}>
+                        <td style={{ textAlign: 'center', fontWeight: 'bold', fontSize: '14px' }}>☑ [ ✓ ]</td>
+                        <td style={{ fontWeight: 'bold', fontSize: '12px' }}>{tName}</td>
+                        <td style={{ fontSize: '12px' }}>{resVal}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              {/* Structured Multi-Parameter Analysis Tables (FBC/Hematology, U/E/Cr, LFT, Lipid, etc.) */}
+              {unrenderedItems.map((item: any, idx: number) => {
+                const params = parsePanelParameters(item.result?.resultText);
+                if (!params || params.length === 0) return null;
+                const tName = item.test?.testName || item.testName || 'Multi-Parameter Panel';
+                const mid = Math.ceil(params.length / 2);
+                const leftParams = params.slice(0, mid);
+                const rightParams = params.slice(mid);
+                return (
+                  <Box key={`panel-${item.id || idx}`} mt={1.5}>
+                    <Typography style={{ fontWeight: 800, fontSize: '12px', textAlign: 'center', marginBottom: '4px', textTransform: 'uppercase' }}>
+                      {tName} — Detailed Parameter Analysis Report
+                    </Typography>
+                    <table className="ff-table" style={{ fontSize: '10.5px' }}>
+                      <thead>
+                        <tr>
+                          <th>Parameter</th><th>Result</th><th>Flag</th><th>Ref. Range</th><th>Unit</th>
+                          <th>Parameter</th><th>Result</th><th>Flag</th><th>Ref. Range</th><th>Unit</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {leftParams.map((lp, rIdx) => {
+                          const rp = rightParams[rIdx];
+                          const flagText = (f?: string) => f === 'HIGH' ? '↑' : f === 'LOW' ? '↓' : '';
+                          return (
+                            <tr key={rIdx}>
+                              <td style={{ fontWeight: 700, textAlign: 'left' }}>{lp.name}</td>
+                              <td style={{ fontWeight: 800, color: lp.flag === 'HIGH' ? '#b91c1c' : lp.flag === 'LOW' ? '#1d4ed8' : '#000' }}>{lp.value}</td>
+                              <td style={{ fontWeight: 800, color: lp.flag === 'HIGH' ? '#b91c1c' : '#1d4ed8' }}>{flagText(lp.flag)}</td>
+                              <td>{lp.referenceRange || ''}</td>
+                              <td>{lp.unit || ''}</td>
+                              <td style={{ fontWeight: 700, textAlign: 'left' }}>{rp?.name || ''}</td>
+                              <td style={{ fontWeight: 800, color: rp?.flag === 'HIGH' ? '#b91c1c' : rp?.flag === 'LOW' ? '#1d4ed8' : '#000' }}>{rp?.value || ''}</td>
+                              <td style={{ fontWeight: 800, color: rp?.flag === 'HIGH' ? '#b91c1c' : '#1d4ed8' }}>{flagText(rp?.flag)}</td>
+                              <td>{rp?.referenceRange || ''}</td>
+                              <td>{rp?.unit || ''}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </Box>
+                );
+              })}
+            </>
           )}
 
           {(order.clinicalNotes || order.notes) && (

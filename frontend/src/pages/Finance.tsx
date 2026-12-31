@@ -498,6 +498,16 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
     shortfallTreatment: 'WRITE_OFF' as 'WRITE_OFF' | 'CONTEST_WITH_HMO',
     notes: '',
   });
+  const [hmoPayerScorecard, setHmoPayerScorecard] = useState<any[]>([]);
+  const [bulkFfsModalOpen, setBulkFfsModalOpen] = useState(false);
+  const [bulkFfsSaving, setBulkFfsSaving] = useState(false);
+  const [bulkFfsForm, setBulkFfsForm] = useState({
+    schemeCode: '',
+    totalAmountReceived: '',
+    bankReference: '',
+    settlementDate: new Date().toISOString().slice(0, 10),
+    notes: '',
+  });
   const [capitationForm, setCapitationForm] = useState({
     schemeCode: 'NHIA',
     month: new Date().toISOString().slice(0, 7),
@@ -509,17 +519,44 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
 
   const loadCapitationData = useCallback(async () => {
     try {
-      const [capRes, schRes, ffsRes] = await Promise.all([
+      const [capRes, schRes, ffsRes, scoreRes] = await Promise.all([
         api.get('/insurance/capitation'),
         api.get('/insurance/schemes'),
         api.get('/insurance/fee-for-service').catch(() => ({ data: { data: [] } })),
+        api.get('/insurance/fee-for-service/payer-scorecard').catch(() => ({ data: { data: [] } })),
       ]);
       setHmoCapitationLedger(capRes.data?.data || []);
       if (capRes.data?.summary) setHmoCapitationSummary(capRes.data.summary);
       setHmoSchemesList(schRes.data?.data || []);
       setHmoFfsClaims(ffsRes.data?.data || []);
+      setHmoPayerScorecard(scoreRes.data?.data || []);
     } catch (_) {}
   }, []);
+
+  const handleBulkSettleFfs = async () => {
+    if (!bulkFfsForm.schemeCode || !bulkFfsForm.totalAmountReceived || Number(bulkFfsForm.totalAmountReceived) <= 0) {
+      enqueueSnackbar('Select an HMO scheme and enter the bulk bank credit amount received.', { variant: 'warning' });
+      return;
+    }
+    setBulkFfsSaving(true);
+    try {
+      const res = await api.post('/insurance/fee-for-service/bulk-settle', {
+        schemeCode: bulkFfsForm.schemeCode,
+        totalAmountReceived: Number(bulkFfsForm.totalAmountReceived),
+        bankReference: bulkFfsForm.bankReference.trim() || undefined,
+        settlementDate: bulkFfsForm.settlementDate,
+        notes: bulkFfsForm.notes.trim() || undefined,
+      });
+      enqueueSnackbar(res.data?.message || 'Bulk HMO remittance allocated across claims and posted to GL.', { variant: 'success' });
+      setBulkFfsModalOpen(false);
+      setBulkFfsForm({ schemeCode: '', totalAmountReceived: '', bankReference: '', settlementDate: new Date().toISOString().slice(0, 10), notes: '' });
+      loadCapitationData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to allocate bulk HMO remittance', { variant: 'error' });
+    } finally {
+      setBulkFfsSaving(false);
+    }
+  };
 
   const handleSettleFfsClaim = async () => {
     if (!settlingFfsClaim) return;
@@ -734,10 +771,19 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
   const [trendsPeriod, setTrendsPeriod] = useState<string>('FY2026');
   const [trendsChartType, setTrendsChartType] = useState<'area' | 'bar' | 'composed'>('area');
   const [trendsData, setTrendsData] = useState<any>(null);
+  const [cashierDrawerKpi, setCashierDrawerKpi] = useState<any>(null);
   const [trendsLoading, setTrendsLoading] = useState<boolean>(false);
   const [trendsDeptSearch, setTrendsDeptSearch] = useState<string>('');
   const [trendsDetailModal, setTrendsDetailModal] = useState<{ open: boolean; item: any | null }>({ open: false, item: null });
   const [incomeExpView, setIncomeExpView] = useState<'daily' | 'trends'>('daily');
+
+  useEffect(() => {
+    api.get('/billing/cashier/drawers')
+      .then(res => {
+        if (res.data?.data) setCashierDrawerKpi(res.data.data);
+      })
+      .catch(() => {});
+  }, []);
 
   // ─── Bank Reconciliation State (FR-REC-001–005) ───────────────────────────
   const [recFormData, setRecFormData] = useState({
@@ -4130,6 +4176,55 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
           </Stack>
         </Box>
 
+        {/* ── Live Hospital Cash Drawer Treasury Strip (Synced from Cashier Module) ── */}
+        {cashierDrawerKpi?.summary && (
+          <Paper
+            variant="outlined"
+            sx={{
+              p: 2,
+              mb: 2.5,
+              borderRadius: 3,
+              bgcolor: '#f0fdfa',
+              borderColor: '#99f6e4',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 2,
+            }}
+          >
+            <Box>
+              <Typography variant="caption" sx={{ fontWeight: 800, color: '#0f766e', textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                Live Hospital Physical Cash Drawer ({cashierDrawerKpi.summary.configuredDrawersCount} Configured)
+              </Typography>
+              <Typography variant="h5" sx={{ fontWeight: 900, color: '#0f172a', mt: 0.25 }}>
+                {formatNGN(cashierDrawerKpi.summary.totalCashInDrawers || 0)}
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                Opening Float: <strong>{formatNGN(cashierDrawerKpi.summary.totalOpeningFloat || 0)}</strong> · New Shift Cash Collected: <strong>{formatNGN(cashierDrawerKpi.summary.totalShiftNewCash || 0)}</strong>
+              </Typography>
+            </Box>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+              {(cashierDrawerKpi.drawers || []).map((d: any) => (
+                <Chip
+                  key={d.id}
+                  label={`${d.name} (${d.location}): ${formatNGN(d.currentBalance || 0)} · ${d.status === 'OPEN' ? `Open (${d.activeOfficer})` : 'Awaiting Handover'}`}
+                  color={d.status === 'OPEN' ? 'success' : 'warning'}
+                  variant={d.status === 'OPEN' ? 'filled' : 'outlined'}
+                  sx={{ fontWeight: 700 }}
+                />
+              ))}
+              {Array.isArray(cashierDrawerKpi.recentDiscrepancies) && cashierDrawerKpi.recentDiscrepancies.length > 0 && (
+                <Chip
+                  label={`⚠ ${cashierDrawerKpi.recentDiscrepancies.length} Handover Variance Alert(s)`}
+                  color="error"
+                  sx={{ fontWeight: 800 }}
+                />
+              )}
+            </Stack>
+          </Paper>
+        )}
+
         {/* ── Top Executive KPI Metrics Row ── */}
         <Grid container spacing={2.5} sx={{ mb: 3 }}>
           <Grid item xs={12} sm={6} md={3}>
@@ -5133,12 +5228,33 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
                 Match lump-sum HMO bank payouts to individual secondary-care claims submitted by Insurance, capture any HMO vetting deductions (&quot;haircuts&quot;), and auto-post balanced GL entries.
               </Typography>
             </Box>
-            <Chip
-              label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
-              size="small"
-              color="warning"
-              sx={{ fontWeight: 800 }}
-            />
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Chip
+                label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
+                size="small"
+                color="warning"
+                sx={{ fontWeight: 800 }}
+              />
+              <Button
+                variant="contained"
+                size="small"
+                color="primary"
+                onClick={() => {
+                  const firstUnpaid = hmoFfsClaims.find((c: any) => c.status !== 'PAID');
+                  setBulkFfsForm({
+                    schemeCode: firstUnpaid?.schemeCode || hmoSchemesList[0]?.code || 'NHIA',
+                    totalAmountReceived: '',
+                    bankReference: '',
+                    settlementDate: new Date().toISOString().slice(0, 10),
+                    notes: '',
+                  });
+                  setBulkFfsModalOpen(true);
+                }}
+                sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+              >
+                + Allocate Bulk HMO Payment (FIFO)
+              </Button>
+            </Stack>
           </Box>
 
           <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
@@ -5245,7 +5361,225 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
               </TableBody>
             </Table>
           </TableContainer>
+
+          {/* ── HMO Payer Performance & Turnaround Time Scorecard (Contract Review Analytics) ── */}
+          <Box sx={{ mt: 3.5 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.2, flexWrap: 'wrap', gap: 1 }}>
+              <Box>
+                <Typography variant="subtitle1" sx={{ fontWeight: 800, color: PRIMARY }}>
+                  HMO Payer Turnaround Time &amp; Remittance Reliability Scorecard
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Tracks average days each HMO takes to remit Fee-For-Service payouts and total remaining unremitted balances — audit evidence for HMO contract review or discontinuation.
+                </Typography>
+              </Box>
+              <Chip
+                label={`${hmoPayerScorecard.filter((s: any) => s.rating === 'HIGH_RISK').length} High-Risk HMO(s)`}
+                size="small"
+                color={hmoPayerScorecard.some((s: any) => s.rating === 'HIGH_RISK') ? 'error' : 'success'}
+                sx={{ fontWeight: 800 }}
+              />
+            </Box>
+            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+              <Table size="small">
+                <TableHead sx={{ bgcolor: '#f1f5f9' }}>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 800 }}>HMO / Scheme</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Claims (Paid/Total)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Total Claimed (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Total Remitted (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Yet to Remit (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Avg. Days to Pay</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Oldest Unpaid</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }}>Contract Standing</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {hmoPayerScorecard.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} align="center" sx={{ py: 3, color: 'text.secondary' }}>
+                        No HMO Fee-For-Service turnaround history recorded yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    hmoPayerScorecard.map((sc: any) => (
+                      <TableRow key={sc.schemeCode} hover>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontWeight: 800, display: 'block', color: PRIMARY }}>{sc.schemeName}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>{sc.schemeCode} · Collection: {sc.collectionRatePct}%</Typography>
+                        </TableCell>
+                        <TableCell align="center" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                          {sc.paidClaims} / {sc.totalClaims}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                          {formatNGN(sc.totalClaimed)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem', color: '#15803d' }}>
+                          {formatNGN(sc.totalSettled)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 800, fontSize: '0.78rem', color: sc.totalRemainingOwed > 0 ? '#b91c1c' : '#15803d' }}>
+                          {formatNGN(sc.totalRemainingOwed)}
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip
+                            size="small"
+                            label={sc.avgDaysToPay !== null ? `${sc.avgDaysToPay} day${sc.avgDaysToPay === 1 ? '' : 's'}` : 'No Payouts Yet'}
+                            color={sc.avgDaysToPay === null ? 'default' : sc.avgDaysToPay > 60 ? 'error' : sc.avgDaysToPay > 30 ? 'warning' : 'success'}
+                            sx={{ fontWeight: 800, fontSize: '0.68rem', height: 22 }}
+                          />
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip
+                            size="small"
+                            label={sc.openClaims > 0 ? `${sc.maxOpenAgeingDays}d overdue` : 'All Cleared'}
+                            color={sc.openClaims === 0 ? 'success' : sc.maxOpenAgeingDays > 60 ? 'error' : sc.maxOpenAgeingDays > 30 ? 'warning' : 'info'}
+                            variant="outlined"
+                            sx={{ fontWeight: 700, fontSize: '0.66rem', height: 22 }}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            label={
+                              sc.rating === 'HIGH_RISK'
+                                ? 'HIGH RISK · Review HMO'
+                                : sc.rating === 'MODERATE'
+                                ? 'WATCHLIST'
+                                : 'EXCELLENT'
+                            }
+                            color={sc.rating === 'HIGH_RISK' ? 'error' : sc.rating === 'MODERATE' ? 'warning' : 'success'}
+                            sx={{ fontWeight: 800, fontSize: '0.64rem', height: 20, mb: 0.3 }}
+                          />
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.66rem' }}>
+                            {sc.recommendation}
+                          </Typography>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Box>
         </Box>
+
+        {/* Finance Bulk HMO Remittance FIFO Auto-Allocation Modal */}
+        <Dialog open={bulkFfsModalOpen} onClose={() => !bulkFfsSaving && setBulkFfsModalOpen(false)} maxWidth="sm" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>
+            Allocate Bulk HMO Remittance Across FFS Claims (FIFO)
+          </DialogTitle>
+          <DialogContent dividers>
+            {(() => {
+              const unpaidForScheme = hmoFfsClaims.filter(
+                (c: any) => c.status !== 'PAID' && (!bulkFfsForm.schemeCode || c.schemeCode === bulkFfsForm.schemeCode)
+              );
+              const totalOwedForScheme = unpaidForScheme.reduce(
+                (s: number, c: any) => s + Math.max(0, Number(c.claimedAmount || 0) - Number(c.settledAmount || 0)),
+                0
+              );
+              const enteredAmt = Math.max(0, Number(bulkFfsForm.totalAmountReceived || 0));
+              const projectedRemaining = Math.max(0, totalOwedForScheme - enteredAmt);
+              return (
+                <Stack spacing={2} sx={{ pt: 0.5 }}>
+                  <Alert severity="info" sx={{ borderRadius: 1.5 }}>
+                    Enter the lump-sum bank alert received from the HMO. The system automatically spreads it across the oldest unpaid claims first (<strong>FIFO</strong>), records exact turnaround days to pay, and posts one balanced GL Journal.
+                  </Alert>
+                  <FormControl fullWidth size="small">
+                    <InputLabel>HMO / Insurance Scheme</InputLabel>
+                    <Select
+                      label="HMO / Insurance Scheme"
+                      value={bulkFfsForm.schemeCode}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, schemeCode: e.target.value }))}
+                    >
+                      {Array.from(new Set([
+                        ...hmoSchemesList.map((s: any) => s.code),
+                        ...hmoFfsClaims.map((c: any) => c.schemeCode),
+                      ].filter(Boolean))).map((code: string) => {
+                        const match = hmoSchemesList.find((s: any) => s.code === code);
+                        return (
+                          <MenuItem key={code} value={code}>
+                            {match?.name || code} ({code})
+                          </MenuItem>
+                        );
+                      })}
+                    </Select>
+                  </FormControl>
+
+                  <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2 }}>
+                    <Stack direction="row" justifyContent="space-between">
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                        Open Unpaid Claims for {bulkFfsForm.schemeCode || 'HMO'}:
+                      </Typography>
+                      <Typography variant="caption" fontWeight={800}>
+                        {unpaidForScheme.length} claim(s) · {formatNGN(totalOwedForScheme)} owed
+                      </Typography>
+                    </Stack>
+                    {enteredAmt > 0 && (
+                      <Stack direction="row" justifyContent="space-between" sx={{ mt: 0.6 }}>
+                        <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                          Projected Remaining Balance After Allocation:
+                        </Typography>
+                        <Typography variant="caption" fontWeight={800} color={projectedRemaining > 0 ? 'error.main' : 'success.main'}>
+                          {formatNGN(projectedRemaining)}
+                        </Typography>
+                      </Stack>
+                    )}
+                  </Paper>
+
+                  <TextField
+                    label="Total Bulk Sum Received from HMO (₦) *"
+                    type="number"
+                    size="small"
+                    fullWidth
+                    value={bulkFfsForm.totalAmountReceived}
+                    onChange={e => setBulkFfsForm(f => ({ ...f, totalAmountReceived: e.target.value }))}
+                    placeholder="e.g. 4250000"
+                  />
+                  <Stack direction="row" spacing={1.5}>
+                    <TextField
+                      label="Bank / Remita Reference No."
+                      size="small"
+                      fullWidth
+                      value={bulkFfsForm.bankReference}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, bankReference: e.target.value }))}
+                      placeholder="e.g. RRR-88291044"
+                    />
+                    <TextField
+                      label="Bank Settlement Date"
+                      type="date"
+                      size="small"
+                      InputLabelProps={{ shrink: true }}
+                      value={bulkFfsForm.settlementDate}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, settlementDate: e.target.value }))}
+                      sx={{ minWidth: 165 }}
+                    />
+                  </Stack>
+                  <TextField
+                    label="Remittance Advice / Reconciliation Notes (Optional)"
+                    size="small"
+                    fullWidth
+                    multiline
+                    rows={2}
+                    value={bulkFfsForm.notes}
+                    onChange={e => setBulkFfsForm(f => ({ ...f, notes: e.target.value }))}
+                  />
+                </Stack>
+              );
+            })()}
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setBulkFfsModalOpen(false)} disabled={bulkFfsSaving}>Cancel</Button>
+            <Button
+              variant="contained"
+              color="primary"
+              disabled={bulkFfsSaving}
+              onClick={handleBulkSettleFfs}
+              sx={{ fontWeight: 800 }}
+            >
+              {bulkFfsSaving ? 'Allocating & Posting GL…' : 'Spread Bulk Payment & Post GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
 
         {/* Finance FFS Bank Settlement & Shortfall Modal */}
         <Dialog open={Boolean(settlingFfsClaim)} onClose={() => setSettlingFfsClaim(null)} maxWidth="xs" fullWidth>
@@ -6392,12 +6726,33 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
                 Match lump-sum HMO bank payouts to individual secondary-care claims submitted by Insurance, capture any HMO vetting deductions (&quot;haircuts&quot;), and auto-post balanced GL entries.
               </Typography>
             </Box>
-            <Chip
-              label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
-              size="small"
-              color="warning"
-              sx={{ fontWeight: 800 }}
-            />
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Chip
+                label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
+                size="small"
+                color="warning"
+                sx={{ fontWeight: 800 }}
+              />
+              <Button
+                variant="contained"
+                size="small"
+                color="primary"
+                onClick={() => {
+                  const firstUnpaid = hmoFfsClaims.find((c: any) => c.status !== 'PAID');
+                  setBulkFfsForm({
+                    schemeCode: firstUnpaid?.schemeCode || hmoSchemesList[0]?.code || 'NHIA',
+                    totalAmountReceived: '',
+                    bankReference: '',
+                    settlementDate: new Date().toISOString().slice(0, 10),
+                    notes: '',
+                  });
+                  setBulkFfsModalOpen(true);
+                }}
+                sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+              >
+                + Allocate Bulk HMO Payment (FIFO)
+              </Button>
+            </Stack>
           </Box>
 
           <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
@@ -6504,7 +6859,225 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
               </TableBody>
             </Table>
           </TableContainer>
+
+          {/* ── HMO Payer Performance & Turnaround Time Scorecard (Contract Review Analytics) ── */}
+          <Box sx={{ mt: 3.5 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.2, flexWrap: 'wrap', gap: 1 }}>
+              <Box>
+                <Typography variant="subtitle1" sx={{ fontWeight: 800, color: PRIMARY }}>
+                  HMO Payer Turnaround Time &amp; Remittance Reliability Scorecard
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Tracks average days each HMO takes to remit Fee-For-Service payouts and total remaining unremitted balances — audit evidence for HMO contract review or discontinuation.
+                </Typography>
+              </Box>
+              <Chip
+                label={`${hmoPayerScorecard.filter((s: any) => s.rating === 'HIGH_RISK').length} High-Risk HMO(s)`}
+                size="small"
+                color={hmoPayerScorecard.some((s: any) => s.rating === 'HIGH_RISK') ? 'error' : 'success'}
+                sx={{ fontWeight: 800 }}
+              />
+            </Box>
+            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+              <Table size="small">
+                <TableHead sx={{ bgcolor: '#f1f5f9' }}>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 800 }}>HMO / Scheme</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Claims (Paid/Total)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Total Claimed (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Total Remitted (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Yet to Remit (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Avg. Days to Pay</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Oldest Unpaid</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }}>Contract Standing</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {hmoPayerScorecard.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} align="center" sx={{ py: 3, color: 'text.secondary' }}>
+                        No HMO Fee-For-Service turnaround history recorded yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    hmoPayerScorecard.map((sc: any) => (
+                      <TableRow key={sc.schemeCode} hover>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontWeight: 800, display: 'block', color: PRIMARY }}>{sc.schemeName}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>{sc.schemeCode} · Collection: {sc.collectionRatePct}%</Typography>
+                        </TableCell>
+                        <TableCell align="center" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                          {sc.paidClaims} / {sc.totalClaims}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                          {formatNGN(sc.totalClaimed)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem', color: '#15803d' }}>
+                          {formatNGN(sc.totalSettled)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 800, fontSize: '0.78rem', color: sc.totalRemainingOwed > 0 ? '#b91c1c' : '#15803d' }}>
+                          {formatNGN(sc.totalRemainingOwed)}
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip
+                            size="small"
+                            label={sc.avgDaysToPay !== null ? `${sc.avgDaysToPay} day${sc.avgDaysToPay === 1 ? '' : 's'}` : 'No Payouts Yet'}
+                            color={sc.avgDaysToPay === null ? 'default' : sc.avgDaysToPay > 60 ? 'error' : sc.avgDaysToPay > 30 ? 'warning' : 'success'}
+                            sx={{ fontWeight: 800, fontSize: '0.68rem', height: 22 }}
+                          />
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip
+                            size="small"
+                            label={sc.openClaims > 0 ? `${sc.maxOpenAgeingDays}d overdue` : 'All Cleared'}
+                            color={sc.openClaims === 0 ? 'success' : sc.maxOpenAgeingDays > 60 ? 'error' : sc.maxOpenAgeingDays > 30 ? 'warning' : 'info'}
+                            variant="outlined"
+                            sx={{ fontWeight: 700, fontSize: '0.66rem', height: 22 }}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            label={
+                              sc.rating === 'HIGH_RISK'
+                                ? 'HIGH RISK · Review HMO'
+                                : sc.rating === 'MODERATE'
+                                ? 'WATCHLIST'
+                                : 'EXCELLENT'
+                            }
+                            color={sc.rating === 'HIGH_RISK' ? 'error' : sc.rating === 'MODERATE' ? 'warning' : 'success'}
+                            sx={{ fontWeight: 800, fontSize: '0.64rem', height: 20, mb: 0.3 }}
+                          />
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.66rem' }}>
+                            {sc.recommendation}
+                          </Typography>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Box>
         </Box>
+
+        {/* Finance Bulk HMO Remittance FIFO Auto-Allocation Modal */}
+        <Dialog open={bulkFfsModalOpen} onClose={() => !bulkFfsSaving && setBulkFfsModalOpen(false)} maxWidth="sm" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>
+            Allocate Bulk HMO Remittance Across FFS Claims (FIFO)
+          </DialogTitle>
+          <DialogContent dividers>
+            {(() => {
+              const unpaidForScheme = hmoFfsClaims.filter(
+                (c: any) => c.status !== 'PAID' && (!bulkFfsForm.schemeCode || c.schemeCode === bulkFfsForm.schemeCode)
+              );
+              const totalOwedForScheme = unpaidForScheme.reduce(
+                (s: number, c: any) => s + Math.max(0, Number(c.claimedAmount || 0) - Number(c.settledAmount || 0)),
+                0
+              );
+              const enteredAmt = Math.max(0, Number(bulkFfsForm.totalAmountReceived || 0));
+              const projectedRemaining = Math.max(0, totalOwedForScheme - enteredAmt);
+              return (
+                <Stack spacing={2} sx={{ pt: 0.5 }}>
+                  <Alert severity="info" sx={{ borderRadius: 1.5 }}>
+                    Enter the lump-sum bank alert received from the HMO. The system automatically spreads it across the oldest unpaid claims first (<strong>FIFO</strong>), records exact turnaround days to pay, and posts one balanced GL Journal.
+                  </Alert>
+                  <FormControl fullWidth size="small">
+                    <InputLabel>HMO / Insurance Scheme</InputLabel>
+                    <Select
+                      label="HMO / Insurance Scheme"
+                      value={bulkFfsForm.schemeCode}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, schemeCode: e.target.value }))}
+                    >
+                      {Array.from(new Set([
+                        ...hmoSchemesList.map((s: any) => s.code),
+                        ...hmoFfsClaims.map((c: any) => c.schemeCode),
+                      ].filter(Boolean))).map((code: string) => {
+                        const match = hmoSchemesList.find((s: any) => s.code === code);
+                        return (
+                          <MenuItem key={code} value={code}>
+                            {match?.name || code} ({code})
+                          </MenuItem>
+                        );
+                      })}
+                    </Select>
+                  </FormControl>
+
+                  <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2 }}>
+                    <Stack direction="row" justifyContent="space-between">
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                        Open Unpaid Claims for {bulkFfsForm.schemeCode || 'HMO'}:
+                      </Typography>
+                      <Typography variant="caption" fontWeight={800}>
+                        {unpaidForScheme.length} claim(s) · {formatNGN(totalOwedForScheme)} owed
+                      </Typography>
+                    </Stack>
+                    {enteredAmt > 0 && (
+                      <Stack direction="row" justifyContent="space-between" sx={{ mt: 0.6 }}>
+                        <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                          Projected Remaining Balance After Allocation:
+                        </Typography>
+                        <Typography variant="caption" fontWeight={800} color={projectedRemaining > 0 ? 'error.main' : 'success.main'}>
+                          {formatNGN(projectedRemaining)}
+                        </Typography>
+                      </Stack>
+                    )}
+                  </Paper>
+
+                  <TextField
+                    label="Total Bulk Sum Received from HMO (₦) *"
+                    type="number"
+                    size="small"
+                    fullWidth
+                    value={bulkFfsForm.totalAmountReceived}
+                    onChange={e => setBulkFfsForm(f => ({ ...f, totalAmountReceived: e.target.value }))}
+                    placeholder="e.g. 4250000"
+                  />
+                  <Stack direction="row" spacing={1.5}>
+                    <TextField
+                      label="Bank / Remita Reference No."
+                      size="small"
+                      fullWidth
+                      value={bulkFfsForm.bankReference}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, bankReference: e.target.value }))}
+                      placeholder="e.g. RRR-88291044"
+                    />
+                    <TextField
+                      label="Bank Settlement Date"
+                      type="date"
+                      size="small"
+                      InputLabelProps={{ shrink: true }}
+                      value={bulkFfsForm.settlementDate}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, settlementDate: e.target.value }))}
+                      sx={{ minWidth: 165 }}
+                    />
+                  </Stack>
+                  <TextField
+                    label="Remittance Advice / Reconciliation Notes (Optional)"
+                    size="small"
+                    fullWidth
+                    multiline
+                    rows={2}
+                    value={bulkFfsForm.notes}
+                    onChange={e => setBulkFfsForm(f => ({ ...f, notes: e.target.value }))}
+                  />
+                </Stack>
+              );
+            })()}
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setBulkFfsModalOpen(false)} disabled={bulkFfsSaving}>Cancel</Button>
+            <Button
+              variant="contained"
+              color="primary"
+              disabled={bulkFfsSaving}
+              onClick={handleBulkSettleFfs}
+              sx={{ fontWeight: 800 }}
+            >
+              {bulkFfsSaving ? 'Allocating & Posting GL…' : 'Spread Bulk Payment & Post GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
 
         {/* Finance FFS Bank Settlement & Shortfall Modal */}
         <Dialog open={Boolean(settlingFfsClaim)} onClose={() => setSettlingFfsClaim(null)} maxWidth="xs" fullWidth>
@@ -6910,12 +7483,33 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
                 Match lump-sum HMO bank payouts to individual secondary-care claims submitted by Insurance, capture any HMO vetting deductions (&quot;haircuts&quot;), and auto-post balanced GL entries.
               </Typography>
             </Box>
-            <Chip
-              label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
-              size="small"
-              color="warning"
-              sx={{ fontWeight: 800 }}
-            />
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Chip
+                label={`${hmoFfsClaims.filter((c: any) => c.status !== 'PAID').length} Pending Settlement`}
+                size="small"
+                color="warning"
+                sx={{ fontWeight: 800 }}
+              />
+              <Button
+                variant="contained"
+                size="small"
+                color="primary"
+                onClick={() => {
+                  const firstUnpaid = hmoFfsClaims.find((c: any) => c.status !== 'PAID');
+                  setBulkFfsForm({
+                    schemeCode: firstUnpaid?.schemeCode || hmoSchemesList[0]?.code || 'NHIA',
+                    totalAmountReceived: '',
+                    bankReference: '',
+                    settlementDate: new Date().toISOString().slice(0, 10),
+                    notes: '',
+                  });
+                  setBulkFfsModalOpen(true);
+                }}
+                sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2 }}
+              >
+                + Allocate Bulk HMO Payment (FIFO)
+              </Button>
+            </Stack>
           </Box>
 
           <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
@@ -7022,7 +7616,225 @@ const Finance: React.FC<FinanceProps> = ({ defaultTab = 0, defaultSubTab = 0 }) 
               </TableBody>
             </Table>
           </TableContainer>
+
+          {/* ── HMO Payer Performance & Turnaround Time Scorecard (Contract Review Analytics) ── */}
+          <Box sx={{ mt: 3.5 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.2, flexWrap: 'wrap', gap: 1 }}>
+              <Box>
+                <Typography variant="subtitle1" sx={{ fontWeight: 800, color: PRIMARY }}>
+                  HMO Payer Turnaround Time &amp; Remittance Reliability Scorecard
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Tracks average days each HMO takes to remit Fee-For-Service payouts and total remaining unremitted balances — audit evidence for HMO contract review or discontinuation.
+                </Typography>
+              </Box>
+              <Chip
+                label={`${hmoPayerScorecard.filter((s: any) => s.rating === 'HIGH_RISK').length} High-Risk HMO(s)`}
+                size="small"
+                color={hmoPayerScorecard.some((s: any) => s.rating === 'HIGH_RISK') ? 'error' : 'success'}
+                sx={{ fontWeight: 800 }}
+              />
+            </Box>
+            <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+              <Table size="small">
+                <TableHead sx={{ bgcolor: '#f1f5f9' }}>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 800 }}>HMO / Scheme</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Claims (Paid/Total)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Total Claimed (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Total Remitted (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="right">Yet to Remit (₦)</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Avg. Days to Pay</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }} align="center">Oldest Unpaid</TableCell>
+                    <TableCell sx={{ fontWeight: 800 }}>Contract Standing</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {hmoPayerScorecard.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={8} align="center" sx={{ py: 3, color: 'text.secondary' }}>
+                        No HMO Fee-For-Service turnaround history recorded yet.
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    hmoPayerScorecard.map((sc: any) => (
+                      <TableRow key={sc.schemeCode} hover>
+                        <TableCell>
+                          <Typography variant="caption" sx={{ fontWeight: 800, display: 'block', color: PRIMARY }}>{sc.schemeName}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.68rem' }}>{sc.schemeCode} · Collection: {sc.collectionRatePct}%</Typography>
+                        </TableCell>
+                        <TableCell align="center" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                          {sc.paidClaims} / {sc.totalClaims}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                          {formatNGN(sc.totalClaimed)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.78rem', color: '#15803d' }}>
+                          {formatNGN(sc.totalSettled)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 800, fontSize: '0.78rem', color: sc.totalRemainingOwed > 0 ? '#b91c1c' : '#15803d' }}>
+                          {formatNGN(sc.totalRemainingOwed)}
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip
+                            size="small"
+                            label={sc.avgDaysToPay !== null ? `${sc.avgDaysToPay} day${sc.avgDaysToPay === 1 ? '' : 's'}` : 'No Payouts Yet'}
+                            color={sc.avgDaysToPay === null ? 'default' : sc.avgDaysToPay > 60 ? 'error' : sc.avgDaysToPay > 30 ? 'warning' : 'success'}
+                            sx={{ fontWeight: 800, fontSize: '0.68rem', height: 22 }}
+                          />
+                        </TableCell>
+                        <TableCell align="center">
+                          <Chip
+                            size="small"
+                            label={sc.openClaims > 0 ? `${sc.maxOpenAgeingDays}d overdue` : 'All Cleared'}
+                            color={sc.openClaims === 0 ? 'success' : sc.maxOpenAgeingDays > 60 ? 'error' : sc.maxOpenAgeingDays > 30 ? 'warning' : 'info'}
+                            variant="outlined"
+                            sx={{ fontWeight: 700, fontSize: '0.66rem', height: 22 }}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            label={
+                              sc.rating === 'HIGH_RISK'
+                                ? 'HIGH RISK · Review HMO'
+                                : sc.rating === 'MODERATE'
+                                ? 'WATCHLIST'
+                                : 'EXCELLENT'
+                            }
+                            color={sc.rating === 'HIGH_RISK' ? 'error' : sc.rating === 'MODERATE' ? 'warning' : 'success'}
+                            sx={{ fontWeight: 800, fontSize: '0.64rem', height: 20, mb: 0.3 }}
+                          />
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.66rem' }}>
+                            {sc.recommendation}
+                          </Typography>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Box>
         </Box>
+
+        {/* Finance Bulk HMO Remittance FIFO Auto-Allocation Modal */}
+        <Dialog open={bulkFfsModalOpen} onClose={() => !bulkFfsSaving && setBulkFfsModalOpen(false)} maxWidth="sm" fullWidth>
+          <DialogTitle sx={{ fontWeight: 800, color: PRIMARY }}>
+            Allocate Bulk HMO Remittance Across FFS Claims (FIFO)
+          </DialogTitle>
+          <DialogContent dividers>
+            {(() => {
+              const unpaidForScheme = hmoFfsClaims.filter(
+                (c: any) => c.status !== 'PAID' && (!bulkFfsForm.schemeCode || c.schemeCode === bulkFfsForm.schemeCode)
+              );
+              const totalOwedForScheme = unpaidForScheme.reduce(
+                (s: number, c: any) => s + Math.max(0, Number(c.claimedAmount || 0) - Number(c.settledAmount || 0)),
+                0
+              );
+              const enteredAmt = Math.max(0, Number(bulkFfsForm.totalAmountReceived || 0));
+              const projectedRemaining = Math.max(0, totalOwedForScheme - enteredAmt);
+              return (
+                <Stack spacing={2} sx={{ pt: 0.5 }}>
+                  <Alert severity="info" sx={{ borderRadius: 1.5 }}>
+                    Enter the lump-sum bank alert received from the HMO. The system automatically spreads it across the oldest unpaid claims first (<strong>FIFO</strong>), records exact turnaround days to pay, and posts one balanced GL Journal.
+                  </Alert>
+                  <FormControl fullWidth size="small">
+                    <InputLabel>HMO / Insurance Scheme</InputLabel>
+                    <Select
+                      label="HMO / Insurance Scheme"
+                      value={bulkFfsForm.schemeCode}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, schemeCode: e.target.value }))}
+                    >
+                      {Array.from(new Set([
+                        ...hmoSchemesList.map((s: any) => s.code),
+                        ...hmoFfsClaims.map((c: any) => c.schemeCode),
+                      ].filter(Boolean))).map((code: string) => {
+                        const match = hmoSchemesList.find((s: any) => s.code === code);
+                        return (
+                          <MenuItem key={code} value={code}>
+                            {match?.name || code} ({code})
+                          </MenuItem>
+                        );
+                      })}
+                    </Select>
+                  </FormControl>
+
+                  <Paper variant="outlined" sx={{ p: 1.5, bgcolor: '#f8fafc', borderRadius: 2 }}>
+                    <Stack direction="row" justifyContent="space-between">
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                        Open Unpaid Claims for {bulkFfsForm.schemeCode || 'HMO'}:
+                      </Typography>
+                      <Typography variant="caption" fontWeight={800}>
+                        {unpaidForScheme.length} claim(s) · {formatNGN(totalOwedForScheme)} owed
+                      </Typography>
+                    </Stack>
+                    {enteredAmt > 0 && (
+                      <Stack direction="row" justifyContent="space-between" sx={{ mt: 0.6 }}>
+                        <Typography variant="caption" color="text.secondary" fontWeight={700}>
+                          Projected Remaining Balance After Allocation:
+                        </Typography>
+                        <Typography variant="caption" fontWeight={800} color={projectedRemaining > 0 ? 'error.main' : 'success.main'}>
+                          {formatNGN(projectedRemaining)}
+                        </Typography>
+                      </Stack>
+                    )}
+                  </Paper>
+
+                  <TextField
+                    label="Total Bulk Sum Received from HMO (₦) *"
+                    type="number"
+                    size="small"
+                    fullWidth
+                    value={bulkFfsForm.totalAmountReceived}
+                    onChange={e => setBulkFfsForm(f => ({ ...f, totalAmountReceived: e.target.value }))}
+                    placeholder="e.g. 4250000"
+                  />
+                  <Stack direction="row" spacing={1.5}>
+                    <TextField
+                      label="Bank / Remita Reference No."
+                      size="small"
+                      fullWidth
+                      value={bulkFfsForm.bankReference}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, bankReference: e.target.value }))}
+                      placeholder="e.g. RRR-88291044"
+                    />
+                    <TextField
+                      label="Bank Settlement Date"
+                      type="date"
+                      size="small"
+                      InputLabelProps={{ shrink: true }}
+                      value={bulkFfsForm.settlementDate}
+                      onChange={e => setBulkFfsForm(f => ({ ...f, settlementDate: e.target.value }))}
+                      sx={{ minWidth: 165 }}
+                    />
+                  </Stack>
+                  <TextField
+                    label="Remittance Advice / Reconciliation Notes (Optional)"
+                    size="small"
+                    fullWidth
+                    multiline
+                    rows={2}
+                    value={bulkFfsForm.notes}
+                    onChange={e => setBulkFfsForm(f => ({ ...f, notes: e.target.value }))}
+                  />
+                </Stack>
+              );
+            })()}
+          </DialogContent>
+          <DialogActions sx={{ p: 2 }}>
+            <Button onClick={() => setBulkFfsModalOpen(false)} disabled={bulkFfsSaving}>Cancel</Button>
+            <Button
+              variant="contained"
+              color="primary"
+              disabled={bulkFfsSaving}
+              onClick={handleBulkSettleFfs}
+              sx={{ fontWeight: 800 }}
+            >
+              {bulkFfsSaving ? 'Allocating & Posting GL…' : 'Spread Bulk Payment & Post GL'}
+            </Button>
+          </DialogActions>
+        </Dialog>
 
         {/* Finance FFS Bank Settlement & Shortfall Modal */}
         <Dialog open={Boolean(settlingFfsClaim)} onClose={() => setSettlingFfsClaim(null)} maxWidth="xs" fullWidth>

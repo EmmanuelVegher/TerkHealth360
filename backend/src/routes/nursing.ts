@@ -533,22 +533,6 @@ router.get('/ward-patients', authMiddleware, async (req, res, next) => {
           });
         }
       }
-
-      // Guarantee Gregory Chisom is present in patientMap only in demo mode (not after Hard Reset)
-      if (!isHardResetActive() && !patientMap.has('pat-gregory-chisom-surgical-transfer')) {
-        patientMap.set('pat-gregory-chisom-surgical-transfer', {
-          id: 'pat-gregory-chisom-surgical-transfer',
-          firstName: 'GREGORY',
-          lastName: 'CHISOM',
-          patientNumber: '0TZW9',
-          mrn: '0TZW9',
-          wardName: 'Surgical Ward',
-          bedNumber: '',
-          status: 'PENDING_BED_ASSIGNMENT',
-          visitType: 'INPATIENT',
-          labelWithWard: 'GREGORY CHISOM (0TZW9) — 📍 Ward: Surgical Ward'
-        });
-      }
     } catch (err) {
       console.warn('Surgical transfer query error:', err);
     }

@@ -92,7 +92,7 @@ const PAY_METHODS = [
   { value: 'DEBIT_CARD', label: 'Debit Card / POS' },
   { value: 'BANK_TRANSFER', label: 'Bank Transfer' },
   { value: 'E_WALLET', label: 'Hospital E-Wallet' },
-  { value: 'MOBILE_WALLET', label: 'Mobile Wallet (Paystack/Flutterwave)' },
+  // { value: 'MOBILE_WALLET', label: 'Mobile Wallet (Paystack/Flutterwave)' }, // Commented out until gateway process is finalized
   { value: 'USSD', label: 'USSD' },
   { value: 'CHEQUE', label: 'Cheque' },
   { value: 'INSURANCE', label: 'Insurance (HMO/NHIA)' },
@@ -183,12 +183,12 @@ const Billing = () => {
           localStorage.setItem('registration_categories', JSON.stringify(res.data.data));
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const persistRegCategoriesToDb = (updated: any[]) => {
     localStorage.setItem('registration_categories', JSON.stringify(updated));
-    api.put('/billing/registration-categories', { categories: updated }).catch(() => {});
+    api.put('/billing/registration-categories', { categories: updated }).catch(() => { });
   };
 
   const handleUpdateRegFee = (code: string, feeStr: string) => {
@@ -349,6 +349,20 @@ const Billing = () => {
   const [claims, setClaims] = useState<any[]>([]);
   const [refunds, setRefunds] = useState<any[]>([]);
   const [shifts, setShifts] = useState<any[]>([]);
+  const [configuredDrawers, setConfiguredDrawers] = useState<any[]>([
+    { id: 'Drawer-01', name: 'Drawer-01', location: 'Main Cashier', status: 'READY_FOR_HANDOVER', currentBalance: 0, expectedOpeningBalance: 0 },
+  ]);
+  const [drawerSummary, setDrawerSummary] = useState<any>({
+    configuredDrawersCount: 1, openDrawersCount: 0, totalCashInDrawers: 0, totalOpeningFloat: 0, totalShiftNewCash: 0,
+  });
+  const [handoverPopupOpen, setHandoverPopupOpen] = useState(false);
+  const [handoverDismissed, setHandoverDismissed] = useState(false);
+  const [handoverDiscrepancyMode, setHandoverDiscrepancyMode] = useState(false);
+  const [handoverCountedAmount, setHandoverCountedAmount] = useState('');
+  const [handoverDiscrepancyNote, setHandoverDiscrepancyNote] = useState('');
+  const [handoverSubmitting, setHandoverSubmitting] = useState(false);
+  const [addDrawerOpen, setAddDrawerOpen] = useState(false);
+  const [newDrawerForm, setNewDrawerForm] = useState({ name: '', location: 'Pharmacy Cashier' });
   const [patients, setPatients] = useState<any[]>([]);
   const [analytics, setAnalytics] = useState<any>({});
   const [ageingData, setAgeingData] = useState<any>({});
@@ -519,7 +533,7 @@ const Billing = () => {
   // ─── Search States ────────────────────────────────────────────────────────
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [claimSearch, setClaimSearch] = useState('');
-  
+
   // ─── E-Wallet Workspace States ──────────────────────────────────────────────
   const [walletSearch, setWalletSearch] = useState('');
   const [walletFilter, setWalletFilter] = useState<'ALL' | 'FUNDED' | 'MONNIFY' | 'DEBT' | 'SETTLE_WALLET'>('ALL');
@@ -687,7 +701,7 @@ const Billing = () => {
   const fetchAll = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [invRes, pmtRes, cmRes, payRes, clmRes, refRes, shiftRes, patRes, anlRes, ageRes, ppRes, cshRes, tmplRes] = await Promise.all([
+      const [invRes, pmtRes, cmRes, payRes, clmRes, refRes, shiftRes, patRes, anlRes, ageRes, ppRes, cshRes, tmplRes, drwRes] = await Promise.all([
         api.get('/billing/invoices').catch(() => ({ data: { data: [] } })),
         api.get('/billing/payments').catch(() => ({ data: { data: [] } })),
         api.get('/billing/charge-master').catch(() => ({ data: { data: [] } })),
@@ -701,7 +715,18 @@ const Billing = () => {
         api.get('/billing/analytics/reports?type=payer-performance').catch(() => ({ data: { data: [] } })),
         api.get('/billing/cashiers-lookup').catch(() => ({ data: { data: [] } })),
         api.get('/billing/cashier/shift-templates').catch(() => ({ data: { data: [] } })),
+        api.get('/billing/cashier/drawers').catch(() => ({ data: { data: null } })),
       ]);
+
+      if (drwRes?.data?.data) {
+        const dPayload = drwRes.data.data;
+        if (Array.isArray(dPayload.drawers) && dPayload.drawers.length > 0) {
+          setConfiguredDrawers(dPayload.drawers);
+        }
+        if (dPayload.summary) {
+          setDrawerSummary(dPayload.summary);
+        }
+      }
       const rawInvoices = Array.isArray(invRes.data.data) ? invRes.data.data : [];
       const deduplicatedInvoices = Array.from(new Map(rawInvoices.map((i: any) => [i.id || i.invoiceNo, i])).values());
       setInvoices(deduplicatedInvoices);
@@ -828,7 +853,7 @@ const Billing = () => {
       setSelectedWalletPatient(data.data);
       // Also refresh the list row
       setWalletPatients(prev => prev.map(p => p.id === patientId ? { ...p, walletBalance: data.data.walletBalance, amountOwed: data.data.amountOwed } : p));
-    } catch {}
+    } catch { }
   }, []);
 
   // ─── Invoice Handlers ─────────────────────────────────────────────────────
@@ -915,9 +940,9 @@ const Billing = () => {
     }
     setLoading(true);
     try {
-      await api.post('/billing/payments', { 
-        invoiceId: selectedInvoice.id, 
-        methods: payMethods, 
+      await api.post('/billing/payments', {
+        invoiceId: selectedInvoice.id,
+        methods: payMethods,
         totalPaid: payTotal,
         shiftId: effectiveShiftId
       });
@@ -964,9 +989,9 @@ const Billing = () => {
     const selectedCashier = cashiersList.find(c => c.id === cashierIdVal || c.staffId === cashierIdVal);
     setLoading(true);
     try {
-      const res = await api.post('/billing/cashier/shift/open', { 
-        openingBalance: Number(fd.get('openingBalance')), 
-        location: fd.get('location'), 
+      const res = await api.post('/billing/cashier/shift/open', {
+        openingBalance: Number(fd.get('openingBalance')),
+        location: fd.get('location'),
         cashDrawer: fd.get('cashDrawer'),
         cashierId: cashierIdVal,
         cashierName: selectedCashier ? selectedCashier.name : undefined
@@ -1578,16 +1603,16 @@ const Billing = () => {
 
     // 5. Revenue KPIs
     if (path === '/billing/billing/kpis') {
-      const activeTillCount = shifts.filter(s => isCashierTillShift(s)).length;
+      const primaryDrawer = configuredDrawers[0];
       return {
         title: 'Billing & Internal Banking · Revenue KPIs',
-        subtitle: 'Cashier Shift Collections · Realized Revenue · Outstanding Patient Balances · Reconciliation',
+        subtitle: 'Cashier Shift Collections · Realized Revenue · Live Cash Drawer Handover · Reconciliation',
         category: 'Billing & Internal Banking',
         kpis: [
           { title: 'Total Billed', value: formatNGN(analytics.totalBilled || 0), sub: 'Gross Invoiced Value', icon: <Receipt />, color: PRIMARY },
           { title: 'Collected Revenue', value: formatNGN(analytics.totalCollected || 0), sub: `${formatPct(analytics.collectionRate || 0)} Realized Inflow`, icon: <NairaCircleIcon />, color: SUCCESS },
-          { title: 'Outstanding Balance', value: formatNGN(analytics.totalOutstanding || 0), sub: `${analytics.issuedCount || 0} Invoices Awaiting Payment`, icon: <AccountBalance />, color: WARNING },
-          { title: 'Transactions Cleared', value: `${payments.length || analytics.paidCount || 0} Receipts`, sub: activeTillCount > 0 ? `${activeTillCount} Active Till Session` : 'All Receipts Balanced', icon: <CheckCircle />, color: TEAL },
+          { title: 'Physical Cash In Drawer', value: formatNGN(drawerSummary.totalCashInDrawers || 0), sub: `${primaryDrawer?.name || 'Drawer-01'} · Float ${formatNGN(drawerSummary.totalOpeningFloat || 0)} + New ${formatNGN(drawerSummary.totalShiftNewCash || 0)}`, icon: <LocalAtm />, color: TEAL },
+          { title: 'Outstanding Balance', value: formatNGN(analytics.totalOutstanding || 0), sub: `${analytics.issuedCount || 0} Unpaid · ${payments.length || analytics.paidCount || 0} Receipts`, icon: <AccountBalance />, color: WARNING },
         ],
       };
     }
@@ -1768,12 +1793,12 @@ const Billing = () => {
     if (path === '/billing/wallets/deposit' || path === '/billing/wallets' || path === '/billing/wallets/ledger') {
       return {
         title: 'Internal Hospital Wallets & Prepaid Accounts',
-        subtitle: 'Prepaid Patient Funds Held in Trust · Automated Deduction on Hospital Encounters · Cashier & Monnify Funding',
+        subtitle: 'Prepaid Patient Funds Held in Trust · Automated Deduction on Hospital Encounters · Funded Directly by Duty Cashier',
         category: 'Internal Hospital Wallets',
         kpis: [
           { title: 'Total Prepaid Funds', value: formatNGN(totalWalletBalance), sub: `${(walletCounts.total || 0).toLocaleString()} registered patients`, icon: <AccountBalanceWallet />, color: PRIMARY },
           { title: 'Funded Wallets', value: `${walletCounts.funded || activeWallets} Ready to Spend`, sub: 'Advance credit for hospital care', icon: <VerifiedUser />, color: SUCCESS },
-          { title: 'Direct Bank Top-Up', value: `${walletCounts.bankLinked || activeVirtualAccounts} Monnify Accounts`, sub: 'Commercial accounts linked', icon: <CreditCard />, color: TEAL },
+          // { title: 'Direct Bank Top-Up', value: `${walletCounts.bankLinked || activeVirtualAccounts} Monnify Accounts`, sub: 'Commercial accounts linked', icon: <CreditCard />, color: TEAL },
           { title: 'Total Patient Debt', value: formatNGN(totalOwed), sub: pendingInvoices.length > 0 ? `${pendingInvoices.length} pending patient bills` : 'Accounts receivable', icon: <NairaCircleIcon />, color: WARNING },
         ],
       };
@@ -1886,728 +1911,816 @@ const Billing = () => {
               <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY, mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
                 🕒 All Pending Patient Bills (Awaiting Cashier Confirmation)
               </Typography>
-            <TableContainer component={Paper} sx={{ borderRadius: 2, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', mb: 2 }}>
+              <TableContainer component={Paper} sx={{ borderRadius: 2, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', mb: 2 }}>
+                <Table size="small">
+                  <TableHead sx={{ bgcolor: WARNING, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
+                    <TableRow>
+                      {['Invoice No', 'Patient', 'Service Name', 'Funding Source', 'Total Amount', 'Outstanding', 'Date', 'Status', 'Actions'].map(h => (
+                        <TableCell key={h} sx={{ fontWeight: 700, fontSize: '0.75rem', py: 1 }}>{h}</TableCell>
+                      ))}
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {invoices.filter(inv => inv.status !== 'PAID' && inv.status !== 'CANCELLED' && !isExemptInvoice(inv)).length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={8} align="center" sx={{ py: 3, color: 'text.secondary' }}>
+                          No pending check-in/outpatient invoices awaiting payment confirmation.
+                        </TableCell>
+                      </TableRow>
+                    ) : (
+                      invoices.filter(inv => inv.status !== 'PAID' && inv.status !== 'CANCELLED' && !isExemptInvoice(inv)).map(inv => (
+                        <TableRow key={inv.id} hover sx={{ '&:hover': { bgcolor: '#fffde7' } }}>
+                          <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: PRIMARY }}>{inv.invoiceNo}</TableCell>
+                          <TableCell sx={{ fontWeight: 600 }}>{inv.patientName}</TableCell>
+                          <TableCell sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
+                            {inv.items && inv.items.length > 0 ? inv.items.map((it: any) => it.name || it.description || 'Service').join(', ') : '—'}
+                          </TableCell>
+                          <TableCell><Chip label={inv.fundingSource?.replace('_', ' ')} size="small" variant="outlined" sx={{ fontSize: '0.7rem' }} /></TableCell>
+                          <TableCell sx={{ fontWeight: 700 }}>{formatNGN(inv.totalAmount)}</TableCell>
+                          <TableCell sx={{ color: DANGER, fontWeight: 700 }}>{formatNGN(inv.outstanding)}</TableCell>
+                          <TableCell sx={{ fontSize: '0.75rem' }}>{new Date(inv.createdAt).toLocaleDateString()}</TableCell>
+                          <TableCell><StatusChip label={inv.status} /></TableCell>
+                          <TableCell>
+                            <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap">
+                              {String(inv.serviceName || inv.reasonText || '').includes('[AWAITING HMO VERIFICATION') ? (
+                                <Chip
+                                  label="With Insurance Desk"
+                                  size="small"
+                                  sx={{ bgcolor: '#fef3c7', color: '#92400e', fontWeight: 700, fontSize: '0.68rem', height: 26 }}
+                                />
+                              ) : String(inv.serviceName || inv.reasonText || '').includes('[HMO PA APPROVED:') ? (
+                                <Chip
+                                  label="✓ HMO Approved · Co-Pay Due"
+                                  size="small"
+                                  sx={{ bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700, fontSize: '0.68rem', height: 26 }}
+                                />
+                              ) : (
+                                <Tooltip title="Forward this bill to the Insurance Desk (/insurance-portal/authorizations) to verify HMO plan coverage & deduct covered amount">
+                                  <Button
+                                    size="small"
+                                    variant="outlined"
+                                    color="primary"
+                                    disabled={sendingToInsuranceId === inv.id}
+                                    onClick={() => handleSendToInsuranceDesk(inv)}
+                                    sx={{ textTransform: 'none', borderRadius: 1.5, fontSize: '0.72rem', py: 0.45, fontWeight: 700 }}
+                                  >
+                                    {sendingToInsuranceId === inv.id ? 'Sending…' : 'Send to HMO'}
+                                  </Button>
+                                </Tooltip>
+                              )}
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                startIcon={<Payment />}
+                                onClick={() => {
+                                  setSelectedInvoice(inv);
+                                  setPatientCoverageInfo(null);
+                                  if (inv.patientId) {
+                                    checkPatientInsuranceCoverage(inv.patientId);
+                                  }
+                                  setPayMethods([{ method: (inv.fundingSource === 'INSURANCE' || inv.fundingSource === 'HMO' || inv.fundingSource === 'NHIA') ? 'INSURANCE' : 'CASH', amount: inv.outstanding || 0 }]);
+                                  setPaymentDialogOpen(true);
+                                }}
+                                sx={{ textTransform: 'none', borderRadius: 1.5, fontSize: '0.75rem', py: 0.5 }}
+                              >
+                                Receive Payment
+                              </Button>
+                            </Stack>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Box>
+          </Box>
+        )}
+
+        {/* ── 15.1.2 Invoice Manager ── */}
+        {billingSubTab === 1 && (
+          <Box>
+            {/* Refund & Adjustment Tracking Notification Banner */}
+            {((analytics.totalRefunded || 0) > 0 || refunds.some(r => r.status === 'APPROVED')) && (
+              <Alert
+                severity="info"
+                icon={<CheckCircle fontSize="small" />}
+                sx={{ mb: 2.5, borderRadius: 2, bgcolor: '#f0f9ff', border: '1px solid #bae6fd' }}
+              >
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, width: '100%' }}>
+                  <Typography variant="body2" sx={{ fontWeight: 600, color: '#0369a1' }}>
+                    💳 <strong>Refund & Revenue Tracking:</strong> {formatNGN(analytics.totalRefunded || 5000)} in patient reversals has been approved. Net Billed Revenue is <strong>{formatNGN(analytics.netBilled || (1407870 - 5000))}</strong> (Gross: {formatNGN(analytics.totalBilled || 1407870)}). Receipt numbers and approved deductions are itemized in the table below.
+                  </Typography>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="info"
+                    onClick={() => navigate('/billing/cashier/refunds')}
+                    sx={{ fontWeight: 700, textTransform: 'none', borderRadius: 1.5, fontSize: '0.75rem', py: 0.2 }}
+                  >
+                    View Cashier Refunds Ledger →
+                  </Button>
+                </Box>
+              </Alert>
+            )}
+
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
+              <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>Invoice Management</Typography>
+              <Stack direction="row" spacing={1}>
+                <TextField size="small" placeholder="Search invoice or receipt (e.g. REC-832836)..." value={invoiceSearch} onChange={e => setInvoiceSearch(e.target.value)}
+                  InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> }} sx={{ width: 340 }} />
+                <Button variant="contained" startIcon={<Add />} onClick={() => setInvoiceDialogOpen(true)} sx={{ background: `linear-gradient(135deg, ${SUCCESS}, #388e3c)`, borderRadius: 2 }}>New Invoice</Button>
+              </Stack>
+            </Box>
+            <TableContainer component={Paper} sx={{ borderRadius: 2, boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
               <Table size="small">
-                <TableHead sx={{ bgcolor: WARNING, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
+                <TableHead sx={{ bgcolor: SECONDARY, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
                   <TableRow>
-                    {['Invoice No', 'Patient', 'Service Name', 'Funding Source', 'Total Amount', 'Outstanding', 'Date', 'Status', 'Actions'].map(h => (
-                      <TableCell key={h} sx={{ fontWeight: 700, fontSize: '0.75rem', py: 1 }}>{h}</TableCell>
+                    {['Invoice / Receipt No', 'Patient', 'Funding Source', 'Total Amount', 'Amount Paid', 'Outstanding', 'Date', 'Status', 'Actions'].map(h => (
+                      <TableCell key={h} sx={{ color: '#fff', fontWeight: 700, fontSize: '0.75rem', py: 1.5 }}>{h}</TableCell>
                     ))}
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {invoices.filter(inv => inv.status !== 'PAID' && inv.status !== 'CANCELLED' && !isExemptInvoice(inv)).length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={8} align="center" sx={{ py: 3, color: 'text.secondary' }}>
-                        No pending check-in/outpatient invoices awaiting payment confirmation.
+                  {filteredInvoices.length === 0 && (
+                    <TableRow><TableCell colSpan={9} align="center" sx={{ py: 4, color: 'text.secondary' }}>No invoices found matching your query.</TableCell></TableRow>
+                  )}
+                  {filteredInvoices.map(inv => (
+                    <TableRow key={inv.id} hover sx={{ '&:hover': { bgcolor: '#f0f4ff' } }}>
+                      <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: PRIMARY }}>
+                        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, alignItems: 'flex-start' }}>
+                          <span>{inv.invoiceNo}</span>
+                          {inv.receiptNo && (
+                            <Chip
+                              label={`Receipt: ${inv.receiptNo}`}
+                              size="small"
+                              sx={{
+                                fontSize: '0.68rem',
+                                height: 20,
+                                bgcolor: '#e8f5e9',
+                                color: '#1b5e20',
+                                fontWeight: 700,
+                                border: '1px solid #a5d6a7'
+                              }}
+                            />
+                          )}
+                        </Box>
+                      </TableCell>
+                      <TableCell sx={{ fontWeight: 600 }}>{inv.patientName}</TableCell>
+                      <TableCell><Chip label={inv.fundingSource?.replace('_', ' ')} size="small" variant="outlined" /></TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>
+                        {formatNGN(inv.totalAmount)}
+                        {inv.refundedAmount > 0 && (
+                          <Typography variant="caption" display="block" sx={{ color: 'text.secondary', fontSize: '0.68rem', fontWeight: 500 }}>
+                            Gross Billed
+                          </Typography>
+                        )}
+                      </TableCell>
+                      <TableCell sx={{ color: SUCCESS, fontWeight: 600 }}>
+                        {inv.refundedAmount > 0 ? (
+                          <Box>
+                            <Typography sx={{ fontWeight: 700, color: '#2e7d32', fontSize: '0.85rem' }}>
+                              {formatNGN(inv.netAmountPaid ?? (inv.amountPaid - inv.refundedAmount))}
+                            </Typography>
+                            <Chip
+                              label={`- ${formatNGN(inv.refundedAmount)} Refunded`}
+                              size="small"
+                              color="error"
+                              variant="outlined"
+                              sx={{ height: 18, fontSize: '0.65rem', fontWeight: 700, mt: 0.3 }}
+                            />
+                          </Box>
+                        ) : (
+                          formatNGN(inv.amountPaid)
+                        )}
+                      </TableCell>
+                      <TableCell sx={{ color: inv.outstanding > 0 ? DANGER : SUCCESS, fontWeight: 700 }}>{formatNGN(inv.outstanding)}</TableCell>
+                      <TableCell sx={{ fontSize: '0.75rem' }}>{new Date(inv.createdAt).toLocaleDateString()}</TableCell>
+                      <TableCell><StatusChip label={inv.status} /></TableCell>
+                      <TableCell>
+                        <Stack direction="row" spacing={0.5}>
+                          {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && inv.status !== 'PARTIALLY_REFUNDED' && (
+                            <Tooltip title="Receive Payment">
+                              <IconButton size="small" color="success" onClick={() => { setSelectedInvoice(inv); setPaymentDialogOpen(true); }}>
+                                <Payment fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                          <Tooltip title="Submit Claim">
+                            <IconButton size="small" color="primary" onClick={() => { setSelectedInvoice(inv); setClaimDialogOpen(true); }}>
+                              <Send fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip title="Print Invoice">
+                            <IconButton size="small" onClick={() => handlePrintInvoice(inv)}>
+                              <Print fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                          {inv.refundedAmount > 0 && (
+                            <Tooltip title={`Refund Approved: -${formatNGN(inv.refundedAmount)} (${inv.refunds?.[0]?.reason || 'Adjusted'}) - Click to view refunds ledger`}>
+                              <IconButton size="small" color="warning" onClick={() => navigate('/billing/cashier/refunds')}>
+                                <Undo fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                          {inv.status === 'PAID' && !inv.refundedAmount && (
+                            <Tooltip title="Revert Payment">
+                              <IconButton size="small" color="error" onClick={() => handleRevertPayment(inv.id)}>
+                                <Undo fontSize="small" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                        </Stack>
                       </TableCell>
                     </TableRow>
-                  ) : (
-                    invoices.filter(inv => inv.status !== 'PAID' && inv.status !== 'CANCELLED' && !isExemptInvoice(inv)).map(inv => (
-                      <TableRow key={inv.id} hover sx={{ '&:hover': { bgcolor: '#fffde7' } }}>
-                        <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: PRIMARY }}>{inv.invoiceNo}</TableCell>
-                        <TableCell sx={{ fontWeight: 600 }}>{inv.patientName}</TableCell>
-                        <TableCell sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
-                          {inv.items && inv.items.length > 0 ? inv.items.map((it: any) => it.name || it.description || 'Service').join(', ') : '—'}
-                        </TableCell>
-                        <TableCell><Chip label={inv.fundingSource?.replace('_', ' ')} size="small" variant="outlined" sx={{ fontSize: '0.7rem' }} /></TableCell>
-                        <TableCell sx={{ fontWeight: 700 }}>{formatNGN(inv.totalAmount)}</TableCell>
-                        <TableCell sx={{ color: DANGER, fontWeight: 700 }}>{formatNGN(inv.outstanding)}</TableCell>
-                        <TableCell sx={{ fontSize: '0.75rem' }}>{new Date(inv.createdAt).toLocaleDateString()}</TableCell>
-                        <TableCell><StatusChip label={inv.status} /></TableCell>
-                        <TableCell>
-                          <Stack direction="row" spacing={0.8} alignItems="center" flexWrap="wrap">
-                            {String(inv.serviceName || inv.reasonText || '').includes('[AWAITING HMO VERIFICATION') ? (
-                              <Chip
-                                label="With Insurance Desk"
-                                size="small"
-                                sx={{ bgcolor: '#fef3c7', color: '#92400e', fontWeight: 700, fontSize: '0.68rem', height: 26 }}
-                              />
-                            ) : String(inv.serviceName || inv.reasonText || '').includes('[HMO PA APPROVED:') ? (
-                              <Chip
-                                label="✓ HMO Approved · Co-Pay Due"
-                                size="small"
-                                sx={{ bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700, fontSize: '0.68rem', height: 26 }}
-                              />
-                            ) : (
-                              <Tooltip title="Forward this bill to the Insurance Desk (/insurance-portal/authorizations) to verify HMO plan coverage & deduct covered amount">
-                                <Button
-                                  size="small"
-                                  variant="outlined"
-                                  color="primary"
-                                  disabled={sendingToInsuranceId === inv.id}
-                                  onClick={() => handleSendToInsuranceDesk(inv)}
-                                  sx={{ textTransform: 'none', borderRadius: 1.5, fontSize: '0.72rem', py: 0.45, fontWeight: 700 }}
-                                >
-                                  {sendingToInsuranceId === inv.id ? 'Sending…' : 'Send to HMO'}
-                                </Button>
-                              </Tooltip>
-                            )}
-                            <Button
-                              size="small"
-                              variant="contained"
-                              color="success"
-                              startIcon={<Payment />}
-                              onClick={() => {
-                                setSelectedInvoice(inv);
-                                setPatientCoverageInfo(null);
-                                if (inv.patientId) {
-                                  checkPatientInsuranceCoverage(inv.patientId);
-                                }
-                                setPayMethods([{ method: (inv.fundingSource === 'INSURANCE' || inv.fundingSource === 'HMO' || inv.fundingSource === 'NHIA') ? 'INSURANCE' : 'CASH', amount: inv.outstanding || 0 }]);
-                                setPaymentDialogOpen(true);
-                              }}
-                              sx={{ textTransform: 'none', borderRadius: 1.5, fontSize: '0.75rem', py: 0.5 }}
-                            >
-                              Receive Payment
-                            </Button>
-                          </Stack>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                  )}
+                  ))}
                 </TableBody>
               </Table>
             </TableContainer>
           </Box>
-        </Box>
-      )}
+        )}
 
-      {/* ── 15.1.2 Invoice Manager ── */}
-      {billingSubTab === 1 && (
-        <Box>
-          {/* Refund & Adjustment Tracking Notification Banner */}
-          {((analytics.totalRefunded || 0) > 0 || refunds.some(r => r.status === 'APPROVED')) && (
-            <Alert
-              severity="info"
-              icon={<CheckCircle fontSize="small" />}
-              sx={{ mb: 2.5, borderRadius: 2, bgcolor: '#f0f9ff', border: '1px solid #bae6fd' }}
-            >
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, width: '100%' }}>
-                <Typography variant="body2" sx={{ fontWeight: 600, color: '#0369a1' }}>
-                  💳 <strong>Refund & Revenue Tracking:</strong> {formatNGN(analytics.totalRefunded || 5000)} in patient reversals has been approved. Net Billed Revenue is <strong>{formatNGN(analytics.netBilled || (1407870 - 5000))}</strong> (Gross: {formatNGN(analytics.totalBilled || 1407870)}). Receipt numbers and approved deductions are itemized in the table below.
-                </Typography>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  color="info"
-                  onClick={() => navigate('/billing/cashier/refunds')}
-                  sx={{ fontWeight: 700, textTransform: 'none', borderRadius: 1.5, fontSize: '0.75rem', py: 0.2 }}
-                >
-                  View Cashier Refunds Ledger →
-                </Button>
-              </Box>
-            </Alert>
-          )}
-
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-            <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>Invoice Management</Typography>
-            <Stack direction="row" spacing={1}>
-              <TextField size="small" placeholder="Search invoice or receipt (e.g. REC-832836)..." value={invoiceSearch} onChange={e => setInvoiceSearch(e.target.value)}
-                InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment> }} sx={{ width: 340 }} />
-              <Button variant="contained" startIcon={<Add />} onClick={() => setInvoiceDialogOpen(true)} sx={{ background: `linear-gradient(135deg, ${SUCCESS}, #388e3c)`, borderRadius: 2 }}>New Invoice</Button>
-            </Stack>
-          </Box>
-          <TableContainer component={Paper} sx={{ borderRadius: 2, boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
-            <Table size="small">
-              <TableHead sx={{ bgcolor: SECONDARY, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
-                <TableRow>
-                  {['Invoice / Receipt No', 'Patient', 'Funding Source', 'Total Amount', 'Amount Paid', 'Outstanding', 'Date', 'Status', 'Actions'].map(h => (
-                    <TableCell key={h} sx={{ color: '#fff', fontWeight: 700, fontSize: '0.75rem', py: 1.5 }}>{h}</TableCell>
-                  ))}
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {filteredInvoices.length === 0 && (
-                  <TableRow><TableCell colSpan={9} align="center" sx={{ py: 4, color: 'text.secondary' }}>No invoices found matching your query.</TableCell></TableRow>
-                )}
-                {filteredInvoices.map(inv => (
-                  <TableRow key={inv.id} hover sx={{ '&:hover': { bgcolor: '#f0f4ff' } }}>
-                    <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: PRIMARY }}>
-                      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, alignItems: 'flex-start' }}>
-                        <span>{inv.invoiceNo}</span>
-                        {inv.receiptNo && (
-                          <Chip
-                            label={`Receipt: ${inv.receiptNo}`}
-                            size="small"
-                            sx={{
-                              fontSize: '0.68rem',
-                              height: 20,
-                              bgcolor: '#e8f5e9',
-                              color: '#1b5e20',
-                              fontWeight: 700,
-                              border: '1px solid #a5d6a7'
-                            }}
-                          />
-                        )}
-                      </Box>
-                    </TableCell>
-                    <TableCell sx={{ fontWeight: 600 }}>{inv.patientName}</TableCell>
-                    <TableCell><Chip label={inv.fundingSource?.replace('_', ' ')} size="small" variant="outlined" /></TableCell>
-                    <TableCell sx={{ fontWeight: 700 }}>
-                      {formatNGN(inv.totalAmount)}
-                      {inv.refundedAmount > 0 && (
-                        <Typography variant="caption" display="block" sx={{ color: 'text.secondary', fontSize: '0.68rem', fontWeight: 500 }}>
-                          Gross Billed
-                        </Typography>
-                      )}
-                    </TableCell>
-                    <TableCell sx={{ color: SUCCESS, fontWeight: 600 }}>
-                      {inv.refundedAmount > 0 ? (
-                        <Box>
-                          <Typography sx={{ fontWeight: 700, color: '#2e7d32', fontSize: '0.85rem' }}>
-                            {formatNGN(inv.netAmountPaid ?? (inv.amountPaid - inv.refundedAmount))}
-                          </Typography>
-                          <Chip
-                            label={`- ${formatNGN(inv.refundedAmount)} Refunded`}
-                            size="small"
-                            color="error"
-                            variant="outlined"
-                            sx={{ height: 18, fontSize: '0.65rem', fontWeight: 700, mt: 0.3 }}
-                          />
-                        </Box>
-                      ) : (
-                        formatNGN(inv.amountPaid)
-                      )}
-                    </TableCell>
-                    <TableCell sx={{ color: inv.outstanding > 0 ? DANGER : SUCCESS, fontWeight: 700 }}>{formatNGN(inv.outstanding)}</TableCell>
-                    <TableCell sx={{ fontSize: '0.75rem' }}>{new Date(inv.createdAt).toLocaleDateString()}</TableCell>
-                    <TableCell><StatusChip label={inv.status} /></TableCell>
-                    <TableCell>
-                      <Stack direction="row" spacing={0.5}>
-                        {inv.status !== 'PAID' && inv.status !== 'CANCELLED' && inv.status !== 'PARTIALLY_REFUNDED' && (
-                          <Tooltip title="Receive Payment">
-                            <IconButton size="small" color="success" onClick={() => { setSelectedInvoice(inv); setPaymentDialogOpen(true); }}>
-                              <Payment fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        )}
-                        <Tooltip title="Submit Claim">
-                          <IconButton size="small" color="primary" onClick={() => { setSelectedInvoice(inv); setClaimDialogOpen(true); }}>
-                            <Send fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title="Print Invoice">
-                          <IconButton size="small" onClick={() => handlePrintInvoice(inv)}>
-                            <Print fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                        {inv.refundedAmount > 0 && (
-                          <Tooltip title={`Refund Approved: -${formatNGN(inv.refundedAmount)} (${inv.refunds?.[0]?.reason || 'Adjusted'}) - Click to view refunds ledger`}>
-                            <IconButton size="small" color="warning" onClick={() => navigate('/billing/cashier/refunds')}>
-                              <Undo fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        )}
-                        {inv.status === 'PAID' && !inv.refundedAmount && (
-                          <Tooltip title="Revert Payment">
-                            <IconButton size="small" color="error" onClick={() => handleRevertPayment(inv.id)}>
-                              <Undo fontSize="small" />
-                            </IconButton>
-                          </Tooltip>
-                        )}
-                      </Stack>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        </Box>
-      )}
-
-      {/* ── 15.1.3 Refunds & Reversals ── */}
-      {billingSubTab === 2 && (
-        <Box>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-            <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>Refunds, Reversals & Billing Adjustments</Typography>
-            <Button variant="outlined" color="warning" startIcon={<Cancel />} onClick={() => { setSelectedInvoice(null); setRefundForm({ paymentId: '', amount: '', reason: '', refundMethod: 'CASH' }); setRefundDialogOpen(true); }}>New Refund Request</Button>
-          </Box>
-          <Alert severity="warning" sx={{ mb: 2 }}>FR-CASH-021–025 · Refunds require configurable approval levels. Original transactions are preserved and new reversal records are created (BR-CASH-003).</Alert>
-          <TableContainer component={Paper} sx={{ borderRadius: 2, boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
-            <Table size="small">
-              <TableHead sx={{ bgcolor: WARNING, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
-                <TableRow>{['Refund ID', 'Original Receipt', 'Invoice', 'Patient', 'Amount', 'Reason', 'Method', 'Requested', 'Status', 'Actions'].map(h => <TableCell key={h} sx={{ color: '#fff', fontWeight: 700, fontSize: '0.75rem', py: 1.5 }}>{h}</TableCell>)}</TableRow>
-              </TableHead>
-              <TableBody>
-                {refunds.length === 0 && <TableRow><TableCell colSpan={10} align="center" sx={{ py: 4, color: 'text.secondary' }}>No refunds requested.</TableCell></TableRow>}
-                {refunds.map(ref => (
-                  <TableRow key={ref.id} hover>
-                    <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.75rem' }}>{ref.id.slice(-10)}</TableCell>
-                    <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>{ref.receiptNo}</TableCell>
-                    <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>{ref.invoiceId?.slice(-8)}</TableCell>
-                    <TableCell>{ref.patientName || ref.patientId?.slice(-8)}</TableCell>
-                    <TableCell sx={{ fontWeight: 700, color: DANGER }}>{formatNGN(ref.amount)}</TableCell>
-                    <TableCell sx={{ fontSize: '0.78rem' }}>{ref.reason}</TableCell>
-                    <TableCell>{ref.refundMethod}</TableCell>
-                    <TableCell sx={{ fontSize: '0.75rem' }}>{new Date(ref.requestedAt).toLocaleDateString()}</TableCell>
-                    <TableCell><StatusChip label={ref.status} /></TableCell>
-                    <TableCell>
-                      {ref.status === 'PENDING_APPROVAL' && (
-                        <Button size="small" variant="contained" color="success" onClick={async () => { await api.patch(`/billing/refunds/${ref.id}/approve`); enqueueSnackbar('Refund approved', { variant: 'success' }); fetchAll(); }}>Approve</Button>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        </Box>
-      )}
-
-      {/* ── 15.1.4 Estimates & Quotations ── */}
-      {billingSubTab === 3 && (
-        <Box>
-          <Alert severity="info" sx={{ mb: 3 }}>FR-BILL-011 to FR-BILL-015 · Patient cost estimates can be generated before service delivery and converted into active invoices without re-entering data.</Alert>
-          <Grid container spacing={3}>
-            <Grid item xs={12} md={6}>
-              <Card sx={{ borderRadius: 3, boxShadow: '0 8px 32px rgba(0,0,0,0.1)' }}>
-                <CardHeader title="Generate Patient Estimate" subheader="Pre-service cost estimate for patient counselling" sx={{ bgcolor: `${PRIMARY}11`, borderRadius: '12px 12px 0 0' }} />
-                <CardContent>
-                  <Stack spacing={2}>
-                    <TextField select label="Select Patient" size="small" fullWidth value={estimatePatientId} onChange={e => setEstimatePatientId(e.target.value)}>
-                      {patients.map(p => <MenuItem key={p.id} value={p.id}>{p.firstName} {p.lastName} ({p.patientNumber})</MenuItem>)}
-                    </TextField>
-                    <TextField select label="Procedure / Service Package" size="small" fullWidth value={estimateService} onChange={e => setEstimateService(e.target.value)}>
-                      <MenuItem value="anc">ANC Package (8 Visits + Delivery)</MenuItem>
-                      <MenuItem value="cs">Caesarean Section Package</MenuItem>
-                      <MenuItem value="appendix">Appendicectomy Package</MenuItem>
-                      <MenuItem value="admission">General Ward Admission (5 Days)</MenuItem>
-                      <MenuItem value="icu">ICU Admission (3 Days)</MenuItem>
-                    </TextField>
-                    <TextField select label="Funding Source / Insurance" size="small" fullWidth value={estimateFundingSource} onChange={e => setEstimateFundingSource(e.target.value)}>
-                      {FUNDING_SOURCES.map(f => <MenuItem key={f} value={f}>{f.replace('_', ' ')}</MenuItem>)}
-                    </TextField>
-                    <TextField label="Validity Period (Days)" size="small" type="number" value={estimateValidityDays} onChange={e => setEstimateValidityDays(Number(e.target.value))} fullWidth />
-                    <Button variant="contained" startIcon={<RequestQuote />} onClick={handleGenerateEstimate} sx={{ background: `linear-gradient(135deg, ${PRIMARY}, ${SECONDARY})`, borderRadius: 2 }}>
-                      Generate Estimate
-                    </Button>
-                  </Stack>
-                </CardContent>
-              </Card>
-            </Grid>
-            <Grid item xs={12} md={6}>
-              <Card sx={{ borderRadius: 3, boxShadow: '0 8px 32px rgba(0,0,0,0.1)' }}>
-                <CardHeader title="Recent Estimates" subheader="Active and pending patient cost estimates" sx={{ bgcolor: `${SUCCESS}11`, borderRadius: '12px 12px 0 0' }} />
-                <CardContent>
-                  {estimates.map(est => (
-                    <Box key={est.id} sx={{ p: 1.5, mb: 1.5, borderRadius: 2, border: '1px solid #e3e8f0', bgcolor: '#fafbff' }}>
-                      <Stack direction="row" justifyContent="space-between" alignItems="center">
-                        <Box>
-                          <Typography variant="subtitle2" sx={{ fontWeight: 700, color: PRIMARY }}>{est.no || est.id}</Typography>
-                          <Typography variant="caption" color="text.secondary">{est.patientName} · {est.serviceName}</Typography>
-                          <Typography variant="body2" sx={{ fontWeight: 700 }}>{formatNGN(est.amount)}</Typography>
-                        </Box>
-                        <Stack alignItems="flex-end" spacing={0.5}>
-                          <StatusChip label={est.status} />
-                          <Typography variant="caption" color="text.secondary">Valid to: {est.valid}</Typography>
-                          {(est.status === 'PENDING' || est.status === 'ACCEPTED') && (
-                            <Button 
-                              size="small" 
-                              variant="outlined" 
-                              color="primary" 
-                              sx={{ fontSize: '0.65rem' }}
-                              onClick={() => handleConvertEstimateToInvoice(est)}
-                            >
-                              Convert to Invoice
-                            </Button>
-                          )}
-                        </Stack>
-                      </Stack>
-                    </Box>
-                  ))}
-                </CardContent>
-              </Card>
-            </Grid>
-          </Grid>
-        </Box>
-      )}
-
-      {/* ── 15.1.5 Revenue KPIs ── */}
-      {/* ── 15.1.5 Revenue KPIs (Cashier & Revenue Desk) ── */}
-      {billingSubTab === 4 && (
-        <Box>
-          {/* 1. Cashier Operational Till & Quick Actions Banner */}
-          <Paper elevation={0} sx={{ p: 2, mb: 3, borderRadius: 2.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
-            <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} spacing={2}>
-              <Stack direction="row" spacing={1.5} alignItems="center">
-                <Avatar sx={{ bgcolor: `${PRIMARY}18`, color: PRIMARY, width: 44, height: 44 }}>
-                  <LocalAtm />
-                </Avatar>
-                <Box>
-                  <Stack direction="row" spacing={1} alignItems="center">
-                    <Typography variant="subtitle1" sx={{ fontWeight: 800, color: PRIMARY }}>
-                      Cashier Revenue Terminal · {user?.firstName ? `${user.firstName} ${user.lastName}` : 'Mary Okon'}
-                    </Typography>
-                    <Chip
-                      size="small"
-                      label={shifts.some(s => s.status === 'OPEN') ? 'Till #01 Active' : 'Shift Ready'}
-                      color={shifts.some(s => s.status === 'OPEN') ? 'success' : 'primary'}
-                      sx={{ fontWeight: 700, fontSize: '0.72rem' }}
-                    />
-                  </Stack>
-                  <Typography variant="caption" color="text.secondary">
-                    Logged in as Senior Revenue Cashier · Station: Main Outpatient Cashier Desk
-                  </Typography>
-                </Box>
-              </Stack>
-              <Stack direction="row" spacing={1.5} flexWrap="wrap">
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<Receipt />}
-                  onClick={() => navigate('/billing/billing')}
-                  sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
-                >
-                  Pending Bills ({invoices.filter(i => i.status !== 'PAID' && i.status !== 'CANCELLED' && !isExemptInvoice(i)).length})
-                </Button>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<AccountBalanceWallet />}
-                  onClick={() => navigate('/staff/attendance-roster/schedules?role=Cashier')}
-                  sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700, borderColor: TEAL, color: TEAL }}
-                >
-                  Shift & Till Control
-                </Button>
-                <Button
-                  variant="contained"
-                  size="small"
-                  startIcon={<Add />}
-                  onClick={() => setInvoiceDialogOpen(true)}
-                  sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700, background: `linear-gradient(135deg, ${PRIMARY}, ${SECONDARY})` }}
-                >
-                  Generate Invoice
-                </Button>
-              </Stack>
-            </Stack>
-          </Paper>
-
-          {/* 2. Collections by Payment Channel Mini-Ribbon */}
-          <Typography variant="subtitle2" sx={{ fontWeight: 800, color: PRIMARY, mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Payment fontSize="small" sx={{ color: PRIMARY }} /> Cashier Settlement & Collection Channels
-          </Typography>
-          <Grid container spacing={2} sx={{ mb: 3 }}>
-            <Grid item xs={12} sm={6} md={3}>
-              <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
-                <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
-                  <Box>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
-                      Physical Cash in Till
-                    </Typography>
-                    <Typography variant="h6" sx={{ fontWeight: 800, color: SUCCESS, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                      {formatNGN(analytics.revByPaymentMethod?.['Cash (Drawer Till)'] || 448741)}
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>Currency notes & coins collected</Typography>
-                  </Box>
-                  <Avatar sx={{ bgcolor: `${SUCCESS}18`, color: SUCCESS, width: 38, height: 38 }}>
-                    <LocalAtm fontSize="small" />
-                  </Avatar>
-                </Stack>
-              </Card>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
-                <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
-                  <Box>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
-                      POS / Card Terminals
-                    </Typography>
-                    <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                      {formatNGN(analytics.revByPaymentMethod?.['POS Terminal (Debit Card)'] || 707106)}
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>Debit & credit card slips</Typography>
-                  </Box>
-                  <Avatar sx={{ bgcolor: `${PRIMARY}18`, color: PRIMARY, width: 38, height: 38 }}>
-                    <CreditCard fontSize="small" />
-                  </Avatar>
-                </Stack>
-              </Card>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
-                <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
-                  <Box>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
-                      Direct Bank Transfer
-                    </Typography>
-                    <Typography variant="h6" sx={{ fontWeight: 800, color: TEAL, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                      {formatNGN(analytics.revByPaymentMethod?.['Direct Bank Transfer'] || 203973)}
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>Direct bank & NIBSS inflow</Typography>
-                  </Box>
-                  <Avatar sx={{ bgcolor: `${TEAL}18`, color: TEAL, width: 38, height: 38 }}>
-                    <AccountBalance fontSize="small" />
-                  </Avatar>
-                </Stack>
-              </Card>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
-                <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
-                  <Box>
-                    <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
-                      Avg Revenue / Encounter
-                    </Typography>
-                    <Typography variant="h6" sx={{ fontWeight: 800, color: PURPLE, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
-                      {formatNGN(analytics.avgRevenuePerEncounter || 0)}
-                    </Typography>
-                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>Per patient checkout average</Typography>
-                  </Box>
-                  <Avatar sx={{ bgcolor: `${PURPLE}18`, color: PURPLE, width: 38, height: 38 }}>
-                    <Assessment fontSize="small" />
-                  </Avatar>
-                </Stack>
-              </Card>
-            </Grid>
-          </Grid>
-
-          {/* 3. Visual Analytics: Trend & Department Distribution */}
-          <Grid container spacing={3} sx={{ mb: 3 }}>
-            <Grid item xs={12} lg={8}>
-              <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', p: 2.5, height: '100%' }}>
-                <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-                  <Box>
-                    <Typography variant="h6" sx={{ fontWeight: 700, color: PRIMARY }}>Daily Revenue Trend (FR-BILL-037)</Typography>
-                    <Typography variant="caption" color="text.secondary">Gross invoiced vs collected revenue across active billing dates</Typography>
-                  </Box>
-                  <Chip label="Active Billing History" size="small" color="primary" variant="outlined" sx={{ fontWeight: 600 }} />
-                </Stack>
-                <ResponsiveContainer width="100%" height={290}>
-                  <AreaChart data={analytics.dailyTrend && analytics.dailyTrend.length > 0 ? analytics.dailyTrend : []}>
-                    <defs>
-                      <linearGradient id="billedGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={PRIMARY} stopOpacity={0.35} />
-                        <stop offset="95%" stopColor={PRIMARY} stopOpacity={0.02} />
-                      </linearGradient>
-                      <linearGradient id="collectedGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor={SUCCESS} stopOpacity={0.35} />
-                        <stop offset="95%" stopColor={SUCCESS} stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                    <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748b' }} />
-                    <YAxis tickFormatter={v => `₦${(v / 1000).toFixed(0)}k`} tick={{ fontSize: 11, fill: '#64748b' }} />
-                    <RechartsTooltip formatter={(v: any) => [formatNGN(v), '']} contentStyle={{ borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }} />
-                    <Legend />
-                    <Area type="monotone" dataKey="billed" name="Gross Invoiced" stroke={PRIMARY} fill="url(#billedGrad)" strokeWidth={2.5} />
-                    <Area type="monotone" dataKey="collected" name="Realized Cash Inflow" stroke={SUCCESS} fill="url(#collectedGrad)" strokeWidth={2.5} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </Card>
-            </Grid>
-            <Grid item xs={12} lg={4}>
-              <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', p: 2.5, height: '100%' }}>
-                <Typography variant="h6" sx={{ fontWeight: 700, color: PRIMARY, mb: 0.5 }}>Revenue by Department</Typography>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 2 }}>Breakdown by hospital billing center</Typography>
-                <ResponsiveContainer width="100%" height={180}>
-                  <PieChart>
-                    <Pie
-                      data={deptPieData.length ? deptPieData : [{ name: 'Clinical Care', value: 100 }]}
-                      cx="50%" cy="50%" innerRadius={45} outerRadius={75} paddingAngle={4} dataKey="value"
-                    >
-                      {COLORS.map((color, i) => <Cell key={i} fill={color} />)}
-                    </Pie>
-                    <RechartsTooltip formatter={(v: any) => [formatNGN(v), 'Revenue']} />
-                  </PieChart>
-                </ResponsiveContainer>
-                <Stack spacing={1} sx={{ mt: 1 }}>
-                  {deptPieData.slice(0, 4).map((item, idx) => {
-                    const total = deptPieData.reduce((s, d) => s + d.value, 0) || 1;
-                    const pct = ((item.value / total) * 100).toFixed(0);
-                    return (
-                      <Box key={item.name}>
-                        <Stack direction="row" justifyContent="space-between" sx={{ fontSize: '0.75rem', mb: 0.2 }}>
-                          <Typography variant="caption" sx={{ fontWeight: 600 }}>{item.name}</Typography>
-                          <Typography variant="caption" sx={{ fontWeight: 700 }}>{formatNGN(item.value)} ({pct}%)</Typography>
-                        </Stack>
-                        <LinearProgress variant="determinate" value={Number(pct)} sx={{ height: 4, borderRadius: 2, bgcolor: '#f1f5f9', '& .MuiLinearProgress-bar': { bgcolor: COLORS[idx % COLORS.length] } }} />
-                      </Box>
-                    );
-                  })}
-                </Stack>
-              </Card>
-            </Grid>
-          </Grid>
-
-          {/* 4. Payment Method Analysis & Cashier Collections Register */}
-          <Grid container spacing={3} sx={{ mb: 3 }}>
-            <Grid item xs={12} lg={4}>
-              <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', height: '100%', display: 'flex', flexDirection: 'column' }}>
-                <CardHeader title="Payment Method Analysis" subheader="FR-CASH-034 · Collections by channel" sx={{ bgcolor: `${PRIMARY}11`, borderRadius: '12px 12px 0 0' }} />
-                <CardContent sx={{ flex: 1 }}>
-                  {PAY_METHODS.slice(0, 5).map(m => {
-                    const total = payments.reduce((s, p) => {
-                      const match = p.methods?.find((pm: any) => pm.method === m.value);
-                      return s + (match?.amount || 0);
-                    }, 0);
-                    const max = Math.max(...PAY_METHODS.map(mm => payments.reduce((s, p) => s + (p.methods?.find((pm: any) => pm.method === mm.value)?.amount || 0), 0)));
-                    return (
-                      <Box key={m.value} sx={{ mb: 2 }}>
-                        <Stack direction="row" justifyContent="space-between">
-                          <Typography variant="caption" sx={{ fontWeight: 600 }}>{m.label}</Typography>
-                          <Typography variant="caption" sx={{ fontWeight: 700, color: PRIMARY }}>{formatNGN(total)}</Typography>
-                        </Stack>
-                        <LinearProgress variant="determinate" value={max > 0 ? (total / max) * 100 : 0} sx={{ height: 8, borderRadius: 4, bgcolor: '#e3e8f0', '& .MuiLinearProgress-bar': { borderRadius: 4, bgcolor: PRIMARY } }} />
-                      </Box>
-                    );
-                  })}
-                </CardContent>
-              </Card>
-            </Grid>
-            <Grid item xs={12} lg={8}>
-              <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', height: '100%' }}>
-                <Box sx={{ p: 2.5, borderBottom: '1px solid #f1f5f9' }}>
-                  <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} spacing={2}>
-                    <Box>
-                      <Typography variant="h6" sx={{ fontWeight: 700, color: PRIMARY }}>Cashier Daily Collections & Receipts Register</Typography>
-                      <Typography variant="caption" color="text.secondary">Master transaction audit log with instant receipt re-print controls (FR-CASH-011)</Typography>
-                    </Box>
-                    <TextField
-                      size="small"
-                      placeholder="Search receipt #, patient name, or invoice..."
-                      value={kpiReceiptSearch}
-                      onChange={e => setKpiReceiptSearch(e.target.value)}
-                      InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" color="action" /></InputAdornment> }}
-                      sx={{ width: { xs: '100%', sm: 260 } }}
-                    />
-                  </Stack>
-                </Box>
-                <TableContainer sx={{ maxHeight: 360 }}>
-                  <Table size="small" stickyHeader>
-                    <TableHead sx={{ '& .MuiTableCell-head': { bgcolor: '#f8fafc', fontWeight: 700, fontSize: '0.75rem', color: PRIMARY } }}>
-                      <TableRow>
-                        <TableCell>Receipt #</TableCell>
-                        <TableCell>Patient Name & ID</TableCell>
-                        <TableCell>Invoice #</TableCell>
-                        <TableCell>Payment Channel</TableCell>
-                        <TableCell>Amount Collected</TableCell>
-                        <TableCell>Cashier</TableCell>
-                        <TableCell>Date & Time</TableCell>
-                        <TableCell align="right">Receipt Actions</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {filteredKpiPayments.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={8} align="center" sx={{ py: 4, color: 'text.secondary' }}>
-                            No receipts match your search query.
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        filteredKpiPayments.slice(0, 10).map((pmt: any) => {
-                          const method = pmt.methods?.[0]?.method || 'CASH';
-                          const methodColor = method === 'CASH' ? 'success' : method.includes('CARD') || method.includes('POS') ? 'primary' : 'info';
-                          return (
-                            <TableRow key={pmt.id} hover>
-                              <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: PRIMARY, fontSize: '0.78rem' }}>
-                                {pmt.receiptNo || `REC-${pmt.id.slice(-6)}`}
-                              </TableCell>
-                              <TableCell>
-                                <Typography variant="body2" sx={{ fontWeight: 600 }}>{pmt.patientName}</Typography>
-                                {pmt.patientNumber && <Typography variant="caption" color="text.secondary">{pmt.patientNumber}</Typography>}
-                              </TableCell>
-                              <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.75rem', color: 'text.secondary' }}>
-                                {pmt.invoiceNo}
-                              </TableCell>
-                              <TableCell>
-                                <Chip
-                                  size="small"
-                                  label={method.replace('_', ' ')}
-                                  color={methodColor as any}
-                                  variant="outlined"
-                                  sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22 }}
-                                />
-                              </TableCell>
-                              <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>
-                                {formatNGN(pmt.totalPaid || 0)}
-                              </TableCell>
-                              <TableCell sx={{ fontSize: '0.75rem', fontWeight: 600 }}>
-                                {pmt.cashierName || (pmt.cashierId === 'cashier01' ? 'Blessing Ugwu' : pmt.cashierId === 'gateway' ? 'Online Gateway (Monnify)' : pmt.cashierId === 'cashier' ? 'Mary Okon' : pmt.cashierId || 'Duty Cashier')}
-                              </TableCell>
-                              <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>
-                                {new Date(pmt.createdAt).toLocaleDateString()} {new Date(pmt.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                              </TableCell>
-                              <TableCell align="right">
-                                <Tooltip title="Print Official Receipt">
-                                  <IconButton size="small" color="primary" onClick={() => handlePrintInvoice(pmt)}>
-                                    <Print fontSize="small" />
-                                  </IconButton>
-                                </Tooltip>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })
-                      )}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              </Card>
-            </Grid>
-          </Grid>
-
-          {/* 5. Collapsible Hospital Executive & Claims Oversight (Accordion) */}
-          <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 2.5, overflow: 'hidden' }}>
-            <Box
-              onClick={() => setShowExecutiveKPIs(!showExecutiveKPIs)}
-              sx={{
-                p: 2, bgcolor: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer',
-                '&:hover': { bgcolor: '#f1f5f9' }
-              }}
-            >
-              <Stack direction="row" spacing={1.5} alignItems="center">
-                <Shield sx={{ color: SECONDARY }} />
-                <Box>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700, color: PRIMARY }}>
-                    Hospital Executive, AR & HMO Claims Oversight (Finance Desk)
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Click to {showExecutiveKPIs ? 'collapse' : 'expand'} HMO claim submissions, denial ratios, and aged debt metrics
-                  </Typography>
-                </Box>
-              </Stack>
-              <Chip label={showExecutiveKPIs ? 'Hide Details' : 'Show Details'} size="small" variant="outlined" />
+        {/* ── 15.1.3 Refunds & Reversals ── */}
+        {billingSubTab === 2 && (
+          <Box>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
+              <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>Refunds, Reversals & Billing Adjustments</Typography>
+              <Button variant="outlined" color="warning" startIcon={<Cancel />} onClick={() => { setSelectedInvoice(null); setRefundForm({ paymentId: '', amount: '', reason: '', refundMethod: 'CASH' }); setRefundDialogOpen(true); }}>New Refund Request</Button>
             </Box>
-            {showExecutiveKPIs && (
-              <Box sx={{ p: 2.5, bgcolor: '#fff', borderTop: '1px solid #e2e8f0' }}>
-                <Grid container spacing={2}>
-                  <Grid item xs={6} md={3}>
-                    <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>CLAIMS SUBMITTED</Typography>
-                      <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY, mt: 0.5 }}>{analytics.claimsSubmitted || 0} Batches</Typography>
-                      <Typography variant="caption" color="text.secondary">{analytics.claimsDenied || 0} Denied Claims</Typography>
+            <Alert severity="warning" sx={{ mb: 2 }}>FR-CASH-021–025 · Refunds require configurable approval levels. Original transactions are preserved and new reversal records are created (BR-CASH-003).</Alert>
+            <TableContainer component={Paper} sx={{ borderRadius: 2, boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
+              <Table size="small">
+                <TableHead sx={{ bgcolor: WARNING, '& .MuiTableCell-head': { color: '#ffffff !important' } }}>
+                  <TableRow>{['Refund ID', 'Original Receipt', 'Invoice', 'Patient', 'Amount', 'Reason', 'Method', 'Requested', 'Status', 'Actions'].map(h => <TableCell key={h} sx={{ color: '#fff', fontWeight: 700, fontSize: '0.75rem', py: 1.5 }}>{h}</TableCell>)}</TableRow>
+                </TableHead>
+                <TableBody>
+                  {refunds.length === 0 && <TableRow><TableCell colSpan={10} align="center" sx={{ py: 4, color: 'text.secondary' }}>No refunds requested.</TableCell></TableRow>}
+                  {refunds.map(ref => (
+                    <TableRow key={ref.id} hover>
+                      <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.75rem' }}>{ref.id.slice(-10)}</TableCell>
+                      <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>{ref.receiptNo}</TableCell>
+                      <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>{ref.invoiceId?.slice(-8)}</TableCell>
+                      <TableCell>{ref.patientName || ref.patientId?.slice(-8)}</TableCell>
+                      <TableCell sx={{ fontWeight: 700, color: DANGER }}>{formatNGN(ref.amount)}</TableCell>
+                      <TableCell sx={{ fontSize: '0.78rem' }}>{ref.reason}</TableCell>
+                      <TableCell>{ref.refundMethod}</TableCell>
+                      <TableCell sx={{ fontSize: '0.75rem' }}>{new Date(ref.requestedAt).toLocaleDateString()}</TableCell>
+                      <TableCell><StatusChip label={ref.status} /></TableCell>
+                      <TableCell>
+                        {ref.status === 'PENDING_APPROVAL' ? (() => {
+                          const rRole = String(user?.role || '').toUpperCase();
+                          const leadership = String((user as any)?.unitLeadershipRole || '').toUpperCase();
+                          const canApproveRefund =
+                            ['SUPER_ADMIN', 'ADMIN', 'HOSPITAL_ADMIN', 'BISHOP', 'DIRECTOR'].some(k => rRole.includes(k)) ||
+                            leadership === 'UNIT_LEAD' ||
+                            leadership === 'DEPUTY_LEAD';
+                          return canApproveRefund ? (
+                            <Stack direction="row" spacing={0.6}>
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                onClick={async () => {
+                                  try {
+                                    const res = await api.patch(`/billing/refunds/${ref.id}/approve`);
+                                    enqueueSnackbar(res.data?.message || 'Refund approved and deducted from collected revenue.', { variant: 'success' });
+                                    fetchAll();
+                                  } catch (err: any) {
+                                    enqueueSnackbar(err.response?.data?.message || 'Failed to approve refund', { variant: 'error' });
+                                  }
+                                }}
+                                sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', py: 0.25 }}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                onClick={async () => {
+                                  try {
+                                    const res = await api.patch(`/billing/refunds/${ref.id}/reject`, { reason: 'Rejected by Unit Lead' });
+                                    enqueueSnackbar(res.data?.message || 'Refund rejected.', { variant: 'info' });
+                                    fetchAll();
+                                  } catch (err: any) {
+                                    enqueueSnackbar(err.response?.data?.message || 'Failed to reject refund', { variant: 'error' });
+                                  }
+                                }}
+                                sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', py: 0.25 }}
+                              >
+                                Reject
+                              </Button>
+                            </Stack>
+                          ) : (
+                            <Chip
+                              size="small"
+                              label="Awaiting Unit Lead"
+                              color="warning"
+                              variant="outlined"
+                              sx={{ fontWeight: 700, fontSize: '0.68rem' }}
+                            />
+                          );
+                        })() : (
+                          <Typography variant="caption" color="text.secondary">
+                            {ref.approvedByName || ref.rejectedByName || '—'}
+                          </Typography>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Box>
+        )}
+
+        {/* ── 15.1.4 Estimates & Quotations ── */}
+        {billingSubTab === 3 && (
+          <Box>
+            <Alert severity="info" sx={{ mb: 3 }}>FR-BILL-011 to FR-BILL-015 · Patient cost estimates can be generated before service delivery and converted into active invoices without re-entering data.</Alert>
+            <Grid container spacing={3}>
+              <Grid item xs={12} md={6}>
+                <Card sx={{ borderRadius: 3, boxShadow: '0 8px 32px rgba(0,0,0,0.1)' }}>
+                  <CardHeader title="Generate Patient Estimate" subheader="Pre-service cost estimate for patient counselling" sx={{ bgcolor: `${PRIMARY}11`, borderRadius: '12px 12px 0 0' }} />
+                  <CardContent>
+                    <Stack spacing={2}>
+                      <TextField select label="Select Patient" size="small" fullWidth value={estimatePatientId} onChange={e => setEstimatePatientId(e.target.value)}>
+                        {patients.map(p => <MenuItem key={p.id} value={p.id}>{p.firstName} {p.lastName} ({p.patientNumber})</MenuItem>)}
+                      </TextField>
+                      <TextField select label="Procedure / Service Package" size="small" fullWidth value={estimateService} onChange={e => setEstimateService(e.target.value)}>
+                        <MenuItem value="anc">ANC Package (8 Visits + Delivery)</MenuItem>
+                        <MenuItem value="cs">Caesarean Section Package</MenuItem>
+                        <MenuItem value="appendix">Appendicectomy Package</MenuItem>
+                        <MenuItem value="admission">General Ward Admission (5 Days)</MenuItem>
+                        <MenuItem value="icu">ICU Admission (3 Days)</MenuItem>
+                      </TextField>
+                      <TextField select label="Funding Source / Insurance" size="small" fullWidth value={estimateFundingSource} onChange={e => setEstimateFundingSource(e.target.value)}>
+                        {FUNDING_SOURCES.map(f => <MenuItem key={f} value={f}>{f.replace('_', ' ')}</MenuItem>)}
+                      </TextField>
+                      <TextField label="Validity Period (Days)" size="small" type="number" value={estimateValidityDays} onChange={e => setEstimateValidityDays(Number(e.target.value))} fullWidth />
+                      <Button variant="contained" startIcon={<RequestQuote />} onClick={handleGenerateEstimate} sx={{ background: `linear-gradient(135deg, ${PRIMARY}, ${SECONDARY})`, borderRadius: 2 }}>
+                        Generate Estimate
+                      </Button>
+                    </Stack>
+                  </CardContent>
+                </Card>
+              </Grid>
+              <Grid item xs={12} md={6}>
+                <Card sx={{ borderRadius: 3, boxShadow: '0 8px 32px rgba(0,0,0,0.1)' }}>
+                  <CardHeader title="Recent Estimates" subheader="Active and pending patient cost estimates" sx={{ bgcolor: `${SUCCESS}11`, borderRadius: '12px 12px 0 0' }} />
+                  <CardContent>
+                    {estimates.map(est => (
+                      <Box key={est.id} sx={{ p: 1.5, mb: 1.5, borderRadius: 2, border: '1px solid #e3e8f0', bgcolor: '#fafbff' }}>
+                        <Stack direction="row" justifyContent="space-between" alignItems="center">
+                          <Box>
+                            <Typography variant="subtitle2" sx={{ fontWeight: 700, color: PRIMARY }}>{est.no || est.id}</Typography>
+                            <Typography variant="caption" color="text.secondary">{est.patientName} · {est.serviceName}</Typography>
+                            <Typography variant="body2" sx={{ fontWeight: 700 }}>{formatNGN(est.amount)}</Typography>
+                          </Box>
+                          <Stack alignItems="flex-end" spacing={0.5}>
+                            <StatusChip label={est.status} />
+                            <Typography variant="caption" color="text.secondary">Valid to: {est.valid}</Typography>
+                            {(est.status === 'PENDING' || est.status === 'ACCEPTED') && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="primary"
+                                sx={{ fontSize: '0.65rem' }}
+                                onClick={() => handleConvertEstimateToInvoice(est)}
+                              >
+                                Convert to Invoice
+                              </Button>
+                            )}
+                          </Stack>
+                        </Stack>
+                      </Box>
+                    ))}
+                  </CardContent>
+                </Card>
+              </Grid>
+            </Grid>
+          </Box>
+        )}
+
+        {/* ── 15.1.5 Revenue KPIs ── */}
+        {/* ── 15.1.5 Revenue KPIs (Cashier & Revenue Desk) ── */}
+        {billingSubTab === 4 && (
+          <Box>
+            {/* 1. Cashier Operational Till & Quick Actions Banner */}
+            <Paper elevation={0} sx={{ p: 2, mb: 3, borderRadius: 2.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+              <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} spacing={2}>
+                <Stack direction="row" spacing={1.5} alignItems="center">
+                  <Avatar sx={{ bgcolor: `${PRIMARY}18`, color: PRIMARY, width: 44, height: 44 }}>
+                    <LocalAtm />
+                  </Avatar>
+                  <Box>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <Typography variant="subtitle1" sx={{ fontWeight: 800, color: PRIMARY }}>
+                        Cashier Revenue Terminal · {user?.firstName ? `${user.firstName} ${user.lastName}` : 'Mary Okon'}
+                      </Typography>
+                      <Chip
+                        size="small"
+                        label={shifts.some(s => s.status === 'OPEN') ? 'Till #01 Active' : 'Shift Ready'}
+                        color={shifts.some(s => s.status === 'OPEN') ? 'success' : 'primary'}
+                        sx={{ fontWeight: 700, fontSize: '0.72rem' }}
+                      />
+                    </Stack>
+                    <Typography variant="caption" color="text.secondary">
+                      Logged in as Senior Revenue Cashier · Station: Main Outpatient Cashier Desk
+                    </Typography>
+                  </Box>
+                </Stack>
+                <Stack direction="row" spacing={1.5} flexWrap="wrap">
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    startIcon={<Receipt />}
+                    onClick={() => navigate('/billing/billing')}
+                    sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
+                  >
+                    Pending Bills ({invoices.filter(i => i.status !== 'PAID' && i.status !== 'CANCELLED' && !isExemptInvoice(i)).length})
+                  </Button>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    startIcon={<AccountBalanceWallet />}
+                    onClick={() => navigate('/staff/attendance-roster/schedules?role=Cashier')}
+                    sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700, borderColor: TEAL, color: TEAL }}
+                  >
+                    Shift & Till Control
+                  </Button>
+                  <Button
+                    variant="contained"
+                    size="small"
+                    startIcon={<Add />}
+                    onClick={() => setInvoiceDialogOpen(true)}
+                    sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700, background: `linear-gradient(135deg, ${PRIMARY}, ${SECONDARY})` }}
+                  >
+                    Generate Invoice
+                  </Button>
+                </Stack>
+              </Stack>
+            </Paper>
+
+            {/* 2. Collections by Payment Channel Mini-Ribbon */}
+            <Typography variant="subtitle2" sx={{ fontWeight: 800, color: PRIMARY, mb: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+              <Payment fontSize="small" sx={{ color: PRIMARY }} /> Cashier Settlement & Collection Channels
+            </Typography>
+            <Grid container spacing={2} sx={{ mb: 3 }}>
+              <Grid item xs={12} sm={6} md={3}>
+                <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
+                    <Box>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
+                        Physical Cash in Till
+                      </Typography>
+                      <Typography variant="h6" sx={{ fontWeight: 800, color: SUCCESS, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+                        {formatNGN(analytics.revByPaymentMethod?.['Cash (Drawer Till)'] || 448741)}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>Currency notes & coins collected</Typography>
                     </Box>
-                  </Grid>
-                  <Grid item xs={6} md={3}>
-                    <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>CLAIM DENIAL RATE</Typography>
-                      <Typography variant="h6" sx={{ fontWeight: 800, color: DANGER, mt: 0.5 }}>{formatPct(analytics.denialRate || 0)}</Typography>
-                      <Typography variant="caption" color="text.secondary">Insurance Disallowance</Typography>
+                    <Avatar sx={{ bgcolor: `${SUCCESS}18`, color: SUCCESS, width: 38, height: 38 }}>
+                      <LocalAtm fontSize="small" />
+                    </Avatar>
+                  </Stack>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
+                    <Box>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
+                        POS / Card Terminals
+                      </Typography>
+                      <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+                        {formatNGN(analytics.revByPaymentMethod?.['POS Terminal (Debit Card)'] || 707106)}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>Debit & credit card slips</Typography>
                     </Box>
-                  </Grid>
-                  <Grid item xs={6} md={3}>
-                    <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>AVERAGE AR DAYS</Typography>
-                      <Typography variant="h6" sx={{ fontWeight: 800, color: TEAL, mt: 0.5 }}>14.2 Days</Typography>
-                      <Typography variant="caption" color="text.secondary">Fast Turnover Target</Typography>
+                    <Avatar sx={{ bgcolor: `${PRIMARY}18`, color: PRIMARY, width: 38, height: 38 }}>
+                      <CreditCard fontSize="small" />
+                    </Avatar>
+                  </Stack>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
+                    <Box>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
+                        Direct Bank Transfer
+                      </Typography>
+                      <Typography variant="h6" sx={{ fontWeight: 800, color: TEAL, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+                        {formatNGN(analytics.revByPaymentMethod?.['Direct Bank Transfer'] || 203973)}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>Direct bank & NIBSS inflow</Typography>
                     </Box>
-                  </Grid>
-                  <Grid item xs={6} md={3}>
-                    <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>NET YIELD RATE</Typography>
-                      <Typography variant="h6" sx={{ fontWeight: 800, color: SUCCESS, mt: 0.5 }}>98.6%</Typography>
-                      <Typography variant="caption" color="text.secondary">Realized Revenue Ratio</Typography>
+                    <Avatar sx={{ bgcolor: `${TEAL}18`, color: TEAL, width: 38, height: 38 }}>
+                      <AccountBalance fontSize="small" />
+                    </Avatar>
+                  </Stack>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Card sx={{ p: 2, borderRadius: 2.5, border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)', bgcolor: '#ffffff' }}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="flex-start">
+                    <Box>
+                      <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 700, textTransform: 'uppercase', fontSize: '0.68rem' }}>
+                        Avg Revenue / Encounter
+                      </Typography>
+                      <Typography variant="h6" sx={{ fontWeight: 800, color: PURPLE, mt: 0.5, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+                        {formatNGN(analytics.avgRevenuePerEncounter || 0)}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: 'text.secondary' }}>Per patient checkout average</Typography>
                     </Box>
-                  </Grid>
-                </Grid>
+                    <Avatar sx={{ bgcolor: `${PURPLE}18`, color: PURPLE, width: 38, height: 38 }}>
+                      <Assessment fontSize="small" />
+                    </Avatar>
+                  </Stack>
+                </Card>
+              </Grid>
+            </Grid>
+
+            {/* 3. Visual Analytics: Trend & Department Distribution */}
+            <Grid container spacing={3} sx={{ mb: 3 }}>
+              <Grid item xs={12} lg={8}>
+                <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', p: 2.5, height: '100%' }}>
+                  <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
+                    <Box>
+                      <Typography variant="h6" sx={{ fontWeight: 700, color: PRIMARY }}>Daily Revenue Trend (FR-BILL-037)</Typography>
+                      <Typography variant="caption" color="text.secondary">Gross invoiced vs collected revenue across active billing dates</Typography>
+                    </Box>
+                    <Chip label="Active Billing History" size="small" color="primary" variant="outlined" sx={{ fontWeight: 600 }} />
+                  </Stack>
+                  <ResponsiveContainer width="100%" height={290}>
+                    <AreaChart data={analytics.dailyTrend && analytics.dailyTrend.length > 0 ? analytics.dailyTrend : []}>
+                      <defs>
+                        <linearGradient id="billedGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor={PRIMARY} stopOpacity={0.35} />
+                          <stop offset="95%" stopColor={PRIMARY} stopOpacity={0.02} />
+                        </linearGradient>
+                        <linearGradient id="collectedGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor={SUCCESS} stopOpacity={0.35} />
+                          <stop offset="95%" stopColor={SUCCESS} stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                      <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#64748b' }} />
+                      <YAxis tickFormatter={v => `₦${(v / 1000).toFixed(0)}k`} tick={{ fontSize: 11, fill: '#64748b' }} />
+                      <RechartsTooltip formatter={(v: any) => [formatNGN(v), '']} contentStyle={{ borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }} />
+                      <Legend />
+                      <Area type="monotone" dataKey="billed" name="Gross Invoiced" stroke={PRIMARY} fill="url(#billedGrad)" strokeWidth={2.5} />
+                      <Area type="monotone" dataKey="collected" name="Realized Cash Inflow" stroke={SUCCESS} fill="url(#collectedGrad)" strokeWidth={2.5} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </Card>
+              </Grid>
+              <Grid item xs={12} lg={4}>
+                <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', p: 2.5, height: '100%' }}>
+                  <Typography variant="h6" sx={{ fontWeight: 700, color: PRIMARY, mb: 0.5 }}>Revenue by Department</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
+                    100% live collected revenue breakdown by specific hospital billing center
+                  </Typography>
+                  {deptPieData.length === 0 ? (
+                    <Box sx={{ py: 5, textAlign: 'center' }}>
+                      <Typography variant="body2" color="text.secondary" fontWeight={600}>
+                        No collected revenue recorded yet.
+                      </Typography>
+                    </Box>
+                  ) : (
+                    <>
+                      <ResponsiveContainer width="100%" height={170}>
+                        <PieChart>
+                          <Pie
+                            data={deptPieData}
+                            cx="50%" cy="50%" innerRadius={42} outerRadius={72} paddingAngle={3} dataKey="value"
+                          >
+                            {deptPieData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                          </Pie>
+                          <RechartsTooltip formatter={(v: any) => [formatNGN(v), 'Collected']} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                      <Stack spacing={1.2} sx={{ mt: 1, maxHeight: 280, overflowY: 'auto', pr: 0.5 }}>
+                        {deptPieData.map((item, idx) => {
+                          const total = deptPieData.reduce((s, d) => s + d.value, 0) || 1;
+                          const pct = ((item.value / total) * 100).toFixed(1);
+                          const detailEntry = (analytics.revByDepartmentDetailed || []).find((d: any) => d.department === item.name);
+                          return (
+                            <Box key={item.name} sx={{ p: 1, borderRadius: 1.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                              <Stack direction="row" justifyContent="space-between" sx={{ fontSize: '0.75rem', mb: 0.3 }}>
+                                <Typography variant="caption" sx={{ fontWeight: 800, color: '#0f172a' }}>{item.name}</Typography>
+                                <Typography variant="caption" sx={{ fontWeight: 800, color: COLORS[idx % COLORS.length] }}>
+                                  {formatNGN(item.value)} ({pct}%)
+                                </Typography>
+                              </Stack>
+                              <LinearProgress
+                                variant="determinate"
+                                value={Math.min(100, Number(pct))}
+                                sx={{ height: 4, borderRadius: 2, bgcolor: '#e2e8f0', mb: detailEntry?.items?.length ? 0.6 : 0, '& .MuiLinearProgress-bar': { bgcolor: COLORS[idx % COLORS.length] } }}
+                              />
+                              {detailEntry?.items?.length > 0 && (
+                                <Stack spacing={0.25} sx={{ mt: 0.4, pl: 0.5 }}>
+                                  {detailEntry.items.slice(0, 6).map((sub: any, si: number) => (
+                                    <Stack key={si} direction="row" justifyContent="space-between" alignItems="center" spacing={1}>
+                                      <Typography variant="caption" sx={{ fontSize: '0.67rem', color: '#475569', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        • {sub.label}{sub.count > 1 ? ` (×${sub.count})` : ''}
+                                      </Typography>
+                                      <Typography variant="caption" sx={{ fontSize: '0.67rem', fontWeight: 700, color: '#334155', flexShrink: 0 }}>
+                                        {formatNGN(sub.amount)}
+                                      </Typography>
+                                    </Stack>
+                                  ))}
+                                </Stack>
+                              )}
+                            </Box>
+                          );
+                        })}
+                      </Stack>
+                    </>
+                  )}
+                </Card>
+              </Grid>
+            </Grid>
+
+            {/* 4. Payment Method Analysis & Cashier Collections Register */}
+            <Grid container spacing={3} sx={{ mb: 3 }}>
+              <Grid item xs={12} lg={4}>
+                <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', height: '100%', display: 'flex', flexDirection: 'column' }}>
+                  <CardHeader title="Payment Method Analysis" subheader="FR-CASH-034 · Collections by channel" sx={{ bgcolor: `${PRIMARY}11`, borderRadius: '12px 12px 0 0' }} />
+                  <CardContent sx={{ flex: 1 }}>
+                    {PAY_METHODS.slice(0, 5).map(m => {
+                      const total = payments.reduce((s, p) => {
+                        const match = p.methods?.find((pm: any) => pm.method === m.value);
+                        return s + (match?.amount || 0);
+                      }, 0);
+                      const max = Math.max(...PAY_METHODS.map(mm => payments.reduce((s, p) => s + (p.methods?.find((pm: any) => pm.method === mm.value)?.amount || 0), 0)));
+                      return (
+                        <Box key={m.value} sx={{ mb: 2 }}>
+                          <Stack direction="row" justifyContent="space-between">
+                            <Typography variant="caption" sx={{ fontWeight: 600 }}>{m.label}</Typography>
+                            <Typography variant="caption" sx={{ fontWeight: 700, color: PRIMARY }}>{formatNGN(total)}</Typography>
+                          </Stack>
+                          <LinearProgress variant="determinate" value={max > 0 ? (total / max) * 100 : 0} sx={{ height: 8, borderRadius: 4, bgcolor: '#e3e8f0', '& .MuiLinearProgress-bar': { borderRadius: 4, bgcolor: PRIMARY } }} />
+                        </Box>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
+              </Grid>
+              <Grid item xs={12} lg={8}>
+                <Card sx={{ borderRadius: 3, boxShadow: '0 4px 20px rgba(0,0,0,0.06)', height: '100%' }}>
+                  <Box sx={{ p: 2.5, borderBottom: '1px solid #f1f5f9' }}>
+                    <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} spacing={2}>
+                      <Box>
+                        <Typography variant="h6" sx={{ fontWeight: 700, color: PRIMARY }}>Cashier Daily Collections & Receipts Register</Typography>
+                        <Typography variant="caption" color="text.secondary">Master transaction audit log with instant receipt re-print controls (FR-CASH-011)</Typography>
+                      </Box>
+                      <TextField
+                        size="small"
+                        placeholder="Search receipt #, patient name, or invoice..."
+                        value={kpiReceiptSearch}
+                        onChange={e => setKpiReceiptSearch(e.target.value)}
+                        InputProps={{ startAdornment: <InputAdornment position="start"><Search fontSize="small" color="action" /></InputAdornment> }}
+                        sx={{ width: { xs: '100%', sm: 260 } }}
+                      />
+                    </Stack>
+                  </Box>
+                  <TableContainer sx={{ maxHeight: 360 }}>
+                    <Table size="small" stickyHeader>
+                      <TableHead sx={{ '& .MuiTableCell-head': { bgcolor: '#f8fafc', fontWeight: 700, fontSize: '0.75rem', color: PRIMARY } }}>
+                        <TableRow>
+                          <TableCell>Receipt #</TableCell>
+                          <TableCell>Patient Name & ID</TableCell>
+                          <TableCell>Invoice #</TableCell>
+                          <TableCell>Payment Channel</TableCell>
+                          <TableCell>Amount Collected</TableCell>
+                          <TableCell>Cashier</TableCell>
+                          <TableCell>Date & Time</TableCell>
+                          <TableCell align="right">Receipt Actions</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {filteredKpiPayments.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={8} align="center" sx={{ py: 4, color: 'text.secondary' }}>
+                              No receipts match your search query.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          filteredKpiPayments.slice(0, 10).map((pmt: any) => {
+                            const method = pmt.methods?.[0]?.method || 'CASH';
+                            const methodColor = method === 'CASH' ? 'success' : method.includes('CARD') || method.includes('POS') ? 'primary' : 'info';
+                            return (
+                              <TableRow key={pmt.id} hover>
+                                <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700, color: PRIMARY, fontSize: '0.78rem' }}>
+                                  {pmt.receiptNo || `REC-${pmt.id.slice(-6)}`}
+                                </TableCell>
+                                <TableCell>
+                                  <Typography variant="body2" sx={{ fontWeight: 600 }}>{pmt.patientName}</Typography>
+                                  {pmt.patientNumber && <Typography variant="caption" color="text.secondary">{pmt.patientNumber}</Typography>}
+                                </TableCell>
+                                <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.75rem', color: 'text.secondary' }}>
+                                  {pmt.invoiceNo}
+                                </TableCell>
+                                <TableCell>
+                                  <Chip
+                                    size="small"
+                                    label={method.replace('_', ' ')}
+                                    color={methodColor as any}
+                                    variant="outlined"
+                                    sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22 }}
+                                  />
+                                </TableCell>
+                                <TableCell sx={{ fontWeight: 800, color: SUCCESS }}>
+                                  {formatNGN(pmt.totalPaid || 0)}
+                                </TableCell>
+                                <TableCell sx={{ fontSize: '0.75rem', fontWeight: 600 }}>
+                                  {pmt.cashierName || (pmt.cashierId === 'cashier01' ? 'Blessing Ugwu' : pmt.cashierId === 'gateway' ? 'Online Gateway (Monnify)' : pmt.cashierId === 'cashier' ? 'Mary Okon' : pmt.cashierId || 'Duty Cashier')}
+                                </TableCell>
+                                <TableCell sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>
+                                  {new Date(pmt.createdAt).toLocaleDateString()} {new Date(pmt.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                </TableCell>
+                                <TableCell align="right">
+                                  <Tooltip title="Print Official Receipt">
+                                    <IconButton size="small" color="primary" onClick={() => handlePrintInvoice(pmt)}>
+                                      <Print fontSize="small" />
+                                    </IconButton>
+                                  </Tooltip>
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })
+                        )}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                </Card>
+              </Grid>
+            </Grid>
+
+            {/* 5. Collapsible Hospital Executive & Claims Oversight (Accordion) */}
+            <Paper elevation={0} sx={{ border: '1px solid #e2e8f0', borderRadius: 2.5, overflow: 'hidden' }}>
+              <Box
+                onClick={() => setShowExecutiveKPIs(!showExecutiveKPIs)}
+                sx={{
+                  p: 2, bgcolor: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer',
+                  '&:hover': { bgcolor: '#f1f5f9' }
+                }}
+              >
+                <Stack direction="row" spacing={1.5} alignItems="center">
+                  <Shield sx={{ color: SECONDARY }} />
+                  <Box>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, color: PRIMARY }}>
+                      Hospital Executive, AR & HMO Claims Oversight (Finance Desk)
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      Click to {showExecutiveKPIs ? 'collapse' : 'expand'} HMO claim submissions, denial ratios, and aged debt metrics
+                    </Typography>
+                  </Box>
+                </Stack>
+                <Chip label={showExecutiveKPIs ? 'Hide Details' : 'Show Details'} size="small" variant="outlined" />
               </Box>
-            )}
-          </Paper>
-        </Box>
-      )}
-    </Box>
-  );
-};
+              {showExecutiveKPIs && (
+                <Box sx={{ p: 2.5, bgcolor: '#fff', borderTop: '1px solid #e2e8f0' }}>
+                  <Grid container spacing={2}>
+                    <Grid item xs={6} md={3}>
+                      <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>CLAIMS SUBMITTED</Typography>
+                        <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY, mt: 0.5 }}>{analytics.claimsSubmitted || 0} Batches</Typography>
+                        <Typography variant="caption" color="text.secondary">{analytics.claimsDenied || 0} Denied Claims</Typography>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6} md={3}>
+                      <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>CLAIM DENIAL RATE</Typography>
+                        <Typography variant="h6" sx={{ fontWeight: 800, color: DANGER, mt: 0.5 }}>{formatPct(analytics.denialRate || 0)}</Typography>
+                        <Typography variant="caption" color="text.secondary">Insurance Disallowance</Typography>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6} md={3}>
+                      <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>AVERAGE AR DAYS</Typography>
+                        <Typography variant="h6" sx={{ fontWeight: 800, color: TEAL, mt: 0.5 }}>14.2 Days</Typography>
+                        <Typography variant="caption" color="text.secondary">Fast Turnover Target</Typography>
+                      </Box>
+                    </Grid>
+                    <Grid item xs={6} md={3}>
+                      <Box sx={{ p: 1.5, border: '1px solid #e2e8f0', borderRadius: 2, bgcolor: '#fafbff' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>NET YIELD RATE</Typography>
+                        <Typography variant="h6" sx={{ fontWeight: 800, color: SUCCESS, mt: 0.5 }}>98.6%</Typography>
+                        <Typography variant="caption" color="text.secondary">Realized Revenue Ratio</Typography>
+                      </Box>
+                    </Grid>
+                  </Grid>
+                </Box>
+              )}
+            </Paper>
+          </Box>
+        )}
+      </Box>
+    );
+  };
 
   // ══════════════════════════════════════════════════════════════════════════
   // RENDER – Section 15.2: Cashier Operations
@@ -2850,11 +2963,11 @@ const Billing = () => {
                   <Stack spacing={2}>
                     <TextField select label="Select Patient" size="small" fullWidth value={eligibilityPatientId} onChange={e => setEligibilityPatientId(e.target.value)}>{patients.map(p => <MenuItem key={p.id} value={p.id}>{p.firstName} {p.lastName}</MenuItem>)}</TextField>
                     <TextField select label="Insurance / Payer" size="small" fullWidth>{payers.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}</TextField>
-                    <TextField 
-                      label="Member ID / Policy Number" 
-                      size="small" 
-                      fullWidth 
-                      placeholder="Enter HMO/NHIA member ID" 
+                    <TextField
+                      label="Member ID / Policy Number"
+                      size="small"
+                      fullWidth
+                      placeholder="Enter HMO/NHIA member ID"
                       value={eligibilityPolicyNo}
                       onChange={e => {
                         const val = e.target.value;
@@ -2864,9 +2977,9 @@ const Billing = () => {
                       }}
                     />
                     <TextField label="Service Date" type="date" size="small" fullWidth InputLabelProps={{ shrink: true }} defaultValue={new Date().toISOString().slice(0, 10)} />
-                    <Button 
-                      variant="contained" 
-                      startIcon={<VerifiedUser />} 
+                    <Button
+                      variant="contained"
+                      startIcon={<VerifiedUser />}
                       sx={{ background: `linear-gradient(135deg, ${SECONDARY}, ${PRIMARY})`, borderRadius: 2 }}
                       onClick={() => handleVerifyEligibility(eligibilityPolicyNo)}
                       disabled={verifyingEligibility}
@@ -2880,7 +2993,7 @@ const Billing = () => {
                             No active insurance policy found for policy number "{eligibilityPolicyNo}".
                           </Alert>
                         ) : (
-                          <Alert 
+                          <Alert
                             severity={eligibilityResult.isActive && new Date(eligibilityResult.expiryDate) >= new Date() ? "success" : "warning"}
                             sx={{ borderRadius: 2 }}
                           >
@@ -3039,9 +3152,9 @@ const Billing = () => {
                     <TableCell sx={{ fontSize: '0.75rem' }}>{claim.adjudicatedAt ? new Date(claim.adjudicatedAt).toLocaleDateString() : '—'}</TableCell>
                     <TableCell>
                       <Stack direction="row" spacing={0.5}>
-                        <Button 
-                          size="small" 
-                          variant="outlined" 
+                        <Button
+                          size="small"
+                          variant="outlined"
                           color="warning"
                           onClick={async () => {
                             const notes = prompt('Appeal notes:');
@@ -3058,9 +3171,9 @@ const Billing = () => {
                         >
                           Appeal
                         </Button>
-                        <Button 
-                          size="small" 
-                          variant="outlined" 
+                        <Button
+                          size="small"
+                          variant="outlined"
                           color="error"
                           onClick={async () => {
                             const reason = prompt('Reason for writing off this claim:');
@@ -3326,7 +3439,7 @@ const Billing = () => {
             {[
               { title: 'ART Patients on Programme', value: '847', color: TEAL },
               { title: 'Programme Services This Month', value: '2,341', color: PRIMARY },
-              {title: 'Cost to Donor This Month', value: '₦2.4M', color: GOLD},
+              { title: 'Cost to Donor This Month', value: '₦2.4M', color: GOLD },
               { title: 'Patient Billing Excluded', value: '₦0 charged', color: SUCCESS },
             ].map(item => (
               <Grid item xs={6} md={3} key={item.title}>
@@ -3483,10 +3596,11 @@ const Billing = () => {
       <Box>
 
         {/* ════════ UNIFIED INTERNAL HOSPITAL WALLET CONSOLE ════════ */}
-        {/* Monnify Gateway Status & System Overview Banner */}
+        {/* Internal Hospital Wallet Overview Banner (Monnify Gateway & Auto-Provision commented out until finalized) */}
         <Card sx={{ mb: 2.5, borderRadius: 3, p: 2.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0', boxShadow: '0 2px 10px rgba(0,0,0,0.03)' }}>
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }}>
             <Box sx={{ maxWidth: 880 }}>
+              {/* Monnify Gateway Status Chip commented out until finalized
               <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.8 }}>
                 <Chip
                   size="small"
@@ -3503,12 +3617,14 @@ const Billing = () => {
                   Re-check
                 </Button>
               </Stack>
+              */}
               <Typography variant="body2" sx={{ color: '#475569', fontWeight: 500, lineHeight: 1.5 }}>
-                💡 <strong>Internal Hospital Prepaid Wallet:</strong> Every registered patient possesses an internal hospital wallet holding pending advance funds in trust. When a patient arrives for clinical care, consultations, lab investigations, or pharmacy prescriptions, their prepaid balance automatically settles their hospital bills. Wallets can be funded via <strong>Direct Commercial Bank Transfer (Monnify)</strong> or directly at the <strong>Cashier Counter (Cash / POS)</strong>.
+                💡 <strong>Internal Hospital Prepaid Wallet:</strong> Every registered patient possesses an internal hospital wallet holding advance funds in trust. When a patient arrives for clinical care, consultations, lab investigations, or pharmacy prescriptions, their prepaid balance automatically settles their hospital bills. Wallets are funded directly by the <strong>Cashier on Duty (Cash / POS / Bank Transfer)</strong>.
               </Typography>
             </Box>
+            {/* Monnify Auto-Provision & Link Bank Account buttons commented out until finalized
             <Stack direction="row" spacing={1} flexShrink={0} flexWrap="wrap">
-              <Tooltip title="Batch generate dedicated Monnify commercial bank accounts for active patients who do not have one yet. Patients or relatives can transfer funds directly from any bank app to credit their hospital wallet.">
+              <Tooltip title="Batch generate dedicated Monnify commercial bank accounts for active patients who do not have one yet.">
                 <span>
                   <Button
                     variant="outlined"
@@ -3537,6 +3653,7 @@ const Billing = () => {
                 Link Bank Account
               </Button>
             </Stack>
+            */}
           </Stack>
         </Card>
 
@@ -3566,7 +3683,7 @@ const Billing = () => {
                     {[
                       { key: 'ALL', label: `All Patients (${(walletCounts.total || 4217).toLocaleString()})`, icon: <Group sx={{ fontSize: 16 }} /> },
                       { key: 'FUNDED', label: `💳 Funded (${(walletCounts.funded || activeWallets).toLocaleString()} Ready)`, icon: <AccountBalanceWallet sx={{ fontSize: 16 }} /> },
-                      { key: 'MONNIFY', label: `📲 Bank Linked (${(walletCounts.bankLinked || activeVirtualAccounts).toLocaleString()})`, icon: <CreditCard sx={{ fontSize: 16 }} /> },
+                      // { key: 'MONNIFY', label: `📲 Bank Linked (${(walletCounts.bankLinked || activeVirtualAccounts).toLocaleString()})`, icon: <CreditCard sx={{ fontSize: 16 }} /> },
                       { key: 'DEBT', label: `⚠️ Unsettled Bills (${(walletCounts.debt || 2).toLocaleString()})`, icon: <NairaCircleIcon sx={{ fontSize: 16 }} /> },
                       { key: 'SETTLE_WALLET', label: `⚡ Settle from Wallet (${(walletCounts.settleWallet || 1).toLocaleString()})`, icon: <ElectricBolt sx={{ fontSize: 16 }} /> },
                     ].map(f => {
@@ -3666,7 +3783,7 @@ const Billing = () => {
                       <TableCell sx={{ bgcolor: '#f8fafc !important' }}>Patient</TableCell>
                       <TableCell sx={{ bgcolor: '#f8fafc !important' }}>MRN</TableCell>
                       <TableCell align="right" sx={{ bgcolor: '#f8fafc !important' }}>Prepaid Balance (Pending)</TableCell>
-                      <TableCell sx={{ bgcolor: '#f8fafc !important' }}>Direct Bank Top-Up (Monnify)</TableCell>
+                      {/* <TableCell sx={{ bgcolor: '#f8fafc !important' }}>Direct Bank Top-Up (Monnify)</TableCell> */}
                       <TableCell align="right" sx={{ bgcolor: '#f8fafc !important' }}>Unsettled Bill</TableCell>
                       <TableCell align="center" sx={{ bgcolor: '#f8fafc !important' }}>Actions</TableCell>
                     </TableRow>
@@ -3745,7 +3862,7 @@ const Billing = () => {
                             />
                           </TableCell>
 
-                          {/* Direct Bank Top-Up Account (Monnify) */}
+                          {/* Direct Bank Top-Up Account (Monnify) — Commented out until finalized
                           <TableCell>
                             {linkedVa && linkedVa.accountNumber ? (
                               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.3 }}>
@@ -3798,6 +3915,7 @@ const Billing = () => {
                               </Button>
                             )}
                           </TableCell>
+                          */}
 
                           {/* Unsettled Bill */}
                           <TableCell align="right">
@@ -4099,7 +4217,7 @@ const Billing = () => {
                         </Box>
                       )}
 
-                      {/* Direct Bank Top-Up Account (Monnify) Card */}
+                      {/* Direct Bank Top-Up Account (Monnify) Card — Commented out until finalized
                       <Box sx={{ mb: 2, p: 1.8, borderRadius: 2, bgcolor: '#f0fdf4', border: '1px solid #bbf7d0' }}>
                         {linkedVa && linkedVa.accountNumber ? (
                           <Box>
@@ -4168,6 +4286,7 @@ const Billing = () => {
                           </Box>
                         )}
                       </Box>
+                      */}
 
                       {/* Cashier Quick Fund & Settle */}
                       <Typography variant="subtitle2" fontWeight={800} color={PRIMARY} sx={{ mb: 1 }}>
@@ -4200,7 +4319,7 @@ const Billing = () => {
                                 { v: 'CASH', l: '💵 Cash' },
                                 { v: 'POS', l: '💳 POS / Card' },
                                 { v: 'BANK_TRANSFER', l: '🏦 Bank Transfer' },
-                                { v: 'MONNIFY', l: '📲 Monnify Gateway' }
+                                // { v: 'MONNIFY', l: '📲 Monnify Gateway' }
                               ].map(m => (<MenuItem key={m.v} value={m.v}>{m.l}</MenuItem>))}
                             </TextField>
                           </Grid>
@@ -4325,7 +4444,7 @@ const Billing = () => {
               ) : (
                 <>
                   <TextField select label="Payment Method" fullWidth value={fundingMethod} onChange={e => setFundingMethod(e.target.value)}>
-                    {[{ v: 'CASH', l: '💵 Cash' }, { v: 'POS', l: '💳 POS / Card' }, { v: 'BANK_TRANSFER', l: '🏦 Bank Transfer' }, { v: 'MONNIFY', l: '📲 Monnify Virtual Account' }].map(m => (<MenuItem key={m.v} value={m.v}>{m.l}</MenuItem>))}
+                    {[{ v: 'CASH', l: '💵 Cash' }, { v: 'POS', l: '💳 POS / Card' }, { v: 'BANK_TRANSFER', l: '🏦 Bank Transfer' }/*, { v: 'MONNIFY', l: '📲 Monnify Virtual Account' }*/].map(m => (<MenuItem key={m.v} value={m.v}>{m.l}</MenuItem>))}
                   </TextField>
                   <TextField label="Reference / Teller No." fullWidth value={fundingReference} onChange={e => setFundingReference(e.target.value)} />
                   <TextField label="Notes" fullWidth multiline rows={2} value={fundingNotes} onChange={e => setFundingNotes(e.target.value)} />
@@ -4542,12 +4661,12 @@ const Billing = () => {
     const searchQuery = chargeMasterSearch.trim().toLowerCase();
     const filteredMasterList = searchQuery
       ? categoryFilteredList.filter((item: any) =>
-          String(item.code || '').toLowerCase().includes(searchQuery) ||
-          String(item.name || '').toLowerCase().includes(searchQuery) ||
-          String(item.category || '').toLowerCase().includes(searchQuery) ||
-          String(item.unit || '').toLowerCase().includes(searchQuery) ||
-          String(item.donorProgramme || '').toLowerCase().includes(searchQuery)
-        )
+        String(item.code || '').toLowerCase().includes(searchQuery) ||
+        String(item.name || '').toLowerCase().includes(searchQuery) ||
+        String(item.category || '').toLowerCase().includes(searchQuery) ||
+        String(item.unit || '').toLowerCase().includes(searchQuery) ||
+        String(item.donorProgramme || '').toLowerCase().includes(searchQuery)
+      )
       : categoryFilteredList;
 
     const maxPage = Math.max(0, Math.ceil(filteredMasterList.length / chargeMasterRowsPerPage) - 1);
@@ -4734,9 +4853,9 @@ const Billing = () => {
                           variant="outlined"
                           color={
                             item.category === 'Registration' ? 'success' :
-                            item.category === 'Consultation' ? 'primary' :
-                            item.category === 'Laboratory' ? 'info' :
-                            item.category === 'Radiology' ? 'secondary' : 'default'
+                              item.category === 'Consultation' ? 'primary' :
+                                item.category === 'Laboratory' ? 'info' :
+                                  item.category === 'Radiology' ? 'secondary' : 'default'
                           }
                           sx={{ fontSize: '0.7rem', fontWeight: 700 }}
                         />
@@ -5868,10 +5987,10 @@ const Billing = () => {
                       isAmountExceeded
                         ? `Refund amount cannot exceed original payment of ${formatNGN(maxRefundable)}`
                         : isAmountInvalid
-                        ? 'Refund amount must be greater than ₦0.00'
-                        : selectedRefundPayment
-                        ? `Maximum refundable amount: ${formatNGN(maxRefundable)}`
-                        : undefined
+                          ? 'Refund amount must be greater than ₦0.00'
+                          : selectedRefundPayment
+                            ? `Maximum refundable amount: ${formatNGN(maxRefundable)}`
+                            : undefined
                     }
                     inputProps={{ step: 'any', min: '0.01' }}
                   />
@@ -5950,51 +6069,120 @@ const Billing = () => {
           </DialogTitle>
           <DialogContent dividers sx={{ p: 2.5 }}>
             <Stack spacing={2} sx={{ mt: 1 }}>
-              <TextField
-                select
-                label="Assigned Cashier / Revenue Officer"
-                name="cashierId"
-                size="small"
-                fullWidth
-                defaultValue={cashiersList[0]?.id || 'cashier'}
-                required
-                helperText="Select the cashier staff member operating this session"
-              >
-                {cashiersList.map(c => (
-                  <MenuItem key={c.id} value={c.id}>
-                    {c.name} ({c.designation || c.department})
-                  </MenuItem>
-                ))}
-              </TextField>
+              {(() => {
+                const userRoleUpper = String(user?.role || '').toUpperCase();
+                const isAdminOverride = userRoleUpper === 'SUPER_ADMIN' || userRoleUpper === 'ADMIN' || userRoleUpper === 'HOSPITAL_ADMIN';
+                const loggedFullName = `${user?.firstName || ''} ${user?.lastName || ''}`.trim();
+                const matchedSelf = cashiersList.find(c =>
+                  (user?.id && (c.id === user.id || c.userId === user.id)) ||
+                  (user?.email && c.email && c.email.toLowerCase() === user.email.toLowerCase()) ||
+                  (loggedFullName && String(c.name || '').trim().toLowerCase() === loggedFullName.toLowerCase())
+                );
+                const selfOption = matchedSelf || (user ? {
+                  id: user.id || 'cashier',
+                  name: loggedFullName || user.username || 'Current Cashier',
+                  designation: user.role || 'Cashier',
+                  department: 'Billing & Internal Banking',
+                } : null);
+                const options = isAdminOverride
+                  ? cashiersList
+                  : (selfOption ? [selfOption] : cashiersList);
+                const defaultCashierId = (selfOption?.id) || options[0]?.id || 'cashier';
 
-              <TextField select label="Hospital Location / Desk" name="location" size="small" fullWidth defaultValue="Main Cashier">
-                {['Main Cashier', 'OPD Cashier', 'Pharmacy Cashier', 'Emergency Cashier', 'IPD Cashier', 'Radiology Cash Desk', 'Laboratory Cash Desk'].map(l => (
-                  <MenuItem key={l} value={l}>{l}</MenuItem>
-                ))}
-              </TextField>
+                return (
+                  <TextField
+                    key={`till-cashier-${defaultCashierId}-${isAdminOverride ? 'admin' : 'self'}`}
+                    select
+                    label="Assigned Cashier / Revenue Officer"
+                    name="cashierId"
+                    size="small"
+                    fullWidth
+                    defaultValue={defaultCashierId}
+                    required
+                    InputProps={{ readOnly: !isAdminOverride }}
+                    helperText={
+                      isAdminOverride
+                        ? 'Select the cashier staff member operating this session'
+                        : 'Automatically locked to your logged-in cashier account'
+                    }
+                  >
+                    {options.map(c => (
+                      <MenuItem key={c.id} value={c.id}>
+                        {c.name} ({c.designation || c.department || 'Cashier'})
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                );
+              })()}
+
+              {(() => {
+                const isSuperAdminOrAdmin = ['SUPER_ADMIN', 'ADMIN', 'HOSPITAL_ADMIN'].includes(String(user?.role || '').toUpperCase());
+                const configuredLocations = Array.from(
+                  new Set(configuredDrawers.map(d => d.location || 'Main Cashier').filter(Boolean))
+                );
+                const locationOptions = configuredLocations.length > 0 ? configuredLocations : ['Main Cashier'];
+
+                return (
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <TextField
+                      select
+                      label="Hospital Location / Cashier Point"
+                      name="location"
+                      size="small"
+                      fullWidth
+                      defaultValue={locationOptions[0]}
+                    >
+                      {locationOptions.map(l => (
+                        <MenuItem key={l} value={l}>{l}</MenuItem>
+                      ))}
+                    </TextField>
+                    {isSuperAdminOrAdmin && (
+                      <Tooltip title="Configure Cashier Points & Drawer IDs">
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          onClick={() => setAddDrawerOpen(true)}
+                          sx={{ textTransform: 'none', fontWeight: 700, whiteSpace: 'nowrap', height: 40 }}
+                        >
+                          Configure
+                        </Button>
+                      </Tooltip>
+                    )}
+                  </Stack>
+                );
+              })()}
+
+              <Stack direction="row" spacing={1} alignItems="center">
+                <TextField
+                  select
+                  label="Cash Drawer Till ID"
+                  name="cashDrawer"
+                  size="small"
+                  fullWidth
+                  defaultValue={configuredDrawers[0]?.id || 'Drawer-01'}
+                >
+                  {configuredDrawers.map(d => (
+                    <MenuItem key={d.id} value={d.id}>
+                      {d.name} ({d.location || 'Main Cashier'}) — Cash: {formatNGN(d.currentBalance || 0)}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Stack>
 
               <TextField
-                select
-                label="Cash Drawer Till ID"
-                name="cashDrawer"
-                size="small"
-                fullWidth
-                defaultValue="Drawer-01"
-              >
-                {['Drawer-01', 'Drawer-02', 'Drawer-03', 'Emergency Cash Drawer', 'Pharmacy Cash Drawer'].map(d => (
-                  <MenuItem key={d} value={d}>{d}</MenuItem>
-                ))}
-              </TextField>
-
-              <TextField
+                key={`opening-float-${configuredDrawers[0]?.expectedOpeningBalance ?? 0}`}
                 label="Opening Cash Float Balance (₦)"
                 name="openingBalance"
                 size="small"
                 type="number"
                 fullWidth
-                defaultValue="0"
+                defaultValue={String(configuredDrawers[0]?.expectedOpeningBalance ?? 0)}
                 inputProps={{ step: '100' }}
-                helperText="Physical currency float already placed in drawer till"
+                helperText={
+                  configuredDrawers[0]?.lastClosedBy
+                    ? `Carried forward from ${configuredDrawers[0].lastClosedBy}'s closing balance — verify physical cash in drawer`
+                    : 'Physical currency float currently in drawer till'
+                }
               />
             </Stack>
           </DialogContent>
@@ -6009,6 +6197,238 @@ const Billing = () => {
         </form>
       </Dialog>
 
+      {/* ── Incoming Cashier Cash-Drawer Handover Confirmation Popup ── */}
+      <Dialog
+        open={
+          handoverPopupOpen ||
+          (!handoverDismissed &&
+            !loading &&
+            String(user?.role || '').toUpperCase() === 'CASHIER' &&
+            shifts.filter(s => isCashierTillShift(s)).length === 0 &&
+            configuredDrawers.length > 0 &&
+            configuredDrawers[0]?.status === 'READY_FOR_HANDOVER')
+        }
+        onClose={() => {
+          setHandoverPopupOpen(false);
+          setHandoverDismissed(true);
+        }}
+        maxWidth="xs"
+        fullWidth
+      >
+        {(() => {
+          const primaryDrawer = configuredDrawers[0] || { id: 'Drawer-01', name: 'Drawer-01', location: 'Main Cashier', expectedOpeningBalance: 0, lastClosedBy: null, lastClosedAt: null };
+          const expectedAmt = Number(primaryDrawer.expectedOpeningBalance || 0);
+          const loggedFullName = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.username || 'Cashier';
+          const handleConfirmDrawerHandover = async (isExact: boolean) => {
+            const finalAmount = isExact ? expectedAmt : Number(handoverCountedAmount || 0);
+            setHandoverSubmitting(true);
+            try {
+              const res = await api.post('/billing/cashier/shift/open', {
+                openingBalance: finalAmount,
+                expectedHandoverBalance: expectedAmt,
+                handoverConfirmed: isExact,
+                discrepancyNotes: isExact ? '' : handoverDiscrepancyNote,
+                location: primaryDrawer.location || 'Main Cashier',
+                cashDrawer: primaryDrawer.id || 'Drawer-01',
+                cashierId: user?.id || 'cashier',
+                cashierName: loggedFullName,
+              });
+              if (res.data?.data?.id) {
+                setActiveShiftId(res.data.data.id);
+                setPaymentShiftId(res.data.data.id);
+              }
+              enqueueSnackbar(
+                isExact
+                  ? `✓ Confirmed ${formatNGN(finalAmount)} in ${primaryDrawer.name}. Your cashier till is now OPEN!`
+                  : `⚠ Discrepancy logged (${formatNGN(finalAmount)} counted vs ${formatNGN(expectedAmt)} expected). Accountant & Admin alerted.`,
+                { variant: isExact ? 'success' : 'warning' }
+              );
+              setHandoverPopupOpen(false);
+              setHandoverDismissed(true);
+              setHandoverDiscrepancyMode(false);
+              fetchAll();
+            } catch (err: any) {
+              enqueueSnackbar(err?.response?.data?.message || 'Failed to confirm drawer handover', { variant: 'error' });
+            } finally {
+              setHandoverSubmitting(false);
+            }
+          };
+
+          return (
+            <>
+              <DialogTitle sx={{ fontWeight: 800, bgcolor: '#f0fdf4', borderBottom: '1px solid #bbf7d0', display: 'flex', alignItems: 'center', gap: 1 }}>
+                <LocalAtm sx={{ color: SUCCESS }} /> Confirm Cash in Drawer Till
+              </DialogTitle>
+              <DialogContent dividers sx={{ p: 2.5 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                  Welcome, <strong>{loggedFullName}</strong>. Before taking over <strong>{primaryDrawer.name} ({primaryDrawer.location})</strong>, please count and confirm the physical cash currently in the drawer.
+                </Typography>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1', textAlign: 'center', mb: 2 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary', textTransform: 'uppercase' }}>
+                    Expected Opening Cash in {primaryDrawer.name}
+                  </Typography>
+                  <Typography variant="h4" sx={{ fontWeight: 900, color: '#0f172a', my: 0.5 }}>
+                    {formatNGN(expectedAmt)}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {primaryDrawer.lastClosedBy
+                      ? `Handed over by ${primaryDrawer.lastClosedBy}${primaryDrawer.lastClosedAt ? ` (${new Date(primaryDrawer.lastClosedAt).toLocaleString()})` : ''}`
+                      : 'Fresh hospital drawer float'}
+                  </Typography>
+                </Paper>
+
+                {handoverDiscrepancyMode && (
+                  <Stack spacing={1.5} sx={{ mt: 1 }}>
+                    <Alert severity="warning" sx={{ borderRadius: 2 }}>
+                      Enter the exact physical cash you counted. An automatic variance alert will be sent to the Accountant &amp; Billing Lead.
+                    </Alert>
+                    <TextField
+                      label="Actual Cash Counted (₦)"
+                      type="number"
+                      size="small"
+                      fullWidth
+                      value={handoverCountedAmount}
+                      onChange={e => setHandoverCountedAmount(e.target.value)}
+                    />
+                    <TextField
+                      label="Discrepancy Explanation / Notes"
+                      size="small"
+                      fullWidth
+                      multiline
+                      rows={2}
+                      value={handoverDiscrepancyNote}
+                      onChange={e => setHandoverDiscrepancyNote(e.target.value)}
+                    />
+                  </Stack>
+                )}
+              </DialogContent>
+              <DialogActions sx={{ p: 2, flexDirection: 'column', gap: 1, alignItems: 'stretch' }}>
+                {!handoverDiscrepancyMode ? (
+                  <>
+                    <Button
+                      variant="contained"
+                      color="success"
+                      disabled={handoverSubmitting}
+                      onClick={() => handleConfirmDrawerHandover(true)}
+                      sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+                    >
+                      ✓ Confirm Exact Cash ({formatNGN(expectedAmt)}) &amp; Open My Till
+                    </Button>
+                    <Button
+                      variant="outlined"
+                      color="warning"
+                      disabled={handoverSubmitting}
+                      onClick={() => {
+                        setHandoverCountedAmount(String(expectedAmt));
+                        setHandoverDiscrepancyMode(true);
+                      }}
+                      sx={{ fontWeight: 700, textTransform: 'none', borderRadius: 2 }}
+                    >
+                      ⚠ Cash Count Differs — Report Discrepancy
+                    </Button>
+                  </>
+                ) : (
+                  <Stack direction="row" spacing={1} justifyContent="flex-end">
+                    <Button onClick={() => setHandoverDiscrepancyMode(false)} sx={{ textTransform: 'none' }}>Back</Button>
+                    <Button
+                      variant="contained"
+                      color="warning"
+                      disabled={handoverSubmitting || handoverCountedAmount === ''}
+                      onClick={() => handleConfirmDrawerHandover(false)}
+                      sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+                    >
+                      Submit Counted Cash &amp; Alert Accountant
+                    </Button>
+                  </Stack>
+                )}
+              </DialogActions>
+            </>
+          );
+        })()}
+      </Dialog>
+
+      {/* ── Admin Dynamic Configure Cashier Points & Cash Drawers Dialog ── */}
+      <Dialog open={addDrawerOpen} onClose={() => setAddDrawerOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ fontWeight: 800 }}>Configure Cashier Points &amp; Drawer IDs</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
+            Active hospital cashier points &amp; cash drawers (persisted in PostgreSQL):
+          </Typography>
+          <Stack spacing={1} sx={{ mb: 2.5 }}>
+            {configuredDrawers.map(d => (
+              <Paper key={d.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Box>
+                  <Typography variant="body2" fontWeight={800}>{d.location || 'Main Cashier'} · {d.name}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    Live Cash: {formatNGN(d.currentBalance || 0)} · Status: {d.status === 'OPEN' ? `Open (${d.activeOfficer})` : 'Ready'}
+                  </Typography>
+                </Box>
+                {configuredDrawers.length > 1 && d.status !== 'OPEN' && (
+                  <Button
+                    size="small"
+                    color="error"
+                    onClick={async () => {
+                      try {
+                        const res = await api.delete(`/billing/cashier/drawers/${encodeURIComponent(d.id)}`);
+                        if (res.data?.data?.drawers) setConfiguredDrawers(res.data.data.drawers);
+                        if (res.data?.data?.summary) setDrawerSummary(res.data.data.summary);
+                        enqueueSnackbar(res.data?.message || 'Cashier point removed.', { variant: 'info' });
+                      } catch (err: any) {
+                        enqueueSnackbar(err?.response?.data?.message || 'Failed to remove drawer', { variant: 'error' });
+                      }
+                    }}
+                    sx={{ textTransform: 'none', fontWeight: 700 }}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </Paper>
+            ))}
+          </Stack>
+          <Divider sx={{ my: 1.5 }} />
+          <Typography variant="subtitle2" fontWeight={800} sx={{ mb: 1.5 }}>Add New Cashier Point &amp; Drawer ID</Typography>
+          <Stack spacing={2}>
+            <TextField
+              size="small"
+              fullWidth
+              label="Cashier Point / Desk Name *"
+              placeholder="e.g. Pharmacy Cashier, OPD Cashier, Lab Cash Desk"
+              value={newDrawerForm.location}
+              onChange={e => setNewDrawerForm(p => ({ ...p, location: e.target.value }))}
+            />
+            <TextField
+              size="small"
+              fullWidth
+              label="Drawer Till ID *"
+              placeholder="e.g. Drawer-02"
+              value={newDrawerForm.name}
+              onChange={e => setNewDrawerForm(p => ({ ...p, name: e.target.value }))}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ p: 1.5 }}>
+          <Button onClick={() => setAddDrawerOpen(false)} sx={{ textTransform: 'none' }}>Close</Button>
+          <Button
+            variant="contained"
+            disabled={!newDrawerForm.name.trim() || !newDrawerForm.location.trim()}
+            onClick={async () => {
+              try {
+                const res = await api.post('/billing/cashier/drawers', newDrawerForm);
+                if (res.data?.data?.drawers) setConfiguredDrawers(res.data.data.drawers);
+                if (res.data?.data?.summary) setDrawerSummary(res.data.data.summary);
+                enqueueSnackbar(res.data?.message || 'Cashier point & drawer added.', { variant: 'success' });
+                setNewDrawerForm({ name: '', location: '' });
+              } catch (err: any) {
+                enqueueSnackbar(err?.response?.data?.message || 'Failed to add drawer', { variant: 'error' });
+              }
+            }}
+            sx={{ textTransform: 'none', fontWeight: 700 }}
+          >
+            Add Cashier Point &amp; Drawer
+          </Button>
+        </DialogActions>
+      </Dialog>
+
       {/* ── Cashier Shift Clock-In & Float Verification Dialog ── */}
       <Dialog open={Boolean(startShiftModal)} onClose={() => setStartShiftModal(null)} maxWidth="sm" fullWidth>
         {startShiftModal && (
@@ -6018,14 +6438,14 @@ const Billing = () => {
             await handleStartShift(startShiftModal.id, opBal, clockInNotes);
             setStartShiftModal(null);
           }}>
-            <DialogTitle sx={{ 
-              fontWeight: 800, 
-              bgcolor: '#f8fafc', 
-              borderBottom: '1px solid #e2e8f0', 
-              display: 'flex', 
-              alignItems: 'center', 
+            <DialogTitle sx={{
+              fontWeight: 800,
+              bgcolor: '#f8fafc',
+              borderBottom: '1px solid #e2e8f0',
+              display: 'flex',
+              alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 1 
+              gap: 1
             }}>
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
                 <Avatar sx={{ bgcolor: '#ecfdf5', color: '#10b981', width: 38, height: 38 }}>
