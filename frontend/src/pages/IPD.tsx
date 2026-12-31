@@ -3422,19 +3422,32 @@ const IPD = () => {
               />
             </Box>
 
-            <TableContainer>
-              <Table>
+            <TableContainer sx={{ overflowX: 'hidden' }}>
+              <Table
+                size="small"
+                sx={{
+                  tableLayout: 'fixed',
+                  width: '100%',
+                  '& th, & td': {
+                    px: 1,
+                    py: 1,
+                    whiteSpace: 'normal',
+                    wordBreak: 'break-word',
+                    verticalAlign: 'middle',
+                  },
+                }}
+              >
                 <TableHead>
                   <TableRow sx={{ bgcolor: alpha('#3b5bdb', 0.03) }}>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5 }}>Admission No</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5 }}>Patient Name</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5 }}>Age / Gender</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5 }}>Ward & Bed</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5, minWidth: 260, maxWidth: 340 }}>ICD-10</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5, minWidth: 200, maxWidth: 280 }}>Primary Diagnosis</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5 }}>Admit Date</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5 }}>Condition</TableCell>
-                    <TableCell sx={{ fontWeight: 800, py: 1.5 }} align="right">Actions</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '9%' }}>Admission No</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '14%' }}>Patient Name</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '8%' }}>Age / Gender</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '13%' }}>Ward &amp; Bed</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '17%' }}>ICD-10</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '13%' }}>Primary Diagnosis</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '8%' }}>Admit Date</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '7%' }}>Condition</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '11%' }} align="right">Actions</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -3473,10 +3486,19 @@ const IPD = () => {
                             label={adm.bed ? `${adm.bed.ward?.name} — Bed ${adm.bed.number}` : 'Pending Allocation'}
                             size="small"
                             variant="outlined"
-                            sx={{ color: wardColor, borderColor: alpha(wardColor, 0.4), fontWeight: 700, bgcolor: alpha(wardColor, 0.05) }}
+                            sx={{
+                              color: wardColor,
+                              borderColor: alpha(wardColor, 0.4),
+                              fontWeight: 700,
+                              fontSize: '0.68rem',
+                              height: 'auto',
+                              py: 0.25,
+                              bgcolor: alpha(wardColor, 0.05),
+                              '& .MuiChip-label': { whiteSpace: 'normal', lineHeight: 1.25 },
+                            }}
                           />
                         </TableCell>
-                        <TableCell sx={{ minWidth: 260, maxWidth: 340 }}>
+                        <TableCell>
                           {(() => {
                             const parseString = (str: string): { code: string; desc: string }[] => {
                               if (!str || str === '-') return [];
@@ -3565,8 +3587,8 @@ const IPD = () => {
                             );
                           })()}
                         </TableCell>
-                        <TableCell sx={{ minWidth: 200, maxWidth: 280 }}>
-                          <Typography variant="body2" fontWeight={600} color="text.primary" sx={{ lineHeight: 1.35, whiteSpace: 'normal', wordBreak: 'normal' }}>
+                        <TableCell>
+                          <Typography variant="caption" fontWeight={600} color="text.primary" sx={{ display: 'block', lineHeight: 1.3 }}>
                             {(adm.diagnosis || 'Pending Diagnosis').replace(/^Diagnosis\s+/i, '')}
                           </Typography>
                         </TableCell>
@@ -3576,10 +3598,10 @@ const IPD = () => {
                           </Typography>
                         </TableCell>
                         <TableCell>
-                          <Chip label={condCfg.label} color={condCfg.color} size="small" sx={{ fontWeight: 800 }} />
+                          <Chip label={condCfg.label} color={condCfg.color} size="small" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
                         </TableCell>
                         <TableCell align="right">
-                          <Stack direction="row" spacing={1} justifyContent="flex-end" alignItems="center">
+                          <Stack direction="column" spacing={0.5} alignItems="flex-end">
                             <Tooltip title="Open Complete Patient EMR & Longitudinal Clinical History">
                               <Button
                                 size="small"

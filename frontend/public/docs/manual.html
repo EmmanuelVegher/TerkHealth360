@@ -1545,6 +1545,185 @@ Typing <code>HARD-RESET</code> wipes operational clinical encounters, inpatient 
 <li>Under <strong>Disaster Recovery (DR) Database Snapshots</strong>, locate the latest snapshot and click the <strong>Download</strong> icon.</li>
 <li>Copy the downloaded <code>.dump</code> file to your external encrypted drive.</li>
 </ol>
+
+<hr />
+<h2 id="20-clinical-ward-pharmacy-lims-workforce-updates-v110">20. Latest Clinical, Ward, Pharmacy, LIMS &amp; Workforce Updates (v1.1.0)</h2>
+<p>The following operational enhancements are live across Faith Foundation Mission Hospital (TerkHealth360 v1.1.0):</p>
+
+<h3>20.1 Unified 7-Tab Clinical Charts &amp; Official A4 Referral Suite</h3>
+<ul>
+  <li>Available across <strong>OPD Triage</strong>, <strong>EMR Workspace</strong>, <strong>OPD Consultations</strong>, <strong>Inpatient Wards (IPD)</strong>, and <strong>eMAR</strong> by tapping any patient row or clicking <strong>Clinical Charts</strong>.</li>
+  <li>Includes 7 integrated clinical sheets with official Faith Foundation A4 printouts: <strong>Vital Signs</strong> (with Age &amp; Weight strip), <strong>Fluid I/O</strong> (24h intake/output/net balance), <strong>Sugar Check (FBS/RBS)</strong>, <strong>Insulin Chart</strong>, <strong>Oxygen Therapy Chart</strong>, <strong>Live Treatment Sheet</strong>, and <strong>Auto-Filled Letter of Referral</strong>.</li>
+  <li><strong>Live Treatment Sheet Smart Ordering:</strong> Searches <strong>Hospital Pharmacy Dispensary (Brand Name first)</strong> before falling back to the Clinical Data Dictionary; supports hybrid dosage regimens (e.g. <code>2 BD &times; 5 days</code>) with automatic <code>Units &times; Frequency &times; Days &times; Per-Unit Price</code> calculation and optional direct routing to Cashier &amp; Pharmacy.</li>
+</ul>
+
+<h3>20.2 Patient Age &amp; Weight Visibility + Age/Weight-Aware AI Prescribing</h3>
+<ul>
+  <li>Every Doctor and Nursing workspace (<strong>OPD</strong>, <strong>IPD</strong>, <strong>Emergency Bedside</strong>, <strong>Triage Queue</strong>, and <strong>Clinical Charts</strong>) displays prominent <strong>Age</strong> and latest <strong>Weight (kg)</strong> badges directly in the patient header and prescription panel.</li>
+  <li>When a doctor fills a SOAP note in OPD or IPD, AI medication recommendations automatically adjust formulations and doses for <strong>Paediatric (&lt;12 yrs or &lt;35 kg)</strong> patients (WHO weight-band dispersible ACT, <code>15 mg/kg</code> Paracetamol/Amoxicillin syrups, <code>7.5 mg/kg</code> Metronidazole suspension, infant NSAID safety substitution) and add renal/gastric cautions for <strong>Geriatric (&ge;65 yrs)</strong> patients.</li>
+</ul>
+
+<h3>20.3 Shared-Workstation 1-Click Switch User &amp; Smart Shift Handovers</h3>
+<ul>
+  <li><strong>1-Click Switch User (Top Header):</strong> Designed for shared ward/desk computers. Lists <strong>only actively clocked-in colleagues in your exact role/unit</strong> (strictly preventing cross-unit or admin escalation). Clicking a colleague immediately refreshes all open pages and switches the active session without clocking out the previous staff member, while logging a silent audit entry.</li>
+  <li><strong>Structured Shift Handover Reports:</strong> Available via the sidebar <strong>Write Shift Handover</strong> button and at Clock-Out. Automatically compiles role-specific bullet-point activities performed since clock-in/login (with patient names &amp; counts) and links a unique <strong>Handover ID</strong> to the shift. Incoming colleagues see the outgoing unit's handover briefing before clocking in.</li>
+  <li><strong>Smart Auto-Clock-Out (3-Hour Emergency Grace):</strong> Supports 8h, 12h (<code>8pm&ndash;8am</code>), and 24h (<code>08:00&ndash;08:00</code>) shifts cleanly. Automatically closes expired shifts + open cashier tills 3 hours after scheduled shift end (giving a post-24h rest day by default), or seamlessly rolls over when a supervisor assigns continuous back-to-back duty.</li>
+  <li><strong>Urgent Clinical Messages:</strong> Red urgent pop-ups display the full date, year, and time, and only fire for live emergencies sent within the last <strong>4 hours</strong> (night-shift safe); older messages remain quietly in <strong>Messages</strong>.</li>
+</ul>
+
+<h3>20.4 Unified Pharmacy &amp; Inventory Catalogue with Split-Dispensing</h3>
+<ul>
+  <li><strong>Single Catalogue:</strong> <em>Pharmacy &rarr; Central Medication Catalogue</em> and <em>Inventory &rarr; Central Catalogue</em> are merged into one unified catalogue (<code>/inventory/master/catalogue</code>).</li>
+  <li><strong>Loose / Split-Pack Dispensing:</strong> Configure <strong>Units per Pack/Tin</strong> (e.g., 1,000 tablets per tin), <strong>Inner Dispensing Unit</strong> (Tablet/Capsule/Vial), and toggle <strong>Allow Loose Split</strong> to auto-calculate per-tablet selling prices (e.g., ₦30/Tablet). Changes sync live to Cashier Charge Master and Insurance Tariffs.</li>
+  <li><strong>Brand Name + Generic Interoperability:</strong> In OPD, IPD, and Emergency, clinicians can pick a generic drug from the Data Dictionary and optionally enter a local Brand Name — displayed as <code>Brand (Generic)</code> while preserving the canonical generic/ATC name for FHIR interoperability.</li>
+</ul>
+
+<h3>20.5 Multi-Parameter Lab Grid &amp; Two-Way Locked External Lab Referrals</h3>
+<ul>
+  <li><strong>Multi-Parameter Lab Result Entry (LIMS):</strong> Supports structured multi-row panels (34-parameter FBC/Haematology, WBC/Diff, U&amp;E/Cr, LFT, Lipid Profile, Urinalysis, Widal) with automatic <code>&darr;</code>/<code>&uarr;</code> reference-range flagging and 2-column A4 laboratory reports.</li>
+  <li><strong>Two-Way External Lab Sync &amp; Double-Entry Lock:</strong> Across Emergency Bedside, IPD, OPD, and LIMS, lab dropdowns rank <strong>Hospital Laboratory Catalog (In-House)</strong> first and <strong>Data Dictionary (External Referral)</strong> second. Once an external result is entered (either by the Doctor in the clinical workspace OR by Lab staff in LIMS), it syncs immediately to both sides and displays <strong>🔒 Result Locked</strong> so it can never be entered twice.</li>
+</ul>
+
+<h3>20.6 Inpatient Ward Types, Transfers, Emergency Desk &amp; Cashier Rules</h3>
+<ul>
+  <li><strong>Configure Wards (Admin Only):</strong> Restricted to Super Admin, Admin, and Hospital Administrator. Organizes wards by <strong>Ward Type</strong> (General, Medical, Surgical, Private VIP, Paediatric, ICU, Emergency) and specific <strong>Ward Name</strong> (e.g., <code>Private Ward 1</code>, <code>Private Ward 2</code>), auto-syncing beds immediately.</li>
+  <li><strong>Atomic Ward Transfers &amp; Emergency Floor:</strong> Transferring a patient from Emergency (using live configured destination wards, ICD-10 Working Diagnosis, and Mic Dictation + Clinical Rewrite for handover notes) or between IPD wards automatically frees the source bed/trolley and allocates an available bed in the destination ward. All IPD census tables wrap cleanly on one screen with no horizontal scrolling.</li>
+  <li><strong>Cashier &amp; Registration Guardrails:</strong> Single dynamic cash drawer (<code>Drawer-01 · Main Cashier</code>) with incoming cashier handover confirmation, automatic skip/advance for ₦0.00 services, empty login fields by default, and explicit field-level validation messages during Patient Registration.</li>
+</ul>
+
+<hr />
+<h2 id="21-system-scripts-background-services-build-commands">21. System Scripts, Background Services &amp; Build Commands Reference</h2>
+<p>This reference lists every operational script in the TerkHealth360 repository — including how to keep the hospital server running silently in the background on boot, run HTTPS for LAN cameras/microphones, seed offline clinical dictionaries, and compile Desktop installers.</p>
+
+<h3>21.1 Background Server Auto-Start Scripts (Run App in Background on Boot)</h3>
+<p>Use these scripts on the dedicated Hospital Primary Server so the TerkHealth360 backend &amp; LAN web portal start automatically in the background whenever the server powers on — with no open terminal window required:</p>
+<table style="width:100%;border-collapse:collapse;font-size:9pt;margin:12px 0;">
+  <thead>
+    <tr style="background:#1e2a78;color:#ffffff;">
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">Script / Command</th>
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">OS</th>
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">Purpose &amp; How to Run</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>scripts\Install-Hospital-Server-Service.bat</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Windows</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><strong>1-Click Windows Background Service Installer.</strong> Right-click &rarr; <em>Run as Administrator</em>. Registers TerkHealth360 backend as a Windows background service that auto-starts on boot and auto-restarts on crash.</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>scripts\install-windows-server-service.ps1</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Windows (PowerShell)</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Underlying PowerShell installer invoked by the <code>.bat</code> above. Run via: <code>powershell -ExecutionPolicy Bypass -File scripts\install-windows-server-service.ps1</code>.</td>
+    </tr>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>scripts\Uninstall-Hospital-Server-Service.bat</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Windows</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Cleanly stops and removes the Windows background server service (Right-click &rarr; <em>Run as Administrator</em>).</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>./scripts/install-mac-server-service.sh</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">macOS</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Installs a macOS <code>launchd</code> background service so the hospital backend starts automatically on login/boot and stays running in the background. Run: <code>chmod +x scripts/install-mac-server-service.sh &amp;&amp; ./scripts/install-mac-server-service.sh</code>.</td>
+    </tr>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>sudo ./scripts/install-linux-server-service.sh</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Linux (Ubuntu/Debian)</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Installs and enables a Linux <code>systemd</code> unit (<code>terkhealth360.service</code>) to run the hospital backend continuously in the background with automatic restart on boot/failure.</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>scripts/Hospital-HMIS-Launcher.html</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">All OS (Browser)</td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Copy to staff desktops/tablets as a one-click LAN launcher that automatically detects and connects to the hospital primary server.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>21.2 Development, HTTPS Camera/Mic &amp; Desktop Installer Build Scripts</h3>
+<table style="width:100%;border-collapse:collapse;font-size:9pt;margin:12px 0;">
+  <thead>
+    <tr style="background:#0f766e;color:#ffffff;">
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">Command</th>
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">Folder</th>
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">What It Does</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run dev</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Starts the Node/Express API server with live hot-reload (<code>tsx watch src/server.ts</code>) on port <code>3000</code>.</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run build &amp;&amp; npm start</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Compiles TypeScript backend to <code>backend/dist/</code> and runs production server (<code>node dist/server.js</code>).</td>
+    </tr>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run dev:https</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>frontend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><strong>HTTPS Local Dev Server (port 5174).</strong> Required when accessing via Chrome on LAN tablets/laptops so browser <strong>Camera (AI Paper Folder Scan / Patient Photo)</strong> and <strong>Microphone (Voice-to-Text)</strong> work over the hospital Wi-Fi.</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run dist:win</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>frontend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Cleans old <code>dist/</code> &amp; <code>release/</code>, runs <code>prisma generate</code>, builds backend + frontend, and packages the Windows 64-bit NSIS installer (<code>.exe</code>) inside <code>frontend/release/</code>.</td>
+    </tr>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run dist:win:portable</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>frontend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Builds a standalone no-install Portable Windows <code>.exe</code> (useful if Windows Security blocks NSIS installers).</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run dist:mac</code> / <code>npm run dist:linux</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>frontend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Builds the macOS (<code>.dmg</code>) or Linux (<code>.AppImage</code> / <code>.deb</code>) desktop application with embedded backend.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>21.3 Database, Offline AI Voice &amp; Clinical Terminology Scripts</h3>
+<table style="width:100%;border-collapse:collapse;font-size:9pt;margin:12px 0;">
+  <thead>
+    <tr style="background:#312e81;color:#ffffff;">
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">Command</th>
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">Folder</th>
+      <th style="padding:8px;text-align:left;border:1px solid #cbd5e1;">What It Does</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run prisma:generate</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Regenerates the Prisma database client after pulling schema updates from GitHub (always run after <code>git pull</code>).</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run prisma:migrate</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Applies pending PostgreSQL schema migrations safely to the local database.</td>
+    </tr>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run prisma:studio</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Opens a local visual database browser (Prisma Studio) for IT administrators.</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run stt:download</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Downloads the offline <strong>Whisper Speech-to-Text</strong> AI model locally so Voice Dictation works 100% offline with zero internet.</td>
+    </tr>
+    <tr>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run seed:local</code> / <code>seed:icd10:local</code> / <code>seed:atc:local</code> / <code>seed:loinc:local</code> / <code>seed:rxnorm:local</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Seeds the hospital's offline <strong>ICD-10, ICD-11, WHO ATC, LOINC, and RxNorm</strong> clinical data dictionaries into PostgreSQL for FHIR interoperability.</td>
+    </tr>
+    <tr style="background:#f8fafc;">
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>npm run seed:facilities</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;"><code>backend/</code></td>
+      <td style="padding:8px;border:1px solid #cbd5e1;">Seeds the Nigerian Federal Hospital Registry for referral letters and external facility mapping.</td>
+    </tr>
+  </tbody>
+</table>
 <hr />
 <div style="margin-top:28px;padding:18px 22px;background:#f8fafc;border:1.5px solid #cbd5e1;border-top:4px solid #1e2a78;border-radius:12px;display:flex;align-items:center;gap:22px;flex-wrap:wrap;break-inside:avoid;page-break-inside:avoid;">
   <div style="flex:0 0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;display:flex;align-items:center;justify-content:center;">

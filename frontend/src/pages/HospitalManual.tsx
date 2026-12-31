@@ -183,6 +183,22 @@ const ROLE_SECTIONS = [
     color: '#495057',
     summary: 'Microphone access permissions, offline LAN operating rules, external drive backup recovery, and NMRS / DHIS2 reporting.',
   },
+  {
+    id: 'v110-updates',
+    anchor: '20-clinical-ward-pharmacy-lims-workforce-updates-v110',
+    label: 'v1.1.0 Clinical, Ward & Workforce Updates',
+    icon: <VerifiedUser />,
+    color: '#0f766e',
+    summary: '7-Tab Clinical Charts, Age/Weight AI Dosing, 1-Click Switch User, Smart Shift Handovers, Split-Dispensing, Locked External Labs & Ward Types.',
+  },
+  {
+    id: 'scripts-reference',
+    anchor: '21-system-scripts-background-services-build-commands',
+    label: 'Scripts, Background Services & Build Commands',
+    icon: <Computer />,
+    color: '#1e3a8a',
+    summary: 'Complete IT reference for Windows/Mac/Linux background auto-start services, HTTPS LAN camera/mic mode, Electron builds & offline AI/terminology scripts.',
+  },
 ];
 
 export const HospitalManual: React.FC<{ publicView?: boolean }> = ({ publicView = false }) => {
@@ -192,8 +208,8 @@ export const HospitalManual: React.FC<{ publicView?: boolean }> = ({ publicView 
   const pendingAnchorRef = useRef<string | null>(null);
   const navigate = useNavigate();
 
-  const pdfUrl = assetUrl('/docs/Hospital_Master_Operational_Manual.pdf?v=20261228');
-  const htmlUrl = assetUrl('/docs/manual.html?v=20261228');
+  const pdfUrl = assetUrl('/docs/Hospital_Master_Operational_Manual.pdf?v=20261231');
+  const htmlUrl = assetUrl('/docs/manual.html?v=20261231');
 
   const scrollIframeToAnchor = (anchor: string) => {
     try {
