@@ -410,6 +410,39 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
     }
     const defaultStaffId = clerkStaff?.id || 'STAFF-MIGRATION-SYSTEM';
 
+    // Ensure optional paper-chart columns exist BEFORE starting the transaction (avoids DDL locks inside tx)
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS urine_output VARCHAR(120);`).catch(() => {});
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS stool_status VARCHAR(120);`).catch(() => {});
+    await prisma.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS recorded_by_name VARCHAR(160);`).catch(() => {});
+
+    const VALID_BLOOD_GROUPS = new Set([
+      'A_POSITIVE', 'A_NEGATIVE', 'B_POSITIVE', 'B_NEGATIVE',
+      'AB_POSITIVE', 'AB_NEGATIVE', 'O_POSITIVE', 'O_NEGATIVE',
+    ]);
+    const normalizeBloodGroupEnum = (raw?: string | null): string | null => {
+      if (!raw) return null;
+      const s = String(raw).toUpperCase().trim().replace(/\s+/g, '_');
+      if (VALID_BLOOD_GROUPS.has(s)) return s;
+      const map: Record<string, string> = {
+        'A+': 'A_POSITIVE', 'A_POS': 'A_POSITIVE', 'A': 'A_POSITIVE',
+        'A-': 'A_NEGATIVE', 'A_NEG': 'A_NEGATIVE',
+        'B+': 'B_POSITIVE', 'B_POS': 'B_POSITIVE', 'B': 'B_POSITIVE',
+        'B-': 'B_NEGATIVE', 'B_NEG': 'B_NEGATIVE',
+        'AB+': 'AB_POSITIVE', 'AB_POS': 'AB_POSITIVE', 'AB': 'AB_POSITIVE',
+        'AB-': 'AB_NEGATIVE', 'AB_NEG': 'AB_NEGATIVE',
+        'O+': 'O_POSITIVE', 'O_POS': 'O_POSITIVE', 'O': 'O_POSITIVE',
+        'O-': 'O_NEGATIVE', 'O_NEG': 'O_NEGATIVE',
+      };
+      return map[s] || null;
+    };
+    const safeBloodGroup = normalizeBloodGroupEnum(patient?.bloodGroup);
+    const cleanNin = patient?.nin && String(patient.nin).trim().length > 0 ? String(patient.nin).trim() : null;
+    let safeNin: string | null = cleanNin;
+    if (safeNin) {
+      const existingNin = await prisma.patient.findFirst({ where: { nin: safeNin }, select: { id: true } }).catch(() => null);
+      if (existingNin && existingNin.id !== existingPatientId) safeNin = null;
+    }
+
     const result = await prisma.$transaction(async (tx) => {
       let targetPatient: any = null;
       let familyAccountResult: any = null;
@@ -432,7 +465,7 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
               data: {
                 status: isDeceasedPatient ? 'DECEASED' : targetPatient.status,
                 isActive: isDeceasedPatient ? false : targetPatient.isActive,
-                bloodGroup: patient.bloodGroup ? (patient.bloodGroup as any) : targetPatient.bloodGroup,
+                bloodGroup: (safeBloodGroup || targetPatient.bloodGroup) as any,
                 genotype: patient.genotype || targetPatient.genotype,
                 maritalStatus: patient.maritalStatus ? (patient.maritalStatus as any) : targetPatient.maritalStatus,
                 occupation: patient.occupation || targetPatient.occupation,
@@ -452,7 +485,14 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
         }
 
         if (!targetPatient) {
-          let finalPatientNumber = patient.patientNumber || patient.folderNumber || `FFH-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
+          const sanitizeFolderId = (val: any) =>
+            String(val || '')
+              .replace(/[^A-Za-z0-9-]/g, '')
+              .replace(/-+/g, '-')
+              .replace(/^-|-$/g, '')
+              .toUpperCase();
+          const rawCandidateNum = patient.patientNumber || patient.folderNumber || '';
+          let finalPatientNumber = sanitizeFolderId(rawCandidateNum) || `FFH-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
           const existingWithNum = await tx.patient.findUnique({ where: { patientNumber: finalPatientNumber } });
           if (existingWithNum) {
             finalPatientNumber = `${finalPatientNumber}-MIG${Math.floor(100 + Math.random() * 900)}`;
@@ -485,7 +525,7 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
               birthDate: isNaN(parsedDob.getTime()) ? new Date('1990-01-01') : parsedDob,
               gender: (['MALE', 'FEMALE', 'OTHER', 'UNKNOWN'].includes(patient.gender) ? patient.gender : 'MALE') as any,
               maritalStatus: (['SINGLE', 'MARRIED', 'DIVORCED', 'WIDOWED', 'SEPARATED'].includes(patient.maritalStatus as string) ? patient.maritalStatus : 'MARRIED') as any,
-              bloodGroup: patient.bloodGroup as any,
+              bloodGroup: safeBloodGroup as any,
               genotype: patient.genotype || 'AA',
               nationality: 'Nigerian',
               stateOfOrigin: patient.stateOfOrigin || null,
@@ -493,7 +533,7 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
               occupation: patient.occupation || null,
               religion: patient.religion || null,
               spokenLanguage: patient.spokenLanguage || 'English',
-              nin: patient.nin || null,
+              nin: safeNin,
               status: isDeceasedPatient ? 'DECEASED' : (patient.status || 'ACTIVE'),
               isActive: !isDeceasedPatient,
               nokName: patient.nokName || null,
@@ -545,7 +585,11 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
       // Handle Family Account Linking / Auto-Creation
       let familyAccountResult = null;
       if (patient.familyNumber) {
-        const cleanFan = patient.familyNumber.trim().replace(/^family\s*/i, '');
+        const cleanFan = String(patient.familyNumber)
+          .replace(/family\s*/i, '')
+          .replace(/^FAN[-_\s]*/i, '')
+          .replace(/[^A-Za-z0-9]/g, '')
+          .trim();
         if (cleanFan) {
           const possibleFans = [
             cleanFan,
@@ -789,9 +833,6 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
           });
           // Persist Urine, Stool, and Sign from scanned Vital Signs sheet
           if ((v as any).urineOutput || (v as any).stoolStatus || (v as any).signedBy) {
-            await tx.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS urine_output VARCHAR(120);`).catch(() => {});
-            await tx.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS stool_status VARCHAR(120);`).catch(() => {});
-            await tx.$executeRawUnsafe(`ALTER TABLE triage_records ADD COLUMN IF NOT EXISTS recorded_by_name VARCHAR(160);`).catch(() => {});
             await tx.$executeRawUnsafe(
               `UPDATE triage_records SET urine_output = $1, stool_status = $2, recorded_by_name = $3 WHERE id = $4`,
               (v as any).urineOutput ? String((v as any).urineOutput).trim() : null,
@@ -853,20 +894,25 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
 
           if (!medItem) {
             const shortCode = cleanDrugSearch.replace(/[^a-zA-Z]/g, '').slice(0, 4).toUpperCase() || 'MED';
-            const itemCode = dictMed.dataDictionaryCode || `MED-${shortCode}-${Math.floor(100 + Math.random() * 900)}`;
-            medItem = await tx.pharmacyInventoryItem.create({
-              data: {
-                itemCode,
-                genericName: genericDrugName,
-                brandName: p.medicationName || genericDrugName,
-                classification: drugRoute === 'IV' ? 'Injectables / Infusions' : 'General Pharmacy',
-                dosageForm: drugRoute === 'IV' ? 'IV Fluid/Vial' : drugRoute === 'IM' ? 'Injectable' : drugRoute === 'SC' ? 'Pre-filled Syringe' : 'Tablet/Capsule',
-                strength: p.dosage || 'Standard',
-                price: 500,
-                unitOfMeasure: 'Unit',
-                isActive: true
-              }
-            });
+            let itemCode = dictMed.dataDictionaryCode || `MED-${shortCode}-${Math.floor(100 + Math.random() * 900)}`;
+            const existingByCode = await tx.pharmacyInventoryItem.findUnique({ where: { itemCode } }).catch(() => null);
+            if (existingByCode) {
+              medItem = existingByCode;
+            } else {
+              medItem = await tx.pharmacyInventoryItem.create({
+                data: {
+                  itemCode,
+                  genericName: genericDrugName,
+                  brandName: p.medicationName || genericDrugName,
+                  classification: drugRoute === 'IV' ? 'Injectables / Infusions' : 'General Pharmacy',
+                  dosageForm: drugRoute === 'IV' ? 'IV Fluid/Vial' : drugRoute === 'IM' ? 'Injectable' : drugRoute === 'SC' ? 'Pre-filled Syringe' : 'Tablet/Capsule',
+                  strength: p.dosage || 'Standard',
+                  price: 500,
+                  unitOfMeasure: 'Unit',
+                  isActive: true
+                }
+              });
+            }
           }
 
           // 2. Create Pharmacy Prescription
@@ -987,20 +1033,25 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
           if (!testCatalog) {
             const shortCode = testName.replace(/[^a-zA-Z]/g, '').slice(0, 4).toUpperCase() || 'LAB';
             const testCode = dictLookup.dataDictionaryCode || `LAB-${shortCode}-${Math.floor(100 + Math.random() * 900)}`;
-            testCatalog = await tx.labTestCatalog.create({
-              data: {
-                testCode,
-                testName,
-                category,
-                specimenType,
-                unit,
-                referenceRange,
-                loincCode,
-                price: 0,
-                turnaroundHours: 24,
-                isActive: true
-              }
-            });
+            const existingLabByCode = await tx.labTestCatalog.findUnique({ where: { testCode } }).catch(() => null);
+            if (existingLabByCode) {
+              testCatalog = existingLabByCode;
+            } else {
+              testCatalog = await tx.labTestCatalog.create({
+                data: {
+                  testCode,
+                  testName,
+                  category,
+                  specimenType,
+                  unit,
+                  referenceRange,
+                  loincCode,
+                  price: 0,
+                  turnaroundHours: 24,
+                  isActive: true
+                }
+              });
+            }
           }
 
           // 2. Create LabOrder (Status COMPLETED)
@@ -1838,7 +1889,7 @@ router.post('/commit-migration', authMiddleware, superAdminGuard, async (req: an
         surgicalConsentsCreated: createdSurgicalConsents.length,
         scannedPagesArchived: createdAttachments.length
       };
-    });
+    }, { maxWait: 15000, timeout: 60000 });
 
     // Persist scanned Faith Foundation Clinical Charts (Fluid, Sugar, Insulin, Oxygen, Treatment, Referral)
     let migratedChartsCounts = { fluidCharts: 0, sugarCharts: 0, insulinCharts: 0, oxygenCharts: 0, treatmentCharts: 0, referralLetters: 0 };

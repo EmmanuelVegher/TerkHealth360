@@ -642,6 +642,8 @@ export default function RecordMigration({
   const [isPortraitView, setIsPortraitView] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight >= window.innerWidth : true
   );
+  const [cameraFitMode, setCameraFitMode] = useState<'contain' | 'cover'>('contain');
+  const [cameraNaturalAspect, setCameraNaturalAspect] = useState<number | null>(null);
 
   // Scanned Pages Batch & Next Snap Selector
   const [nextSnapFormType, setNextSnapFormType] = useState<FormTypeOption>('AUTO_DETECT');
@@ -714,6 +716,21 @@ export default function RecordMigration({
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [recentMigrations, setRecentMigrations] = useState<any[]>([]);
 
+  // Helpers to strip commas and all special characters from Family Folder Numbers & MRNs
+  const cleanFamilyNumber = (raw?: string | null) =>
+    String(raw || '')
+      .replace(/family\s*/i, '')
+      .replace(/^FAN[-_\s]*/i, '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .trim();
+
+  const cleanPatientNumber = (raw?: string | null) =>
+    String(raw || '')
+      .replace(/[^A-Za-z0-9-]/g, '')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .toUpperCase();
+
   // Helper to hydrate all React state fields from a merged extraction snapshot (used after every batch & on checkpoint restore)
   const applyExtractedSnapshot = (snap: {
     mergedPatient: any;
@@ -724,7 +741,16 @@ export default function RecordMigration({
     aiNotesParts: string[];
   }) => {
     const m = snap.merged || {};
-    if (snap.mergedPatient) setPatientData(snap.mergedPatient);
+    if (snap.mergedPatient) {
+      const sanitizedFan = cleanFamilyNumber(snap.mergedPatient.familyNumber);
+      const sanitizedMrn = cleanPatientNumber(snap.mergedPatient.patientNumber || snap.mergedPatient.folderNumber);
+      setPatientData({
+        ...snap.mergedPatient,
+        familyNumber: sanitizedFan || undefined,
+        patientNumber: sanitizedMrn || (sanitizedFan ? `FFH-${sanitizedFan}-1` : snap.mergedPatient.patientNumber),
+        folderNumber: sanitizedMrn || (sanitizedFan ? `FFH-${sanitizedFan}-1` : snap.mergedPatient.folderNumber),
+      });
+    }
     setVitalsList(m.vitals || []);
     setEncountersList(m.encounters || []);
     setDischargeList(m.dischargeSummaries || []);
@@ -975,7 +1001,7 @@ export default function RecordMigration({
         const videoDevs = devices.filter(d => d.kind === 'videoinput');
         setCameraDevices(videoDevs);
       }
-    } catch {}
+    } catch { }
   };
 
   const fetchStatsAndHistory = async () => {
@@ -985,7 +1011,7 @@ export default function RecordMigration({
         setStats(res.data.stats || { totalScannedPagesArchived: 0, estimatedMigratedFolders: 0, totalHospitalPatients: 0 });
         setRecentMigrations(res.data.recentMigrations || []);
       }
-    } catch {}
+    } catch { }
   };
 
   const startCamera = async (mode: 'environment' | 'user' = facingMode, deviceId?: string) => {
@@ -1028,32 +1054,43 @@ export default function RecordMigration({
 
       let mediaStream: MediaStream | null = null;
       const targetDeviceId = deviceId || selectedDeviceId;
-      // Use native 4:3 photo-sensor aspect ratio (1200x1600 portrait / 1600x1200 landscape)
-      // instead of 16:9 video mode, which prevents Android/tablet Chrome from digitally cropping/zooming the camera!
+      // Request uncropped native 4:3/3:4 photo-sensor frame (matching screen orientation)
+      // so mobile Chrome does not digitally zoom or crop into 16:9 video mode.
       const portrait = typeof window !== 'undefined' && window.innerHeight >= window.innerWidth;
       const idealWidth = portrait ? 1200 : 1600;
       const idealHeight = portrait ? 1600 : 1200;
+      const idealAspect = portrait ? 3 / 4 : 4 / 3;
 
       if (targetDeviceId) {
         try {
           mediaStream = await getStream({
-            video: { deviceId: { exact: targetDeviceId }, width: { ideal: idealWidth }, height: { ideal: idealHeight } }
+            video: {
+              deviceId: { exact: targetDeviceId },
+              aspectRatio: { ideal: idealAspect },
+              width: { ideal: idealWidth },
+              height: { ideal: idealHeight },
+            }
           });
         } catch {
           try {
             mediaStream = await getStream({
               video: { deviceId: targetDeviceId }
             });
-          } catch {}
+          } catch { }
         }
       }
 
       if (!mediaStream) {
         try {
           mediaStream = await getStream({
-            video: { facingMode: { ideal: mode }, width: { ideal: idealWidth }, height: { ideal: idealHeight } }
+            video: {
+              facingMode: { ideal: mode },
+              aspectRatio: { ideal: idealAspect },
+              width: { ideal: idealWidth },
+              height: { ideal: idealHeight },
+            }
           });
-        } catch {}
+        } catch { }
       }
 
       if (!mediaStream) {
@@ -1061,7 +1098,7 @@ export default function RecordMigration({
           mediaStream = await getStream({
             video: { facingMode: { ideal: mode } }
           });
-        } catch {}
+        } catch { }
       }
 
       if (!mediaStream) {
@@ -1075,7 +1112,7 @@ export default function RecordMigration({
         if (caps?.zoom && typeof caps.zoom.min === 'number') {
           await videoTrack.applyConstraints({ advanced: [{ zoom: caps.zoom.min } as any] });
         }
-      } catch {}
+      } catch { }
 
       setStream(mediaStream);
       setCameraActive(true);
@@ -1180,7 +1217,7 @@ export default function RecordMigration({
     // Visual shutter flash + subtle haptic feedback on mobile/tablet
     setShutterFlash(true);
     setTimeout(() => setShutterFlash(false), 140);
-    try { (navigator as any).vibrate?.(35); } catch {}
+    try { (navigator as any).vibrate?.(35); } catch { }
 
     setPages(prev => {
       const { formType, label } = getDefaultFormTypeAndLabel(prev.length, nextSnapFormType);
@@ -1843,8 +1880,21 @@ export default function RecordMigration({
 
     setIsCommitting(true);
     try {
+      const sanitizedPatientPayload = patientData
+        ? (() => {
+            const fan = cleanFamilyNumber(patientData.familyNumber);
+            const mrn = cleanPatientNumber(patientData.patientNumber || patientData.folderNumber);
+            return {
+              ...patientData,
+              familyNumber: fan || undefined,
+              patientNumber: mrn || (fan ? `FFH-${fan}-1` : ''),
+              folderNumber: mrn || (fan ? `FFH-${fan}-1` : ''),
+            };
+          })()
+        : patientData;
+
       const payload = {
-        patient: patientData,
+        patient: sanitizedPatientPayload,
         vitals: vitalsList,
         encounters: encountersList,
         dischargeSummaries: dischargeList,
@@ -1894,7 +1944,8 @@ export default function RecordMigration({
       enqueueSnackbar(res.data.message || '🎉 Records successfully digitized and saved to hospital database & ledger!', { variant: 'success' });
     } catch (err: any) {
       console.error('Commit error:', err);
-      enqueueSnackbar(err.message || 'Failed to commit migration to database.', { variant: 'error' });
+      const serverMsg = err?.response?.data?.message || err?.response?.data?.error || err.message || 'Failed to commit migration to database.';
+      enqueueSnackbar(serverMsg, { variant: 'error' });
     } finally {
       setIsCommitting(false);
     }
@@ -2282,13 +2333,19 @@ export default function RecordMigration({
             touchAction: 'none',
           }}
         >
-          {/* Live Full-Screen Camera Video */}
+          {/* Live Full-Screen Camera Video — defaults to unzoomed 'contain' so 100% of the page stays visible (WYSIWYG) */}
           <video
             ref={(el) => {
               videoRef.current = el;
               if (el && stream && el.srcObject !== stream) {
                 el.srcObject = stream;
-                el.play().catch(() => {});
+                el.play().catch(() => { });
+              }
+            }}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.videoWidth > 0 && v.videoHeight > 0) {
+                setCameraNaturalAspect(v.videoWidth / v.videoHeight);
               }
             }}
             autoPlay
@@ -2299,7 +2356,7 @@ export default function RecordMigration({
               inset: 0,
               width: '100%',
               height: '100%',
-              objectFit: 'cover',
+              objectFit: cameraFitMode,
               backgroundColor: '#000',
             }}
           />
@@ -2371,6 +2428,14 @@ export default function RecordMigration({
               <Button
                 size="small"
                 variant="outlined"
+                onClick={() => setCameraFitMode(m => (m === 'contain' ? 'cover' : 'contain'))}
+                sx={{ color: '#fff', bgcolor: 'rgba(0,0,0,0.35)', borderColor: 'rgba(255,255,255,0.55)', textTransform: 'none', fontWeight: 700, whiteSpace: 'nowrap', fontSize: { xs: '0.7rem', sm: '0.8rem' }, px: { xs: 0.9, sm: 1.4 }, minWidth: 0 }}
+              >
+                {cameraFitMode === 'contain' ? '1× Full' : 'Fill'}
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
                 onClick={() => {
                   const next = facingMode === 'environment' ? 'user' : 'environment';
                   setFacingMode(next);
@@ -2391,7 +2456,7 @@ export default function RecordMigration({
             </Stack>
           </Box>
 
-          {/* Center Document Alignment Border Frame (Tap anywhere inside frame to snap fast!) */}
+          {/* Center Document Alignment Border Frame — matches real video aspect ratio so it never extends into black bars */}
           <Box
             onClick={handleCapturePhoto}
             sx={{
@@ -2401,35 +2466,37 @@ export default function RecordMigration({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              p: { xs: 2, sm: 3 },
+              p: { xs: 1.5, sm: 3 },
               cursor: 'pointer',
+              overflow: 'hidden',
             }}
           >
             <Box
               sx={{
                 position: 'relative',
-                width: isPortraitView ? '88%' : '62%',
-                maxWidth: isPortraitView ? 520 : 760,
-                height: isPortraitView ? '82%' : '88%',
-                border: '2px dashed rgba(52, 211, 153, 0.85)',
+                width: cameraFitMode === 'contain' && cameraNaturalAspect && cameraNaturalAspect > 1 ? '94%' : isPortraitView ? '88%' : '66%',
+                maxWidth: isPortraitView ? 540 : 820,
+                maxHeight: '94%',
+                aspectRatio: cameraFitMode === 'contain' && cameraNaturalAspect ? `${cameraNaturalAspect}` : isPortraitView ? '3 / 4' : '4 / 3',
+                border: '2px dashed rgba(52, 211, 153, 0.9)',
                 borderRadius: 2,
-                boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.42)',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
+                pointerEvents: 'none',
               }}
             >
               {/* 4 Glowing Corner Brackets */}
-              <Box sx={{ position: 'absolute', top: -3, left: -3, width: 32, height: 32, borderTop: '5px solid #34d399', borderLeft: '5px solid #34d399', borderTopLeftRadius: 6 }} />
-              <Box sx={{ position: 'absolute', top: -3, right: -3, width: 32, height: 32, borderTop: '5px solid #34d399', borderRight: '5px solid #34d399', borderTopRightRadius: 6 }} />
-              <Box sx={{ position: 'absolute', bottom: -3, left: -3, width: 32, height: 32, borderBottom: '5px solid #34d399', borderLeft: '5px solid #34d399', borderBottomLeftRadius: 6 }} />
-              <Box sx={{ position: 'absolute', bottom: -3, right: -3, width: 32, height: 32, borderBottom: '5px solid #34d399', borderRight: '5px solid #34d399', borderBottomRightRadius: 6 }} />
+              <Box sx={{ position: 'absolute', top: -3, left: -3, width: 28, height: 28, borderTop: '4px solid #34d399', borderLeft: '4px solid #34d399', borderTopLeftRadius: 6 }} />
+              <Box sx={{ position: 'absolute', top: -3, right: -3, width: 28, height: 28, borderTop: '4px solid #34d399', borderRight: '4px solid #34d399', borderTopRightRadius: 6 }} />
+              <Box sx={{ position: 'absolute', bottom: -3, left: -3, width: 28, height: 28, borderBottom: '4px solid #34d399', borderLeft: '4px solid #34d399', borderBottomLeftRadius: 6 }} />
+              <Box sx={{ position: 'absolute', bottom: -3, right: -3, width: 28, height: 28, borderBottom: '4px solid #34d399', borderRight: '4px solid #34d399', borderBottomRightRadius: 6 }} />
 
-              <Box sx={{ textAlign: 'center', mt: 1.5 }}>
+              <Box sx={{ textAlign: 'center', mt: 1.25 }}>
                 <Chip
-                  label={autoSnapEnabled ? `Hands-Free Auto-Snap in ${autoSnapCountdown}s · Flip Page` : 'Align Sheet Inside Border · Tap Anywhere to Snap'}
+                  label={autoSnapEnabled ? `Hands-Free Auto-Snap in ${autoSnapCountdown}s · Flip Page` : 'Align Sheet Inside Frame · Tap Anywhere to Snap'}
                   size="small"
-                  sx={{ bgcolor: 'rgba(15,23,42,0.82)', color: autoSnapEnabled ? '#fde68a' : '#a7f3d0', fontWeight: 700, fontSize: '0.75rem' }}
+                  sx={{ bgcolor: 'rgba(15,23,42,0.8)', color: autoSnapEnabled ? '#fde68a' : '#a7f3d0', fontWeight: 700, fontSize: '0.72rem' }}
                 />
               </Box>
             </Box>
@@ -2558,7 +2625,7 @@ export default function RecordMigration({
             size="small"
             variant="outlined"
             onClick={() => {
-              if (extractionError) navigator.clipboard?.writeText(extractionError).catch(() => {});
+              if (extractionError) navigator.clipboard?.writeText(extractionError).catch(() => { });
               enqueueSnackbar('Error report copied to clipboard.', { variant: 'info' });
             }}
             sx={{ textTransform: 'none', fontWeight: 700 }}
@@ -3040,8 +3107,8 @@ export default function RecordMigration({
                     {isExtracting
                       ? extractionStep || 'Extracting Mapped Folder...'
                       : isResuming
-                      ? `▶ Resume Extraction (${leftCount} of ${pages.length} Pages Left)`
-                      : `Extract ${pages.length} Mapped Page(s) with AI`}
+                        ? `▶ Resume Extraction (${leftCount} of ${pages.length} Pages Left)`
+                        : `Extract ${pages.length} Mapped Page(s) with AI`}
                   </Button>
                 );
               })()}
@@ -3869,17 +3936,16 @@ export default function RecordMigration({
                           label="Family Number (e.g. 12676)"
                           value={patientData.familyNumber || ''}
                           onChange={(e) => {
-                            const rawVal = e.target.value;
-                            const cleanFan = rawVal.replace(/family\s*/i, '').replace(/^FAN-/i, '').trim();
+                            const cleanFan = cleanFamilyNumber(e.target.value);
                             const rel = patientData.familyRelationship || 'HEAD';
                             const seq = rel === 'SPOUSE' ? '2' : rel === 'CHILD' || rel === 'MEMBER' ? '3' : '1';
-                            const currentMrn = patientData.patientNumber || '';
-                            const isGenericOrFanMrn = !currentMrn || currentMrn.startsWith('FFH-2026-') || currentMrn.startsWith('FFH-2025-') || /^FFH-\d+-\d+$/.test(currentMrn);
+                            const currentMrn = cleanPatientNumber(patientData.patientNumber);
+                            const isGenericOrFanMrn = !currentMrn || currentMrn.startsWith('FFH-2026-') || currentMrn.startsWith('FFH-2025-') || /^FFH-[A-Z0-9]+-\d+$/.test(currentMrn);
 
                             const newMrn = cleanFan && isGenericOrFanMrn ? `FFH-${cleanFan}-${seq}` : currentMrn;
                             setPatientData({
                               ...patientData,
-                              familyNumber: rawVal,
+                              familyNumber: cleanFan,
                               patientNumber: newMrn,
                               folderNumber: newMrn
                             });
@@ -3897,7 +3963,10 @@ export default function RecordMigration({
                           size="small"
                           label="Individual Patient Number (MRN)"
                           value={patientData.patientNumber || patientData.folderNumber || ''}
-                          onChange={(e) => setPatientData({ ...patientData, patientNumber: e.target.value, folderNumber: e.target.value })}
+                          onChange={(e) => {
+                            const cleanMrn = cleanPatientNumber(e.target.value);
+                            setPatientData({ ...patientData, patientNumber: cleanMrn, folderNumber: cleanMrn });
+                          }}
                           InputProps={{
                             startAdornment: <InputAdornment position="start"><FolderSpecial color="action" /></InputAdornment>,
                             endAdornment: patientData.familyNumber ? (
@@ -3906,12 +3975,12 @@ export default function RecordMigration({
                                   size="small"
                                   variant="text"
                                   onClick={() => {
-                                    const cleanFan = (patientData.familyNumber || '').replace(/family\s*/i, '').replace(/^FAN-/i, '').trim();
+                                    const cleanFan = cleanFamilyNumber(patientData.familyNumber);
                                     const rel = patientData.familyRelationship || 'HEAD';
                                     const seq = rel === 'SPOUSE' ? '2' : rel === 'CHILD' || rel === 'MEMBER' ? '3' : '1';
                                     if (cleanFan) {
                                       const newMrn = `FFH-${cleanFan}-${seq}`;
-                                      setPatientData({ ...patientData, patientNumber: newMrn, folderNumber: newMrn });
+                                      setPatientData({ ...patientData, familyNumber: cleanFan, patientNumber: newMrn, folderNumber: newMrn });
                                       enqueueSnackbar(`MRN synced to Family Folder: ${newMrn}`, { variant: 'info' });
                                     }
                                   }}
@@ -5382,10 +5451,10 @@ export default function RecordMigration({
                           lab.interpretation === 'NORMAL' || lab.interpretation === 'NEGATIVE'
                             ? 'success'
                             : lab.interpretation === 'ABNORMAL' || lab.interpretation === 'POSITIVE'
-                            ? 'warning'
-                            : lab.interpretation === 'CRITICAL_HIGH' || lab.interpretation === 'CRITICAL_LOW'
-                            ? 'error'
-                            : 'default';
+                              ? 'warning'
+                              : lab.interpretation === 'CRITICAL_HIGH' || lab.interpretation === 'CRITICAL_LOW'
+                                ? 'error'
+                                : 'default';
 
                         return (
                           <Paper

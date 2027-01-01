@@ -2548,7 +2548,12 @@ function sanitizeAndNormalizeExtractedData(raw: any, options?: FolderExtractionO
 
   let familyNum = patientRaw.familyNumber || '';
   if (familyNum) {
-    familyNum = familyNum.replace(/family\s*/i, '').trim();
+    // Strip "family", "FAN-", commas, spaces, slashes, dots and all special characters
+    familyNum = String(familyNum)
+      .replace(/family\s*/i, '')
+      .replace(/^FAN[-_\s]*/i, '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .trim();
   }
 
   // Name normalization & smart splitting for Nigerian folder formats (e.g. "Ameh Samson Omeje")
@@ -2579,14 +2584,22 @@ function sanitizeAndNormalizeExtractedData(raw: any, options?: FolderExtractionO
     }
   }
 
-  // Patient Number rule: If family number exists, ALWAYS generate FFH-<familyNum>-1
+  // Helper to strip commas and all special characters from MRN / folder numbers (keeping only letters, digits, hyphens)
+  const sanitizeFolderId = (val: string) =>
+    String(val || '')
+      .replace(/[^A-Za-z0-9-]/g, '')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .toUpperCase();
+
+  // Patient Number rule: If family number exists, ALWAYS generate FFH-<cleanFamilyNum>-1
   let generatedPatientNumber = '';
   if (familyNum) {
     generatedPatientNumber = `FFH-${familyNum}-1`;
   } else if (patientRaw.patientNumber && !patientRaw.patientNumber.startsWith('FFH-2026-')) {
-    generatedPatientNumber = patientRaw.patientNumber;
+    generatedPatientNumber = sanitizeFolderId(patientRaw.patientNumber);
   } else if (patientRaw.folderNumber && !patientRaw.folderNumber.startsWith('FFH-2026-')) {
-    generatedPatientNumber = patientRaw.folderNumber;
+    generatedPatientNumber = sanitizeFolderId(patientRaw.folderNumber);
   } else {
     generatedPatientNumber = `FFH-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
   }
