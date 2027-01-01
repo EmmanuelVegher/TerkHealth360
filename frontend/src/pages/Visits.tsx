@@ -173,6 +173,34 @@ const Visits = () => {
   const [patientOptions, setPatientOptions] = useState<PatientOption[]>([]);
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [selectedPatient, setSelectedPatient] = useState<PatientOption | null>(null);
+  const [upcomingSpecialistAppts, setUpcomingSpecialistAppts] = useState<any[]>([]);
+  const [loadingSpecialistAppts, setLoadingSpecialistAppts] = useState(false);
+  const [activeSpecialistApptId, setActiveSpecialistApptId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedPatient?.id) {
+      setUpcomingSpecialistAppts([]);
+      setActiveSpecialistApptId(null);
+      return;
+    }
+    let active = true;
+    setLoadingSpecialistAppts(true);
+    api
+      .get(`/appointments/patient/${selectedPatient.id}/upcoming-specialist`)
+      .then((res) => {
+        if (!active) return;
+        setUpcomingSpecialistAppts(res.data?.appointments || []);
+      })
+      .catch(() => {
+        if (active) setUpcomingSpecialistAppts([]);
+      })
+      .finally(() => {
+        if (active) setLoadingSpecialistAppts(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedPatient?.id]);
   const [visitType, setVisitType] = useState('OUTPATIENT');
   const [selectedServiceId, setSelectedServiceId] = useState('');
   const [chiefComplaint, setChiefComplaint] = useState('');
@@ -481,9 +509,14 @@ const Visits = () => {
         priority: triagePriority,
         priorityReason: priorityReason || null,
       });
+      if (activeSpecialistApptId) {
+        await api.post(`/appointments/${activeSpecialistApptId}/specialist-checkin`).catch(() => {});
+      }
       enqueueSnackbar(isPhysioCheckin ? `Patient checked in to Physiotherapy! (${physioWallet?.sessionsRemaining > 0 ? 'Prepaid credit active' : `${physioSessionCount} sessions credited & billed`})` : 'Patient checked in successfully! Workflow started.', { variant: 'success' });
       setOpenCheckin(false);
       setSelectedPatient(null);
+      setUpcomingSpecialistAppts([]);
+      setActiveSpecialistApptId(null);
       setVisitType('OUTPATIENT');
       setSelectedServiceId('');
       setChiefComplaint('');
@@ -1007,6 +1040,85 @@ const Visits = () => {
                   />
                 )}
               />
+
+              {/* Booked Specialist Clinic Appointment Alert for Medical Records */}
+              {loadingSpecialistAppts && (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1 }}>
+                  <CircularProgress size={14} />
+                  <Typography variant="caption" color="text.secondary">Checking booked Specialist Clinic appointments...</Typography>
+                </Box>
+              )}
+              {!loadingSpecialistAppts && upcomingSpecialistAppts.length > 0 && (
+                <Stack spacing={1}>
+                  {upcomingSpecialistAppts.slice(0, 2).map((appt: any) => {
+                    const isApplied = activeSpecialistApptId === appt.id;
+                    const dateStr = new Date(appt.start).toLocaleDateString('en-GB', {
+                      weekday: 'short',
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    });
+                    const timeStr = new Date(appt.start).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+                    return (
+                      <Box
+                        key={appt.id}
+                        sx={{
+                          p: 1.5,
+                          borderRadius: '14px',
+                          bgcolor: appt.isToday ? '#eff6ff' : '#fffbeb',
+                          border: `2px solid ${appt.isToday ? '#2563eb' : '#d97706'}`,
+                        }}
+                      >
+                        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', sm: 'center' }} spacing={1}>
+                          <Box>
+                            <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                              <Typography variant="caption" fontWeight={900} sx={{ color: appt.isToday ? '#1e3a8a' : '#92400e', letterSpacing: '0.04em' }}>
+                                📅 BOOKED SPECIALIST CLINIC APPOINTMENT
+                              </Typography>
+                              <Chip
+                                size="small"
+                                label={appt.isToday ? 'TODAY — CLINIC DAY' : appt.daysDiff > 0 ? `In ${appt.daysDiff} day(s) — Wrong Day` : `${Math.abs(appt.daysDiff)} day(s) ago`}
+                                color={appt.isToday ? 'primary' : 'warning'}
+                                sx={{ fontWeight: 800, fontSize: '0.66rem', height: 20 }}
+                              />
+                            </Stack>
+                            <Typography variant="body2" fontWeight={900} sx={{ mt: 0.4, color: '#0f172a' }}>
+                              {appt.clinicName} ({appt.departmentLabel})
+                            </Typography>
+                            <Typography variant="caption" display="block" sx={{ color: '#334155', fontWeight: 600 }}>
+                              Specialist: <strong>{appt.specialistDoctorName}</strong> • Date: <strong>{dateStr} at {timeStr}</strong>
+                            </Typography>
+                            <Typography variant="caption" display="block" sx={{ color: '#475569' }}>
+                              Referred by: {appt.referringDoctorName}{appt.diagnosis ? ` — Reason: ${appt.diagnosis}` : ''}
+                            </Typography>
+                          </Box>
+                          <Button
+                            size="small"
+                            variant={isApplied ? 'outlined' : 'contained'}
+                            color={isApplied ? 'success' : 'primary'}
+                            onClick={() => {
+                              setActiveSpecialistApptId(appt.id);
+                              setVisitType('OUTPATIENT');
+                              const specSvc = consultationServices.find((s: any) =>
+                                String(s.name || '').toLowerCase().includes('specialist') ||
+                                String(s.name || '').toLowerCase().includes('consultant')
+                              );
+                              if (specSvc) setSelectedServiceId(specSvc.id);
+                              setChiefComplaint(
+                                `[SPECIALIST: ${appt.clinicName} | ${appt.specialistDoctorName}] ${appt.diagnosis || 'Scheduled Specialist Clinic Review'}`
+                              );
+                              enqueueSnackbar(`Applied ${appt.clinicName} (${appt.specialistDoctorName}) to check-in!`, { variant: 'info' });
+                            }}
+                            sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2, whiteSpace: 'nowrap', flexShrink: 0 }}
+                          >
+                            {isApplied ? '✓ Applied to Check-In' : `Check In to ${appt.clinicName.split(' ')[0]} Clinic`}
+                          </Button>
+                        </Stack>
+                      </Box>
+                    );
+                  })}
+                </Stack>
+              )}
 
               {selectedPatient && (String(selectedPatient.status || 'ACTIVE').toUpperCase() !== 'ACTIVE' || selectedPatient.isActive === false) && (() => {
                 const st = String(selectedPatient.status || 'INACTIVE').toUpperCase();

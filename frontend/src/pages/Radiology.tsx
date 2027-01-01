@@ -734,6 +734,9 @@ export default function Radiology() {
 
   // Dedicated Ultrasound Scanning Suite states
   const [selectedUsOrder, setSelectedUsOrder] = useState<RadiologyOrder | null>(null);
+  const [obsUsDialogOpen, setObsUsDialogOpen] = useState(false);
+  const [obsUsPatientId, setObsUsPatientId] = useState('');
+  const [obsUsSubmitting, setObsUsSubmitting] = useState(false);
   const [usProbePreset, setUsProbePreset] = useState<'ABDOMEN' | 'OBSTETRIC' | 'PELVIC_TVS' | 'RENAL_KUB' | 'THYROID_SMALL' | 'DOPPLER'>('ABDOMEN');
   const [usTransducer, setUsTransducer] = useState<string>('CONVEX_3_5');
   const [usColorDoppler, setUsColorDoppler] = useState<boolean>(false);
@@ -3247,7 +3250,25 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
             </Typography>
           </Box>
 
-          <Stack direction="row" spacing={1} flexWrap="wrap">
+          <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
+            <Button
+              variant="contained"
+              size="small"
+              startIcon={<Add />}
+              onClick={() => {
+                setObsUsPatientId(activeUsOrder?.patientId || '');
+                setObsUsDialogOpen(true);
+              }}
+              sx={{
+                bgcolor: '#ae3ec9',
+                '&:hover': { bgcolor: '#9c36b5' },
+                fontWeight: 800,
+                textTransform: 'none',
+                borderRadius: 2,
+              }}
+            >
+              Record Obstetric Ultrasound (ANC)
+            </Button>
             <TextField
               select
               size="small"
@@ -7252,6 +7273,113 @@ const FALLBACK_RADIOLOGY_DICTIONARY = [
             {submittingAcq ? 'Transmitting to PACS...' : 'Confirm & Transmit Scan to PACS'}
           </Button>
         </DialogActions>
+      </Dialog>
+
+      {/* Obstetric Ultrasound Scan Report Dialog (Radiology -> ANC Midwives View-Only) */}
+      <Dialog open={obsUsDialogOpen} onClose={() => !obsUsSubmitting && setObsUsDialogOpen(false)} maxWidth="sm" fullWidth>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!obsUsPatientId) {
+              enqueueSnackbar('Please select the ANC patient first.', { variant: 'warning' });
+              return;
+            }
+            const fd = new FormData(e.currentTarget);
+            setObsUsSubmitting(true);
+            try {
+              const profRes = await api.get(`/maternity/profile/${obsUsPatientId}`);
+              const profile = profRes.data?.data || profRes.data;
+              const preg = profile?.pregnancies?.find((p: any) => p.status === 'ACTIVE') || profile?.pregnancies?.[0];
+              if (!profile?.id || !preg?.id) {
+                enqueueSnackbar('Selected patient does not have an active ANC registration / pregnancy cycle yet.', { variant: 'warning' });
+                setObsUsSubmitting(false);
+                return;
+              }
+              await api.post('/maternity/fetal-surveillance', {
+                maternityProfileId: profile.id,
+                pregnancyId: preg.id,
+                surveillanceType: 'ULTRASOUND',
+                gestationalAgeWeeks: Number(fd.get('gaWeeks')) || 0,
+                estimatedFetalWeight: Number(fd.get('weight')) || null,
+                placentaLocation: String(fd.get('placenta') || 'Anterior'),
+                anomaliesDetected: String(fd.get('anomalies') || 'None detected') !== 'None detected',
+                anomalyDetails: String(fd.get('anomalies') || 'None detected'),
+                reportNotes: `${fd.get('findings') || ''} (Amniotic Fluid: ${fd.get('amniotic') || 'Normal'})`,
+                reportedBy: String(fd.get('sonographer') || `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || 'Radiographer'),
+              });
+              enqueueSnackbar('Obstetric Ultrasound report saved and sent to ANC Midwives (view-only)!', { variant: 'success' });
+              setObsUsDialogOpen(false);
+            } catch (err: any) {
+              enqueueSnackbar(err?.response?.data?.message || 'Failed to save Obstetric Ultrasound report', { variant: 'error' });
+            } finally {
+              setObsUsSubmitting(false);
+            }
+          }}
+        >
+          <DialogTitle sx={{ fontWeight: 800, bgcolor: '#fdf4ff', color: '#86198f' }}>
+            👶 Record Obstetric Ultrasound Scan (Radiology → ANC)
+          </DialogTitle>
+          <DialogContent dividers>
+            <Grid container spacing={2} mt={0.25}>
+              <Grid item xs={12}>
+                <TextField
+                  select
+                  fullWidth
+                  size="small"
+                  required
+                  label="Select ANC Patient *"
+                  value={obsUsPatientId}
+                  onChange={(e) => setObsUsPatientId(e.target.value)}
+                >
+                  {patients.map((pt: any) => (
+                    <MenuItem key={pt.id} value={pt.id}>
+                      {pt.firstName} {pt.lastName} ({pt.patientNumber || pt.id.slice(0, 8)})
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              <Grid item xs={6}>
+                <TextField fullWidth size="small" label="Scan Date" name="scanDate" type="date" defaultValue={new Date().toISOString().slice(0, 10)} InputLabelProps={{ shrink: true }} required />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField fullWidth size="small" label="GA by Scan (Weeks)" name="gaWeeks" type="number" required />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField select fullWidth size="small" label="Placenta Location" name="placenta" defaultValue="Anterior">
+                  <MenuItem value="Anterior">Anterior</MenuItem>
+                  <MenuItem value="Posterior">Posterior</MenuItem>
+                  <MenuItem value="Fundal">Fundal</MenuItem>
+                  <MenuItem value="Previa">Placenta Previa</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid item xs={6}>
+                <TextField fullWidth size="small" label="Est Fetal Weight (grams)" name="weight" type="number" />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField select fullWidth size="small" label="Amniotic Fluid Volume" name="amniotic" defaultValue="Normal">
+                  <MenuItem value="Normal">Normal</MenuItem>
+                  <MenuItem value="Oligohydramnios">Oligohydramnios (Low)</MenuItem>
+                  <MenuItem value="Polyhydramnios">Polyhydramnios (High)</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid item xs={6}>
+                <TextField fullWidth size="small" label="Sonographer / Radiographer Name" name="sonographer" defaultValue={`${user?.firstName || ''} ${user?.lastName || ''}`.trim()} required />
+              </Grid>
+              <Grid item xs={12}>
+                <TextField fullWidth size="small" label="Congenital Anomalies Screen" name="anomalies" defaultValue="None detected" />
+              </Grid>
+              <Grid item xs={12}>
+                <TextField fullWidth size="small" multiline rows={3} label="Ultrasound Findings Summary *" name="findings" placeholder="Describe fetal presentation, cardiac activity, biometry, and scan impression..." required />
+              </Grid>
+            </Grid>
+          </DialogContent>
+          <DialogActions sx={{ px: 3, py: 2 }}>
+            <Button onClick={() => setObsUsDialogOpen(false)} disabled={obsUsSubmitting}>Cancel</Button>
+            <Button type="submit" variant="contained" disabled={obsUsSubmitting} sx={{ bgcolor: '#ae3ec9', '&:hover': { bgcolor: '#9c36b5' }, fontWeight: 800 }}>
+              {obsUsSubmitting ? 'Sending to ANC…' : 'Submit Obstetric Scan Report'}
+            </Button>
+          </DialogActions>
+        </form>
       </Dialog>
     </Box>
   );

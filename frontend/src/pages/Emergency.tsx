@@ -4,7 +4,7 @@ import {
   Box, Typography, Grid, Card, CardContent, Button, TextField,
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Chip, Dialog, DialogTitle, DialogContent, DialogActions,
-  MenuItem, InputAdornment, Tab, Tabs, CircularProgress,
+  MenuItem, InputAdornment, Tab, Tabs, CircularProgress, LinearProgress,
   Stack, Paper, Switch, FormControlLabel, Alert, Drawer, IconButton,
   Tooltip, Badge, Avatar, Autocomplete, Divider, FormControl, InputLabel, Select,
   Accordion, AccordionSummary, AccordionDetails,
@@ -24,8 +24,12 @@ import { useSnackbar } from 'notistack';
 import axios from 'axios';
 import { API_BASE_URL } from '../services/api';
 import { PhysioReferralModal } from '../components/PhysioReferralModal';
+import { SpecialistReferralModal, SpecialistReferralPatient } from '../components/SpecialistReferralModal';
+import { UnitMiniStorePanel } from '../components/UnitMiniStorePanel';
+import { printOfficialDamaForm, printOfficialReferralLetter } from '../utils/damaFormPrint';
+import { OrderNursingProcedureDialog } from './NursingProceduresDesk';
 import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
-import TerminologyAutocomplete from '../components/TerminologyAutocomplete';
+import TerminologyAutocomplete, { resolveDiagnosisFromDictionary } from '../components/TerminologyAutocomplete';
 import { extractPatientAgeAndWeight } from '../utils/patientDemographics';
 import { startOfflineVoiceSession, OfflineVoiceSession } from '../utils/offlineVoiceDictation';
 
@@ -304,6 +308,8 @@ export default function Emergency() {
   const [drawerTab, setDrawerTab] = useState<number>(0);
   const [physioReferralOpen, setPhysioReferralOpen] = useState(false);
   const [physioReferralPatient, setPhysioReferralPatient] = useState<any | null>(null);
+  const [specialistReferralOpen, setSpecialistReferralOpen] = useState(false);
+  const [specialistReferralPatient, setSpecialistReferralPatient] = useState<SpecialistReferralPatient | null>(null);
 
   // Quick Register / Quick Triage Dialog State
   const [quickRegOpen, setQuickRegOpen] = useState(false);
@@ -340,6 +346,7 @@ export default function Emergency() {
 
   // STAT Orders State & Data Dictionary Catalogs
   const [pharmacyCatalog, setPharmacyCatalog] = useState<any[]>(DEFAULT_EMERGENCY_MEDS);
+  const [medSourceStore, setMedSourceStore] = useState<'AE_STORE' | 'PHARMACY'>('AE_STORE');
   const [labCatalog, setLabCatalog] = useState<any[]>(DEFAULT_EMERGENCY_LABS);
   const [statMedsList, setStatMedsList] = useState<StatMedItem[]>([]);
   const [statLabsList, setStatLabsList] = useState<StatLabItem[]>([]);
@@ -349,6 +356,52 @@ export default function Emergency() {
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [bedsideLabOrders, setBedsideLabOrders] = useState<any[]>([]);
   const [bedsideLabReferrals, setBedsideLabReferrals] = useState<any[]>([]);
+  const [bedsideMedOrders, setBedsideMedOrders] = useState<any[]>([]);
+
+  // Ensure an Unknown / Unregistered A&E arrival has a real temporary MPI Patient ID before placing orders
+  const ensureArrivalPatientId = async (arrival: EmergencyArrival): Promise<string | null> => {
+    if (arrival.patientId) return arrival.patientId;
+    try {
+      const res = await axios.post(`${API}/arrivals/${arrival.id}/ensure-patient`, {}, { headers: getHeaders() });
+      const newPatId = res.data?.patientId;
+      if (newPatId) {
+        setSelectedArrival((prev) => prev && prev.id === arrival.id ? { ...prev, patientId: newPatId, patient: res.data?.patient || prev.patient } : prev);
+        return newPatId;
+      }
+    } catch {
+      // non-fatal
+    }
+    return null;
+  };
+
+  // Refresh the live 24h / ₦50,000 Emergency Credit Shield & dispatched STAT medications list
+  const refreshEmergencyCreditAndMeds = useCallback(async (patId?: string | null) => {
+    if (!patId) {
+      setBedsideMedOrders([]);
+      return;
+    }
+    try {
+      const [creditRes, ovRes] = await Promise.all([
+        axios.get(`${API}/credit-status/${patId}`, { headers: getHeaders() }).catch(() => null),
+        axios.get(`${API_BASE_URL}/emar/patient/${patId}/clinical-overview`, { headers: getHeaders() }).catch(() => null),
+      ]);
+      if (creditRes?.data?.data) {
+        setSelectedArrival((prev: any) => prev ? { ...prev, emergencyCreditStatus: creditRes.data.data } : prev);
+      }
+      const rxList = ovRes?.data?.data?.prescriptions || ovRes?.data?.prescriptions || [];
+      setBedsideMedOrders(Array.isArray(rxList) ? rxList : []);
+    } catch {
+      // silent
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedArrival?.patientId) {
+      refreshEmergencyCreditAndMeds(selectedArrival.patientId);
+    } else {
+      setBedsideMedOrders([]);
+    }
+  }, [selectedArrival?.id, selectedArrival?.patientId, refreshEmergencyCreditAndMeds]);
   const [externalResultTarget, setExternalResultTarget] = useState<ExternalLabReferralTarget | null>(null);
 
   // Emergency SOAP Note State
@@ -394,11 +447,163 @@ export default function Emergency() {
 
   // Parent Ward Transfer Modal State
   const [transferWardOpen, setTransferWardOpen] = useState(false);
+  const [dischargeEmOpen, setDischargeEmOpen] = useState(false);
+  const [emNursingProcOpen, setEmNursingProcOpen] = useState(false);
+  const [dischargeEmType, setDischargeEmType] = useState<string>('RECOVERED_HOME');
+  const [dischargeEmSummary, setDischargeEmSummary] = useState<string>('');
+  const [dischargeEmFollowUp, setDischargeEmFollowUp] = useState<string>('');
+  const [emDamaForm, setEmDamaForm] = useState({
+    signerName: '',
+    signerAddress: '',
+    relationship: '',
+    witness1Name: '',
+    witness1Rank: '',
+    witness2Name: '',
+    witness2Rank: '',
+  });
+  const [emReferralForm, setEmReferralForm] = useState({
+    receivingFacility: '',
+    presentingComplaints: '',
+    clinicalFindings: '',
+    impression: '',
+    previousMedication: '',
+    reasonForReferral: '',
+  });
+  const [submittingEmDischarge, setSubmittingEmDischarge] = useState(false);
+
+  const triggerEmReferralPrint = () => {
+    if (!selectedArrival) return;
+    const patName = selectedArrival.patient
+      ? `${selectedArrival.patient.firstName} ${selectedArrival.patient.lastName}`.trim()
+      : selectedArrival.tempPatientName || selectedArrival.arrivalCode;
+    const aw = extractPatientAgeAndWeight({
+      birthDate: (selectedArrival.patient as any)?.birthDate,
+      triageRecords: (selectedArrival.patient as any)?.triageRecords,
+    });
+    const ok = printOfficialReferralLetter({
+      patientName: patName,
+      patientNumber: selectedArrival.patient?.patientNumber,
+      sex: (selectedArrival.patient as any)?.gender || '',
+      age: aw.ageLabel,
+      receivingFacility: emReferralForm.receivingFacility,
+      presentingComplaints: emReferralForm.presentingComplaints || selectedArrival.presentingComplaint || '',
+      clinicalFindings: emReferralForm.clinicalFindings || dischargeEmSummary.trim(),
+      impression: emReferralForm.impression,
+      previousMedication: emReferralForm.previousMedication,
+      reasonForReferral: emReferralForm.reasonForReferral || dischargeEmFollowUp.trim(),
+      doctorName: 'Emergency Medical Officer',
+    });
+    if (!ok) {
+      enqueueSnackbar('Pop-up blocked — please allow pop-ups to print the official Letter of Referral.', { variant: 'warning' });
+    }
+  };
+
+  const triggerEmDamaPrint = () => {
+    if (!selectedArrival) return;
+    const patName = selectedArrival.patient
+      ? `${selectedArrival.patient.firstName} ${selectedArrival.patient.lastName}`.trim()
+      : selectedArrival.tempPatientName || selectedArrival.arrivalCode;
+    const ok = printOfficialDamaForm({
+      patientName: patName,
+      patientNumber: selectedArrival.patient?.patientNumber,
+      wardName: 'Emergency (A&E)',
+      bedNumber: selectedArrival.bed?.bedCode,
+      ...emDamaForm,
+      doctorNotes: dischargeEmSummary.trim() || undefined,
+      followUpInstructions: dischargeEmFollowUp.trim() || undefined,
+      doctorName: 'Emergency Medical Officer',
+    });
+    if (!ok) {
+      enqueueSnackbar('Pop-up blocked — please allow pop-ups to print the official DAMA form.', { variant: 'warning' });
+    }
+  };
+  const [updatingAcuity, setUpdatingAcuity] = useState(false);
+
+  const handleUpdateWorkspaceAcuity = async (newCategory: string) => {
+    if (!selectedArrival?.id) return;
+    setUpdatingAcuity(true);
+    try {
+      const latest = selectedArrival.triages?.[0];
+      await axios.post(
+        `${API}/arrivals/${selectedArrival.id}/triage`,
+        {
+          triageCategory: newCategory,
+          presentingComplaint: selectedArrival.presentingComplaint || 'Emergency Re-Triage',
+          heartRate: latest?.heartRate ?? 88,
+          bpSystolic: latest?.bpSystolic ?? 120,
+          bpDiastolic: latest?.bpDiastolic ?? 80,
+          respirationRate: latest?.respirationRate ?? 18,
+          spo2: latest?.spo2 ?? 97,
+          temperature: latest?.temperature ?? 37.0,
+          painScore: latest?.painScore ?? 4,
+          gcsScore: latest?.gcsScore ?? 15,
+          triageNurseName: 'Emergency Clinician',
+        },
+        { headers: getHeaders() }
+      );
+      enqueueSnackbar(`Triage Acuity updated to ${ACUITY_LABELS[newCategory] || newCategory}`, { variant: 'success' });
+      const res = await axios.get(`${API}/arrivals`, { headers: getHeaders() });
+      const updatedList = Array.isArray(res.data) ? res.data : [];
+      setArrivals(updatedList);
+      const refreshed = updatedList.find((a: any) => a.id === selectedArrival.id);
+      if (refreshed) setSelectedArrival(refreshed);
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to update Triage Acuity', { variant: 'error' });
+    } finally {
+      setUpdatingAcuity(false);
+    }
+  };
+
+  const handleConfirmEmergencyDischarge = async () => {
+    if (!selectedArrival?.id) return;
+    setSubmittingEmDischarge(true);
+    try {
+      const isDama = dischargeEmType === 'DAMA';
+      const isReferral = dischargeEmType === 'REFERRED_OUT';
+      const res = await axios.post(
+        `${API}/arrivals/${selectedArrival.id}/discharge`,
+        {
+          dischargeType: dischargeEmType,
+          dischargeSummary: dischargeEmSummary.trim() || undefined,
+          followUpInstructions: dischargeEmFollowUp.trim() || undefined,
+          ...(isDama ? { damaDetails: emDamaForm } : {}),
+          ...(isReferral ? { referralDetails: emReferralForm } : {}),
+        },
+        { headers: getHeaders() }
+      );
+      enqueueSnackbar(
+        isDama
+          ? '⚠️ A&E DAMA archived in patient EMR & bay released. Opening official DAMA form...'
+          : isReferral
+          ? '📤 A&E External Referral archived in EMR & bay released. Opening Letter of Referral...'
+          : (res.data?.message || 'Patient discharged from Emergency Ward (A&E) and bay released.'),
+        { variant: isDama ? 'warning' : 'success' }
+      );
+      if (isDama) {
+        triggerEmDamaPrint();
+      } else if (isReferral) {
+        triggerEmReferralPrint();
+      }
+      setDischargeEmOpen(false);
+      setSelectedArrival(null);
+      setDischargeEmSummary('');
+      setDischargeEmFollowUp('');
+      await fetchData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to discharge patient from A&E', {
+        variant: 'error',
+      });
+    } finally {
+      setSubmittingEmDischarge(false);
+    }
+  };
   const [configuredWards, setConfiguredWards] = useState<any[]>([]);
   const [targetWardId, setTargetWardId] = useState('');
   const [targetWard, setTargetWard] = useState('');
   const [transferDiagnosis, setTransferDiagnosis] = useState('');
   const [transferHandoverNotes, setTransferHandoverNotes] = useState('');
+  const [transferActiveMeds, setTransferActiveMeds] = useState('');
+  const [loadingTransferPrefill, setLoadingTransferPrefill] = useState(false);
   const [submittingTransfer, setSubmittingTransfer] = useState(false);
 
   // Theatre Transfer Modal State
@@ -407,6 +612,189 @@ export default function Emergency() {
   const [theatreUrgency, setTheatreUrgency] = useState('EMERGENCY');
   const [theatreNotes, setTheatreNotes] = useState('');
   const [submittingTheatreTransfer, setSubmittingTheatreTransfer] = useState(false);
+
+  // Auto-compile & pre-fill Diagnosis, SOAP Notes, Vitals, Meds & Labs when opening Ward or Theatre Transfer
+  const handleOpenTransferModal = async (target: 'WARD' | 'THEATRE') => {
+    if (!selectedArrival) return;
+
+    // Open modal immediately so UI feels instant
+    if (target === 'WARD') setTransferWardOpen(true);
+    else setTransferTheatreOpen(true);
+
+    setLoadingTransferPrefill(true);
+    try {
+      let fetchedSoapNotes: any[] = Array.isArray(historicalSoapNotes) ? [...historicalSoapNotes] : [];
+      let fetchedPrescriptions: any[] = [];
+      let fetchedLabs: any[] = [...bedsideLabOrders];
+      let fetchedConditions: any[] = [];
+
+      if (selectedArrival.patientId) {
+        try {
+          const ovRes = await axios.get(
+            `${API_BASE_URL}/emar/patient/${selectedArrival.patientId}/clinical-overview`,
+            { headers: getHeaders() }
+          );
+          const ov = ovRes.data?.data || ovRes.data || {};
+          if (Array.isArray(ov.soapNotes) && ov.soapNotes.length > 0) {
+            fetchedSoapNotes = ov.soapNotes;
+          }
+          if (Array.isArray(ov.prescriptions)) {
+            fetchedPrescriptions = ov.prescriptions;
+          }
+          if (Array.isArray(ov.labOrders) && ov.labOrders.length > 0) {
+            fetchedLabs = ov.labOrders;
+          }
+          if (Array.isArray(ov.conditions)) {
+            fetchedConditions = ov.conditions;
+          }
+        } catch {
+          // Fallback cleanly to local A&E state if overview endpoint fails
+        }
+      }
+
+      // 1. Resolve Working Diagnosis (unsaved A&E SOAP assessments -> latest saved SOAP assessment -> active conditions -> presenting complaint)
+      const diagCandidates: string[] = [];
+      if (emergencySoapAssessments.length > 0) {
+        diagCandidates.push(emergencySoapAssessments.join(', '));
+      }
+      if (fetchedSoapNotes.length > 0) {
+        const latestAssessment = (fetchedSoapNotes[0]?.assessment || '').trim();
+        if (latestAssessment && !diagCandidates.includes(latestAssessment)) {
+          diagCandidates.push(latestAssessment);
+        }
+      }
+      if (fetchedConditions.length > 0) {
+        const condNames = fetchedConditions
+          .map((c: any) => c.display || c.name || c.code)
+          .filter(Boolean)
+          .slice(0, 3)
+          .join(', ');
+        if (condNames && !diagCandidates.includes(condNames)) {
+          diagCandidates.push(condNames);
+        }
+      }
+      const rawDiagnosis =
+        diagCandidates[0] ||
+        selectedArrival.presentingComplaint ||
+        '';
+      const canonicalDiagnosis = await resolveDiagnosisFromDictionary(rawDiagnosis);
+      setTransferDiagnosis(canonicalDiagnosis);
+
+      // 2. Build Active Medications summary
+      const medNames: string[] = [];
+      statMedsList.forEach((m) => {
+        const label = `${m.name}${m.dose ? ` (${m.dose})` : ''}`;
+        if (!medNames.includes(label)) medNames.push(label);
+      });
+      fetchedPrescriptions.slice(0, 10).forEach((rx: any) => {
+        const items = Array.isArray(rx.items) && rx.items.length > 0 ? rx.items : [rx];
+        items.forEach((it: any) => {
+          const nm = it.drugName || it.medicationName || it.drug?.name || it.name;
+          if (nm) {
+            const doseStr = [it.dosage, it.frequency].filter(Boolean).join(' ');
+            const label = doseStr ? `${nm} (${doseStr})` : nm;
+            if (!medNames.includes(label)) medNames.push(label);
+          }
+        });
+      });
+      setTransferActiveMeds(medNames.join('; '));
+
+      // 3. Build Structured Clinical Handover Notes (Acuity, Vitals, SOAP Notes, Meds, Labs)
+      const sections: string[] = [];
+      const latestTriage: any = selectedArrival.triages?.[0];
+      const acuity = latestTriage?.triageCategory || latestTriage?.acuityLevel || (selectedArrival as any).acuityLevel || 'UNTRIAGED';
+      sections.push(
+        `A&E ARRIVAL SUMMARY:\n• Presenting Complaint: ${selectedArrival.presentingComplaint || 'N/A'}\n• Triage Acuity: ${acuity}${selectedArrival.arrivalCode ? ` | Arrival Ref: ${selectedArrival.arrivalCode}` : ''}`
+      );
+
+      if (latestTriage) {
+        const rr = latestTriage.respirationRate ?? latestTriage.respiratoryRate;
+        const vitalParts = [
+          latestTriage.temperature ? `Temp: ${latestTriage.temperature}°C` : null,
+          latestTriage.bpSystolic && latestTriage.bpDiastolic ? `BP: ${latestTriage.bpSystolic}/${latestTriage.bpDiastolic} mmHg` : null,
+          latestTriage.heartRate ? `HR: ${latestTriage.heartRate} bpm` : null,
+          rr ? `RR: ${rr}/min` : null,
+          latestTriage.spo2 ? `SpO2: ${latestTriage.spo2}%` : null,
+          latestTriage.gcsScore ? `GCS: ${latestTriage.gcsScore}/15` : null,
+        ].filter(Boolean);
+        if (vitalParts.length > 0) {
+          sections.push(`LATEST A&E VITALS:\n• ${vitalParts.join(' | ')}`);
+        }
+      }
+
+      // Include unsaved A&E SOAP draft if present
+      const hasDraftSoap = !!(
+        emergencySoapSubj.trim() ||
+        emergencySoapObj.trim() ||
+        emergencySoapAssessments.length > 0 ||
+        emergencySoapPlan.trim()
+      );
+      if (hasDraftSoap) {
+        const draftLines: string[] = ['CURRENT A&E SOAP NOTE:'];
+        if (emergencySoapSubj.trim()) draftLines.push(`S: ${emergencySoapSubj.trim()}`);
+        if (emergencySoapObj.trim()) draftLines.push(`O: ${emergencySoapObj.trim()}`);
+        if (emergencySoapAssessments.length > 0) draftLines.push(`A: ${emergencySoapAssessments.join(', ')}`);
+        if (emergencySoapPlan.trim()) draftLines.push(`P: ${emergencySoapPlan.trim()}`);
+        sections.push(draftLines.join('\n'));
+      }
+
+      // Include up to 3 most recent saved SOAP notes
+      if (fetchedSoapNotes.length > 0) {
+        const soapBlocks = fetchedSoapNotes.slice(0, 3).map((n: any, idx: number) => {
+          const dt = n.createdAt ? new Date(n.createdAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+          const doc = n.doctorName || n.authorName || '';
+          const header = `[${idx + 1}]${dt ? ` ${dt}` : ''}${doc ? ` — ${doc}` : ''}`;
+          const lines = [header];
+          if (n.subjective) lines.push(`  S: ${String(n.subjective).trim()}`);
+          if (n.objective) lines.push(`  O: ${String(n.objective).trim()}`);
+          if (n.assessment) lines.push(`  A: ${String(n.assessment).trim()}`);
+          if (n.plan) lines.push(`  P: ${String(n.plan).trim()}`);
+          return lines.join('\n');
+        });
+        sections.push(`SAVED A&E / CLINICAL SOAP NOTES:\n${soapBlocks.join('\n\n')}`);
+      }
+
+      if (medNames.length > 0) {
+        sections.push(`ACTIVE A&E MEDICATIONS / PRESCRIPTIONS:\n• ${medNames.join('\n• ')}`);
+      }
+
+      const labLines: string[] = [];
+      fetchedLabs.slice(0, 8).forEach((l: any) => {
+        const testName = l.testName || l.testCatalog?.name || l.test?.name || l.name;
+        if (testName) {
+          const resVal = l.resultValue || l.result || '';
+          const status = l.status || 'ORDERED';
+          labLines.push(`${testName} [${status}${resVal ? `: ${resVal}` : ''}]`);
+        }
+      });
+      bedsideLabReferrals.slice(0, 5).forEach((r: any) => {
+        if (r.testRequested) {
+          labLines.push(`${r.testRequested} [External Referral — ${r.status || 'PENDING'}${r.resultSummary ? `: ${r.resultSummary}` : ''}]`);
+        }
+      });
+      statLabsList.forEach((l) => {
+        if (l.name && !labLines.some((x) => x.startsWith(l.name))) {
+          labLines.push(`${l.name} [Queued STAT]`);
+        }
+      });
+      if (labLines.length > 0) {
+        sections.push(`A&E LAB INVESTIGATIONS:\n• ${labLines.join('\n• ')}`);
+      }
+
+      if (target === 'THEATRE') {
+        sections.push('PRE-OP THEATRE HANDOVER:\n• Patient stabilized in A&E. Verify NPO status, IV access, blood cross-match, and surgical consent.');
+      }
+
+      const compiledNotes = sections.join('\n\n');
+      if (target === 'WARD') {
+        setTransferHandoverNotes(compiledNotes);
+      } else {
+        setTheatreNotes(compiledNotes);
+      }
+    } finally {
+      setLoadingTransferPrefill(false);
+    }
+  };
 
   // Handover Notes Mic Dictation & Clinical Rewrite state (Ward & Theatre Transfer Modals)
   const [handoverMicTarget, setHandoverMicTarget] = useState<'WARD' | 'THEATRE' | null>(null);
@@ -1440,57 +1828,61 @@ export default function Emergency() {
     enqueueSnackbar(`✅ Added ${labName} to STAT Lab List`, { variant: 'success' });
   };
 
-  // Submit Multiple STAT Medication Orders
+  // Submit Multiple STAT Medication Orders (auto-creates temp MPI for Unknown A&E patients & updates ₦50k Shield!)
   const handleOrderStatMedsBulk = async () => {
     if (!selectedArrival || statMedsList.length === 0) return;
     setSubmittingOrder(true);
     try {
-      const patId = selectedArrival.patientId;
-      if (patId) {
-        await axios.post(`${API_BASE_URL}/pharmacy/prescriptions`, {
-          patientId: patId,
-          items: statMedsList.map(item => {
-            const canonicalGeneric = item.genericName || item.name;
-            const customBrand = (item.brandName || '').trim();
-            const displayName = customBrand && customBrand.toLowerCase() !== canonicalGeneric.toLowerCase()
-              ? `${customBrand} (${canonicalGeneric})`
-              : item.name;
-            return {
-              medicationId: item.medicationId,
-              name: displayName,
-              brandName: customBrand || undefined,
-              genericName: canonicalGeneric,
-              dose: item.dose || '500mg IV STAT',
-              frequency: 'STAT Immediate',
-              duration: '1 Dose',
-              route: 'IV / STAT',
-              inStock: item.inStock,
-              isExternalPurchase: !item.inStock,
-              quantityPrescribed: 1,
-              instructions: `EMERGENCY STAT DOSE: ${item.dose}${customBrand ? ` | Brand: ${customBrand} (Generic: ${canonicalGeneric})` : ''}`,
-            };
-          }),
-          notes: 'EMERGENCY A&E STAT MULTI-MEDICATION ORDER (UNBLOCKED)',
-        }, { headers: getHeaders() });
+      const patId = await ensureArrivalPatientId(selectedArrival);
+      if (!patId) {
+        enqueueSnackbar('Could not link patient folder for STAT order. Please try again.', { variant: 'error' });
+        return;
       }
-      enqueueSnackbar(`⚡ Dispatched ${statMedsList.length} STAT Medication Orders to Pharmacy Dispensary!`, { variant: 'success' });
+      await axios.post(`${API_BASE_URL}/pharmacy/prescriptions`, {
+        patientId: patId,
+        items: statMedsList.map(item => {
+          const canonicalGeneric = item.genericName || item.name;
+          const customBrand = (item.brandName || '').trim();
+          const displayName = customBrand && customBrand.toLowerCase() !== canonicalGeneric.toLowerCase()
+            ? `${customBrand} (${canonicalGeneric})`
+            : item.name;
+          return {
+            medicationId: item.medicationId,
+            name: displayName,
+            brandName: customBrand || undefined,
+            genericName: canonicalGeneric,
+            dose: item.dose || '500mg IV STAT',
+            frequency: 'STAT Immediate',
+            duration: '1 Dose',
+            route: 'IV / STAT',
+            inStock: item.inStock,
+            isExternalPurchase: !item.inStock,
+            quantityPrescribed: 1,
+            instructions: `EMERGENCY STAT DOSE: ${item.dose}${customBrand ? ` | Brand: ${customBrand} (Generic: ${canonicalGeneric})` : ''}`,
+          };
+        }),
+        notes: 'EMERGENCY A&E STAT MULTI-MEDICATION ORDER (UNBLOCKED)',
+      }, { headers: getHeaders() });
+      enqueueSnackbar(`⚡ Dispatched ${statMedsList.length} STAT Medication Order(s) to Pharmacy Dispensary & updated ₦50,000 Shield!`, { variant: 'success' });
       setStatMedsList([]);
-    } catch {
-      enqueueSnackbar('Failed to dispatch STAT medication orders', { variant: 'error' });
+      await refreshEmergencyCreditAndMeds(patId);
+      fetchData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || err?.response?.data?.error || 'Failed to dispatch STAT medication orders', { variant: 'error' });
     } finally {
       setSubmittingOrder(false);
     }
   };
 
-  // Submit Multiple STAT Lab Orders (In-House → LIMS Orders, External → LabReferrals)
+  // Submit Multiple STAT Lab Orders (auto-creates temp MPI for Unknown A&E patients & updates ₦50k Shield!)
   const handleOrderStatLabsBulk = async () => {
     if (!selectedArrival || statLabsList.length === 0) return;
     setSubmittingOrder(true);
     try {
-      const patId = selectedArrival.patientId;
+      const patId = await ensureArrivalPatientId(selectedArrival);
       const patName = selectedArrival.patient
         ? `${selectedArrival.patient.firstName || ''} ${selectedArrival.patient.lastName || ''}`.trim()
-        : ((selectedArrival as any).anonymousTag || (selectedArrival as any).temporaryName || 'Emergency Patient');
+        : (selectedArrival.tempPatientName || 'Emergency Patient');
       const mrn = selectedArrival.patient?.patientNumber || patId || 'EMERG';
 
       const inHouseItems = statLabsList.filter(i => i.inStock);
@@ -1521,13 +1913,15 @@ export default function Emergency() {
           ? `🧪 Dispatched ${inHouseItems.length} in-house STAT lab(s) to LIMS & ${externalItems.length} external lab referral(s)!`
           : externalItems.length > 0
           ? `🟠 Created ${externalItems.length} External Lab Referral(s) — enter results once patient returns!`
-          : `🧪 Dispatched ${inHouseItems.length} STAT Laboratory Orders to LIMS!`,
+          : `🧪 Dispatched ${inHouseItems.length} STAT Laboratory Order(s) to LIMS & updated ₦50,000 Shield!`,
         { variant: 'success' }
       );
       setStatLabsList([]);
-      loadBedsideLabOrders(selectedArrival);
-    } catch {
-      enqueueSnackbar('Failed to dispatch STAT lab orders', { variant: 'error' });
+      loadBedsideLabOrders({ ...selectedArrival, patientId: patId || selectedArrival.patientId });
+      await refreshEmergencyCreditAndMeds(patId);
+      fetchData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || err?.response?.data?.error || 'Failed to dispatch STAT lab orders', { variant: 'error' });
     } finally {
       setSubmittingOrder(false);
     }
@@ -1544,7 +1938,7 @@ export default function Emergency() {
         targetWardId: targetWardId || undefined,
         targetWard: destName,
         currentDiagnosis: transferDiagnosis || selectedArrival.presentingComplaint,
-        medicationsActive: 'Emergency IV Fluids & Analgesia',
+        medicationsActive: transferActiveMeds || 'Emergency IV Fluids & Analgesia',
         outstandingCare: transferHandoverNotes || 'Stabilized in A&E. Transferred to inpatient ward.',
       }, { headers: getHeaders() });
 
@@ -1569,11 +1963,11 @@ export default function Emergency() {
       await axios.post(`${API}/arrivals/${selectedArrival.id}/handover`, {
         targetWard: 'Operating Theatre (OT)',
         currentDiagnosis: transferDiagnosis || selectedArrival.presentingComplaint,
-        medicationsActive: 'Emergency Resuscitation IV Fluids & Pre-op Meds',
+        medicationsActive: transferActiveMeds || 'Emergency Resuscitation IV Fluids & Pre-op Meds',
         outstandingCare: theatreNotes || 'Transferred to Operating Theatre for STAT Emergency Surgery.',
       }, { headers: getHeaders() });
 
-      // 2. Create Surgical Request in Theatre
+      // 2. Create Surgical Request in Theatre (carrying full A&E diagnosis & pre-op SOAP handover)
       if (selectedArrival.patientId) {
         await axios.post(`${API_BASE_URL}/theatre/requests`, {
           patientId: selectedArrival.patientId,
@@ -1581,7 +1975,9 @@ export default function Emergency() {
           proposedProcedure: theatreProcedure || 'STAT Emergency Surgical Procedure',
           urgency: theatreUrgency || 'EMERGENCY',
           estimatedDurationMin: 90,
-          anaesthesiaReqs: 'General Anaesthesia / STAT Airway Prep',
+          anaesthesiaReqs: theatreNotes
+            ? `General Anaesthesia / STAT Airway Prep\n\n--- A&E CLINICAL HANDOVER & SOAP NOTES ---\n${theatreNotes}`
+            : 'General Anaesthesia / STAT Airway Prep',
           preferredDate: new Date().toISOString()
         }, { headers: getHeaders() });
       }
@@ -2420,22 +2816,25 @@ export default function Emergency() {
                   <MenuItem value="BLUE">🔵 BLUE (ESI 5 - Non-Urgent)</MenuItem>
                 </TextField>
               </Grid>
-              <Grid item xs={6} sm={3}>
+              <Grid item xs={6} sm={4} md={3}>
                 <TextField label="Heart Rate (bpm)" value={heartRate} onChange={(e) => setHeartRate(e.target.value)} fullWidth />
               </Grid>
-              <Grid item xs={6} sm={3}>
+              <Grid item xs={6} sm={4} md={3}>
                 <TextField label="BP Systolic (mmHg)" value={bpSystolic} onChange={(e) => setBpSystolic(e.target.value)} fullWidth />
               </Grid>
-              <Grid item xs={6} sm={3}>
+              <Grid item xs={6} sm={4} md={3}>
+                <TextField label="BP Diastolic (mmHg)" value={bpDiastolic} onChange={(e) => setBpDiastolic(e.target.value)} fullWidth />
+              </Grid>
+              <Grid item xs={6} sm={4} md={3}>
                 <TextField label="SpO2 (%)" value={spo2} onChange={(e) => setSpo2(e.target.value)} fullWidth />
               </Grid>
-              <Grid item xs={6} sm={3}>
+              <Grid item xs={6} sm={4} md={3}>
                 <TextField label="Temp (°C)" value={temperature} onChange={(e) => setTemperature(e.target.value)} fullWidth />
               </Grid>
-              <Grid item xs={6} sm={3}>
+              <Grid item xs={6} sm={4} md={3}>
                 <TextField label="Resp Rate (/min)" value={respirationRate} onChange={(e) => setRespirationRate(e.target.value)} fullWidth />
               </Grid>
-              <Grid item xs={6} sm={3}>
+              <Grid item xs={6} sm={4} md={3}>
                 <TextField label="GCS Score (3-15)" value={gcsScore} onChange={(e) => setGcsScore(e.target.value)} fullWidth />
               </Grid>
             </Grid>
@@ -2533,16 +2932,71 @@ export default function Emergency() {
                     weight: (selectedArrival as any)?.triage?.weight || (selectedArrival.patient as any)?.triageRecords?.[0]?.weight,
                     triageRecords: (selectedArrival.patient as any)?.triageRecords,
                   });
+                  const currentAcuity = selectedArrival.triages?.[0]?.triageCategory || 'YELLOW';
+                  const acuityBg = ACUITY_COLORS[currentAcuity] || '#f59e0b';
                   return (
-                    <Stack direction="row" spacing={0.8} sx={{ mt: 0.75 }} flexWrap="wrap">
-                      <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 21, fontSize: '0.68rem', fontWeight: 800, bgcolor: 'rgba(167,139,250,0.22)', color: '#ede9fe' }} />
-                      <Chip size="small" label={`Weight: ${aw.weightLabel}`} sx={{ height: 21, fontSize: '0.68rem', fontWeight: 800, bgcolor: aw.weightKg ? 'rgba(52,211,153,0.22)' : 'rgba(251,191,36,0.22)', color: aw.weightKg ? '#a7f3d0' : '#fde68a' }} />
+                    <Stack direction="row" spacing={0.8} sx={{ mt: 0.75 }} flexWrap="wrap" useFlexGap>
+                      <Chip
+                        size="small"
+                        label={`Acuity: ${ACUITY_LABELS[currentAcuity] || currentAcuity}`}
+                        sx={{ height: 22, fontSize: '0.68rem', fontWeight: 900, bgcolor: acuityBg, color: '#fff' }}
+                      />
+                      <Chip size="small" label={`Age: ${aw.ageLabel}`} sx={{ height: 22, fontSize: '0.68rem', fontWeight: 800, bgcolor: 'rgba(167,139,250,0.22)', color: '#ede9fe' }} />
+                      <Chip size="small" label={`Weight: ${aw.weightLabel}`} sx={{ height: 22, fontSize: '0.68rem', fontWeight: 800, bgcolor: aw.weightKg ? 'rgba(52,211,153,0.22)' : 'rgba(251,191,36,0.22)', color: aw.weightKg ? '#a7f3d0' : '#fde68a' }} />
                     </Stack>
                   );
                 })()}
               </Box>
               <IconButton onClick={() => setDrawerOpen(false)} sx={{ color: '#fff' }}><Close /></IconButton>
             </Box>
+
+            {/* Live 24-Hour / ₦50,000 Emergency Stabilization Credit Shield Bar */}
+            {(() => {
+              const cs = (selectedArrival as any).emergencyCreditStatus;
+              if (!cs || !cs.isEmergencyActive) return null;
+              const isLocked = !cs.shieldActive;
+              const isWarn = cs.status === 'WARNING_80';
+              return (
+                <Box
+                  sx={{
+                    px: 2.5,
+                    py: 1.25,
+                    bgcolor: isLocked ? '#fef2f2' : isWarn ? '#fffbeb' : '#ecfdf5',
+                    borderBottom: '1px solid',
+                    borderColor: isLocked ? '#fca5a5' : isWarn ? '#fcd34d' : '#a7f3d0',
+                  }}
+                >
+                  <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                    <Typography
+                      variant="caption"
+                      fontWeight={900}
+                      sx={{ color: isLocked ? '#b91c1c' : isWarn ? '#b45309' : '#065f46' }}
+                    >
+                      {isLocked ? '🔒' : '🛡️'} {cs.statusLabel}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      fontWeight={800}
+                      sx={{ color: isLocked ? '#991b1b' : '#334155' }}
+                    >
+                      Unpaid: ₦{Number(cs.unpaidEmergencyAmount || 0).toLocaleString()} / ₦{Number(cs.creditLimitNgn || 50000).toLocaleString()}
+                      {cs.shieldActive ? ` · Remaining: ₦${Number(cs.remainingCreditNgn || 0).toLocaleString()}` : ''}
+                    </Typography>
+                  </Stack>
+                  <LinearProgress
+                    variant="determinate"
+                    value={Math.min(100, Number(cs.percentUsed || 0))}
+                    color={isLocked ? 'error' : isWarn ? 'warning' : 'success'}
+                    sx={{ height: 6, borderRadius: 3, mt: 0.6, bgcolor: 'rgba(0,0,0,0.08)' }}
+                  />
+                  {isLocked && (
+                    <Typography variant="caption" color="error.main" fontWeight={700} display="block" sx={{ mt: 0.5 }}>
+                      {cs.reason}
+                    </Typography>
+                  )}
+                </Box>
+              );
+            })()}
 
             <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: '#f8fafc' }}>
               <Tabs value={drawerTab} onChange={(_, val) => setDrawerTab(val)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 46 }}>
@@ -2557,6 +3011,52 @@ export default function Emergency() {
             {/* Tab 0: Bedside Vitals & Status */}
             {drawerTab === 0 && (
               <Box sx={{ p: 3, flex: 1, overflowY: 'auto' }}>
+                {/* Triage Acuity Display & Inline Re-Triage Selector */}
+                <Paper
+                  variant="outlined"
+                  sx={{
+                    p: 1.5,
+                    mb: 2,
+                    borderRadius: 2,
+                    bgcolor: '#f8fafc',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 1.5,
+                  }}
+                >
+                  <Box>
+                    <Typography variant="caption" fontWeight={800} color="text.secondary" display="block">
+                      SAVED TRIAGE ACUITY PRIORITY
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label={ACUITY_LABELS[selectedArrival.triages?.[0]?.triageCategory || 'YELLOW'] || (selectedArrival.triages?.[0]?.triageCategory || 'YELLOW')}
+                      sx={{
+                        mt: 0.4,
+                        bgcolor: ACUITY_COLORS[selectedArrival.triages?.[0]?.triageCategory || 'YELLOW'] || '#f59e0b',
+                        color: '#fff',
+                        fontWeight: 900,
+                      }}
+                    />
+                  </Box>
+                  <FormControl size="small" sx={{ minWidth: 230 }}>
+                    <InputLabel>Update / Re-Triage Acuity</InputLabel>
+                    <Select
+                      label="Update / Re-Triage Acuity"
+                      value={selectedArrival.triages?.[0]?.triageCategory || 'YELLOW'}
+                      disabled={updatingAcuity}
+                      onChange={(e) => handleUpdateWorkspaceAcuity(e.target.value)}
+                    >
+                      <MenuItem value="RED">🔴 RED (ESI 1 - Resuscitation STAT)</MenuItem>
+                      <MenuItem value="ORANGE">🟠 ORANGE (ESI 2 - Emergent)</MenuItem>
+                      <MenuItem value="YELLOW">🟡 YELLOW (ESI 3 - Urgent)</MenuItem>
+                      <MenuItem value="GREEN">🟢 GREEN (ESI 4 - Less Urgent)</MenuItem>
+                      <MenuItem value="BLUE">🔵 BLUE (ESI 5 - Non-Urgent)</MenuItem>
+                    </Select>
+                  </FormControl>
+                </Paper>
                 <Stack spacing={2.5}>
                   <Alert severity="warning" sx={{ borderRadius: 2 }}>
                     Patient Location: <strong>{selectedArrival.bed?.bedCode || 'Trolley Unassigned'}</strong>. Unblocked Emergency Billing Active.
@@ -2591,54 +3091,164 @@ export default function Emergency() {
                     )}
                   </Box>
 
-                  <Box sx={{ display: 'flex', gap: 1.5 }}>
-                    <Button
-                      variant="outlined"
-                      color="primary"
-                      startIcon={<SingleBed />}
-                      onClick={() => setAssignBedOpen(true)}
-                      sx={{ flex: 1, fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
-                    >
-                      Assign / Move Trolley Spot
-                    </Button>
-                    <Button
-                      variant="contained"
-                      color="secondary"
-                      startIcon={<SwapHoriz />}
-                      onClick={() => setTransferWardOpen(true)}
-                      sx={{ flex: 1, fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
-                    >
-                      Transfer to Main Ward ✈️
-                    </Button>
-                    <Button
-                      variant="contained"
-                      color="error"
-                      startIcon={<MedicalServices />}
-                      onClick={() => setTransferTheatreOpen(true)}
-                      sx={{ flex: 1, fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
-                    >
-                      Transfer to Theatre 🔪
-                    </Button>
-                    <Button
-                      variant="outlined"
-                      startIcon={<AccessibilityNew />}
-                      onClick={() => {
-                        setPhysioReferralPatient({
-                          id: selectedArrival?.patient?.id || selectedArrival?.patientId,
-                          mrn: selectedArrival?.patient?.patientNumber,
-                          name: `${selectedArrival?.patient?.firstName || ''} ${selectedArrival?.patient?.lastName || ''}`.trim() || selectedArrival?.tempPatientName || 'Emergency Patient',
-                          phone: selectedArrival?.patient?.phone,
-                          ward: 'Emergency Observation Ward',
-                          bed: selectedArrival?.bed?.bedCode || 'A&E Bed',
-                          diagnosis: selectedArrival?.presentingComplaint || 'Emergency Trauma / Acute Mobility Evaluation',
-                          careSetting: 'INPATIENT_BEDSIDE'
-                        });
-                        setPhysioReferralOpen(true);
-                      }}
-                      sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2, color: '#0284c7', borderColor: '#0284c7', '&:hover': { bgcolor: 'rgba(2,132,199,0.08)' } }}
-                    >
-                      🏃 Refer to Physio
-                    </Button>
+                  {/* Clean, Responsive Clinical Actions Grid */}
+                  <Box sx={{ p: 2, borderRadius: 2.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                    <Typography variant="caption" fontWeight={800} color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: '0.06em', display: 'block', mb: 1.25 }}>
+                      Disposition &amp; Ward Transfers
+                    </Typography>
+                    <Grid container spacing={1.25} sx={{ mb: 2 }}>
+                      <Grid item xs={12} sm={6}>
+                        <Button
+                          fullWidth
+                          variant="contained"
+                          color="secondary"
+                          startIcon={<SwapHoriz />}
+                          onClick={() => handleOpenTransferModal('WARD')}
+                          sx={{ py: 1, fontWeight: 800, textTransform: 'none', borderRadius: 2, fontSize: '0.82rem', bgcolor: '#7c3aed', '&:hover': { bgcolor: '#6d28d9' } }}
+                        >
+                          Transfer to Main Ward
+                        </Button>
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <Button
+                          fullWidth
+                          variant="contained"
+                          color="error"
+                          startIcon={<MedicalServices />}
+                          onClick={() => handleOpenTransferModal('THEATRE')}
+                          sx={{ py: 1, fontWeight: 800, textTransform: 'none', borderRadius: 2, fontSize: '0.82rem' }}
+                        >
+                          Transfer to Theatre (OT)
+                        </Button>
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <Button
+                          fullWidth
+                          variant="contained"
+                          color="success"
+                          startIcon={<CheckCircle />}
+                          onClick={async () => {
+                            setDischargeEmType('RECOVERED_HOME');
+                            setDischargeEmSummary('');
+                            setDischargeEmFollowUp('');
+                            setEmReferralForm({
+                              receivingFacility: '',
+                              presentingComplaints: selectedArrival?.presentingComplaint || '',
+                              clinicalFindings: '',
+                              impression: emergencySoapAssessments.join(', ') || selectedArrival?.presentingComplaint || '',
+                              previousMedication: '',
+                              reasonForReferral: '',
+                            });
+                            setDischargeEmOpen(true);
+
+                            if (selectedArrival?.patientId) {
+                              try {
+                                const draftRes = await axios.get(
+                                  `${API_BASE_URL}/ipd/patient/${selectedArrival.patientId}/discharge-summary-draft`,
+                                  { headers: getHeaders() }
+                                );
+                                const d = draftRes.data?.data;
+                                if (d) {
+                                  setDischargeEmSummary(d.hospitalCourseDraft || '');
+                                  setDischargeEmFollowUp(d.takeHomeInstructionsDraft || '');
+                                  setEmReferralForm((prev) => ({
+                                    ...prev,
+                                    presentingComplaints: d.presentingComplaintsDraft || prev.presentingComplaints,
+                                    clinicalFindings: d.clinicalFindingsDraft || prev.clinicalFindings,
+                                    impression: (d.diagnoses || []).slice(0, 6).join('; ') || prev.impression,
+                                    previousMedication: d.previousMedicationDraft || prev.previousMedication,
+                                    reasonForReferral: d.reasonForReferralDraft || prev.reasonForReferral,
+                                  }));
+                                }
+                              } catch {
+                                // Keep local A&E pre-fill on network error
+                              }
+                            }
+                          }}
+                          sx={{ py: 1, fontWeight: 800, textTransform: 'none', borderRadius: 2, fontSize: '0.82rem', bgcolor: '#059669', '&:hover': { bgcolor: '#047857' } }}
+                        >
+                          Discharge Patient
+                        </Button>
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <Button
+                          fullWidth
+                          variant="outlined"
+                          color="primary"
+                          startIcon={<SingleBed />}
+                          onClick={() => setAssignBedOpen(true)}
+                          sx={{ py: 1, fontWeight: 800, textTransform: 'none', borderRadius: 2, fontSize: '0.82rem', bgcolor: '#fff' }}
+                        >
+                          Assign / Move Trolley
+                        </Button>
+                      </Grid>
+                    </Grid>
+
+                    <Typography variant="caption" fontWeight={800} color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: '0.06em', display: 'block', mb: 1.25 }}>
+                      Clinical Orders &amp; Specialist Referrals
+                    </Typography>
+                    <Grid container spacing={1.25}>
+                      <Grid item xs={12} sm={4}>
+                        <Button
+                          fullWidth
+                          variant="contained"
+                          onClick={() => setEmNursingProcOpen(true)}
+                          sx={{ py: 0.9, fontWeight: 800, textTransform: 'none', borderRadius: 2, fontSize: '0.78rem', bgcolor: '#0f766e', '&:hover': { bgcolor: '#0d9488' } }}
+                        >
+                          🫁 Oxygen / Procedure
+                        </Button>
+                      </Grid>
+                      <Grid item xs={12} sm={4}>
+                        <Button
+                          fullWidth
+                          variant="contained"
+                          startIcon={<LocalHospital sx={{ fontSize: 16 }} />}
+                          onClick={() => {
+                            if (!selectedArrival?.patientId) {
+                              enqueueSnackbar('Link or register a patient MPI folder first to book a Specialist Clinic appointment.', { variant: 'warning' });
+                              return;
+                            }
+                            setSpecialistReferralPatient({
+                              id: selectedArrival.patientId,
+                              mrn: selectedArrival.patient?.patientNumber || '',
+                              name: selectedArrival.patient
+                                ? `${selectedArrival.patient.firstName} ${selectedArrival.patient.lastName}`.trim()
+                                : (selectedArrival.tempPatientName || 'Emergency Patient'),
+                              diagnosis: emergencySoapAssessments.join(', ') || selectedArrival.presentingComplaint || '',
+                              soapSummary: [emergencySoapSubj, emergencySoapObj, emergencySoapPlan].filter(Boolean).join('\n'),
+                              sourceUnit: 'Emergency Ward (A&E)',
+                            });
+                            setSpecialistReferralOpen(true);
+                          }}
+                          sx={{ py: 0.9, fontWeight: 800, textTransform: 'none', borderRadius: 2, fontSize: '0.78rem', bgcolor: '#1e3a8a', '&:hover': { bgcolor: '#1e40af' } }}
+                        >
+                          Specialist Clinic
+                        </Button>
+                      </Grid>
+                      <Grid item xs={12} sm={4}>
+                        <Button
+                          fullWidth
+                          variant="outlined"
+                          startIcon={<AccessibilityNew sx={{ fontSize: 16 }} />}
+                          onClick={() => {
+                            setPhysioReferralPatient({
+                              id: selectedArrival?.patient?.id || selectedArrival?.patientId,
+                              mrn: selectedArrival?.patient?.patientNumber,
+                              name: `${selectedArrival?.patient?.firstName || ''} ${selectedArrival?.patient?.lastName || ''}`.trim() || selectedArrival?.tempPatientName || 'Emergency Patient',
+                              phone: selectedArrival?.patient?.phone,
+                              ward: 'Emergency Observation Ward',
+                              bed: selectedArrival?.bed?.bedCode || 'A&E Bed',
+                              diagnosis: selectedArrival?.presentingComplaint || 'Emergency Trauma / Acute Mobility Evaluation',
+                              careSetting: 'INPATIENT_BEDSIDE'
+                            });
+                            setPhysioReferralOpen(true);
+                          }}
+                          sx={{ py: 0.9, fontWeight: 800, textTransform: 'none', borderRadius: 2, fontSize: '0.78rem', bgcolor: '#fff', color: '#0284c7', borderColor: '#0284c7', '&:hover': { bgcolor: 'rgba(2,132,199,0.08)' } }}
+                        >
+                          Refer to Physio
+                        </Button>
+                      </Grid>
+                    </Grid>
                   </Box>
                 </Stack>
               </Box>
@@ -2812,6 +3422,7 @@ export default function Emergency() {
                           } else {
                             aiRecs.labs.forEach(l => handleAddStatLabItem(l));
                           }
+                          setMedSourceStore('PHARMACY');
                         }}
                         sx={{
                           mt: 0.5,
@@ -2825,21 +3436,129 @@ export default function Emergency() {
                       </Button>
                     </Paper>
 
-                    {/* STAT Medication Ordering (Multi-Select Data Dictionary) */}
-                    <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2.5, borderColor: '#7950f2' }}>
-                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
-                        <Typography variant="subtitle2" fontWeight={800} color="#7950f2" sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                          <LocalPharmacy /> Order STAT Emergency Medications / IV Fluids
+                    {/* Unified Emergency Medications Card — Toggle between Emergency Dispensary (Instant Bedside) & Main Pharmacy Store (STAT Rx) */}
+                    <Paper
+                      variant="outlined"
+                      sx={{
+                        p: 2.25,
+                        borderRadius: 2.5,
+                        borderColor: medSourceStore === 'AE_STORE' ? '#0f766e' : '#7950f2',
+                        bgcolor: medSourceStore === 'AE_STORE' ? '#f0fdfa' : '#ffffff',
+                        transition: 'all 0.2s ease',
+                      }}
+                    >
+                      <Stack
+                        direction={{ xs: 'column', sm: 'row' }}
+                        justifyContent="space-between"
+                        alignItems={{ xs: 'stretch', sm: 'center' }}
+                        spacing={1.25}
+                        sx={{ mb: 1.75, pb: 1.25, borderBottom: '1px solid rgba(15, 23, 42, 0.08)' }}
+                      >
+                        <Typography
+                          variant="subtitle2"
+                          fontWeight={800}
+                          color={medSourceStore === 'AE_STORE' ? '#0f766e' : '#7950f2'}
+                          sx={{ display: 'flex', alignItems: 'center', gap: 1 }}
+                        >
+                          <LocalPharmacy fontSize="small" /> Emergency Medications &amp; IV Fluids
                         </Typography>
-                        <Chip
-                          label={`${pharmacyCatalog.length} Medicines in Dictionary`}
-                          size="small"
-                          variant="outlined"
-                          sx={{ fontSize: '0.65rem', fontWeight: 800 }}
-                        />
-                      </Box>
 
+                        {/* Clean 2-Way Store Switcher */}
+                        <Box
+                          sx={{
+                            display: 'inline-flex',
+                            p: 0.4,
+                            borderRadius: 2,
+                            bgcolor: 'rgba(15, 23, 42, 0.06)',
+                            gap: 0.4,
+                            alignSelf: { xs: 'stretch', sm: 'auto' },
+                          }}
+                        >
+                          <Button
+                            size="small"
+                            fullWidth
+                            onClick={() => setMedSourceStore('AE_STORE')}
+                            variant={medSourceStore === 'AE_STORE' ? 'contained' : 'text'}
+                            sx={{
+                              textTransform: 'none',
+                              fontWeight: 800,
+                              fontSize: '0.73rem',
+                              borderRadius: 1.5,
+                              px: 1.4,
+                              py: 0.5,
+                              whiteSpace: 'nowrap',
+                              boxShadow: medSourceStore === 'AE_STORE' ? '0 2px 6px rgba(15,118,110,0.28)' : 'none',
+                              bgcolor: medSourceStore === 'AE_STORE' ? '#0f766e' : 'transparent',
+                              color: medSourceStore === 'AE_STORE' ? '#fff' : '#334155',
+                              '&:hover': {
+                                bgcolor: medSourceStore === 'AE_STORE' ? '#115e59' : 'rgba(15,23,42,0.06)',
+                              },
+                            }}
+                          >
+                            🏥 Emergency Store (Instant)
+                          </Button>
+                          <Button
+                            size="small"
+                            fullWidth
+                            onClick={() => setMedSourceStore('PHARMACY')}
+                            variant={medSourceStore === 'PHARMACY' ? 'contained' : 'text'}
+                            sx={{
+                              textTransform: 'none',
+                              fontWeight: 800,
+                              fontSize: '0.73rem',
+                              borderRadius: 1.5,
+                              px: 1.4,
+                              py: 0.5,
+                              whiteSpace: 'nowrap',
+                              boxShadow: medSourceStore === 'PHARMACY' ? '0 2px 6px rgba(121,80,242,0.28)' : 'none',
+                              bgcolor: medSourceStore === 'PHARMACY' ? '#7950f2' : 'transparent',
+                              color: medSourceStore === 'PHARMACY' ? '#fff' : '#334155',
+                              '&:hover': {
+                                bgcolor: medSourceStore === 'PHARMACY' ? '#6741d9' : 'rgba(15,23,42,0.06)',
+                              },
+                            }}
+                          >
+                            💊 Main Pharmacy (STAT Rx)
+                          </Button>
+                        </Box>
+                      </Stack>
+
+                      {medSourceStore === 'AE_STORE' ? (
+                        <UnitMiniStorePanel
+                          embedded
+                          unitCode="AE_STORE"
+                          patientId={selectedArrival.patientId}
+                          arrivalId={selectedArrival.id}
+                          patientName={
+                            selectedArrival.patient
+                              ? `${selectedArrival.patient.firstName} ${selectedArrival.patient.lastName}`.trim()
+                              : (selectedArrival.tempPatientName || 'Emergency Patient')
+                          }
+                          onDispensed={({ patientId: ensuredPatId, creditStatus }) => {
+                            if (ensuredPatId && !selectedArrival.patientId) {
+                              setSelectedArrival((prev) => prev ? { ...prev, patientId: ensuredPatId } : prev);
+                            }
+                            if (creditStatus) {
+                              setSelectedArrival((prev: any) => prev ? { ...prev, emergencyCreditStatus: creditStatus } : prev);
+                            } else if (ensuredPatId || selectedArrival.patientId) {
+                              refreshEmergencyCreditAndMeds(ensuredPatId || selectedArrival.patientId);
+                            }
+                            fetchData();
+                          }}
+                        />
+                      ) : (
                       <Stack spacing={2}>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                          <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                            Sends a STAT prescription directly to the <strong>Main Pharmacy Dispensary Queue</strong> (unblocked under the ₦50,000 Emergency Shield).
+                          </Typography>
+                          <Chip
+                            label={`${pharmacyCatalog.length} Medicines in Dictionary`}
+                            size="small"
+                            variant="outlined"
+                            sx={{ fontSize: '0.65rem', fontWeight: 800 }}
+                          />
+                        </Box>
                         <Autocomplete
                           fullWidth
                           size="small"
@@ -2979,7 +3698,29 @@ export default function Emergency() {
                         >
                           {submittingOrder ? 'Dispatching...' : `⚡ Dispatch ${statMedsList.length} STAT Medication Orders to Pharmacy`}
                         </Button>
+
+                        {/* Dispatched STAT Medications History for this Patient */}
+                        {bedsideMedOrders.length > 0 && (
+                          <Box sx={{ mt: 1, p: 1.5, borderRadius: 2, bgcolor: '#f5f3ff', border: '1px solid #ddd6fe' }}>
+                            <Typography variant="caption" fontWeight={800} color="#5b21b6" display="block" sx={{ mb: 0.75 }}>
+                              💊 Dispatched Pharmacy STAT Prescriptions ({bedsideMedOrders.length}):
+                            </Typography>
+                            <Stack spacing={0.5}>
+                              {bedsideMedOrders.slice(0, 8).map((rx: any, idx: number) => (
+                                <Stack key={rx.id || idx} direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" sx={{ borderBottom: '1px dashed #ddd6fe', pb: 0.4 }}>
+                                  <Typography variant="caption" fontWeight={700} color="#1e1b4b">
+                                    • {rx.medicationName || rx.name} {rx.dosage ? `(${rx.dosage})` : ''}
+                                  </Typography>
+                                  <Stack direction="row" spacing={0.5} alignItems="center">
+                                    <Chip size="small" label={rx.status || 'ORDERED'} color={rx.readyToGive ? 'success' : 'warning'} sx={{ height: 18, fontSize: '0.62rem', fontWeight: 800 }} />
+                                  </Stack>
+                                </Stack>
+                              ))}
+                            </Stack>
+                          </Box>
+                        )}
                       </Stack>
+                      )}
                     </Paper>
 
                     {/* STAT Lab Ordering (Multi-Select Data Dictionary) */}
@@ -3859,8 +4600,9 @@ export default function Emergency() {
         <DialogContent sx={{ mt: 2 }}>
           <Stack spacing={2}>
             <Alert severity="info" sx={{ borderRadius: 2 }}>
-              Submitting transfer releases the A&E Trolley spot and sends an electronic handover request to the receiving <strong>Ward Matron / Nursing Sister</strong>.
+              Submitting transfer releases the A&E Trolley spot and sends an electronic handover request to the receiving <strong>Ward Matron / Nursing Sister</strong>. Working diagnosis, A&amp;E SOAP notes, vitals, medications, and labs are auto-filled below.
             </Alert>
+            {loadingTransferPrefill && <LinearProgress sx={{ borderRadius: 1 }} />}
 
             <TextField
               label="Destination Inpatient Ward *"
@@ -3936,7 +4678,7 @@ export default function Emergency() {
               <TextField
                 label="Ward Handover & Care Instructions Notes"
                 multiline
-                rows={3}
+                rows={8}
                 fullWidth
                 value={transferHandoverNotes}
                 onChange={(e) => setTransferHandoverNotes(e.target.value)}
@@ -3967,8 +4709,9 @@ export default function Emergency() {
         <DialogContent sx={{ mt: 2 }}>
           <Stack spacing={2}>
             <Alert severity="warning" sx={{ borderRadius: 2 }}>
-              Submitting this transfer releases the A&E Trolley/Resus spot, creates a STAT Emergency Surgical Request in Theatre, and redirects directly to <strong>http://localhost:5173/theatre</strong>.
+              Submitting this transfer releases the A&E Trolley/Resus spot, creates a STAT Emergency Surgical Request in Theatre, and redirects directly to <strong>Operating Theatre</strong>. Working diagnosis, A&amp;E SOAP notes, vitals, medications, and labs are auto-filled below.
             </Alert>
+            {loadingTransferPrefill && <LinearProgress color="error" sx={{ borderRadius: 1 }} />}
 
             <TerminologyAutocomplete
               system="ICD10"
@@ -4039,7 +4782,7 @@ export default function Emergency() {
               <TextField
                 label="Handover Notes & Pre-Op Prep Instructions"
                 multiline
-                rows={3}
+                rows={8}
                 fullWidth
                 value={theatreNotes}
                 onChange={(e) => setTheatreNotes(e.target.value)}
@@ -4166,6 +4909,180 @@ export default function Emergency() {
         open={physioReferralOpen}
         onClose={() => setPhysioReferralOpen(false)}
         patient={physioReferralPatient}
+      />
+      <SpecialistReferralModal
+        open={specialistReferralOpen}
+        onClose={() => setSpecialistReferralOpen(false)}
+        patient={specialistReferralPatient}
+      />
+
+      {/* ── 14. EMERGENCY WARD (A&E) DISCHARGE DIALOG ── */}
+      <Dialog
+        open={dischargeEmOpen}
+        onClose={() => !submittingEmDischarge && setDischargeEmOpen(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800, bgcolor: '#ecfdf5', color: '#065f46', borderBottom: '1px solid #a7f3d0' }}>
+          Discharge Patient from Emergency Ward (A&amp;E)
+        </DialogTitle>
+        <DialogContent sx={{ pt: 2.5 }}>
+          {selectedArrival && (
+            <Stack spacing={2} sx={{ mt: 1 }}>
+              <Alert severity="info" sx={{ borderRadius: 2 }}>
+                <Typography variant="body2" fontWeight={800}>
+                  {selectedArrival.patient
+                    ? `${selectedArrival.patient.firstName} ${selectedArrival.patient.lastName}`
+                    : selectedArrival.tempPatientName || selectedArrival.arrivalCode}
+                </Typography>
+                <Typography variant="caption" display="block">
+                  Spot: <strong>{selectedArrival.bed?.bedCode || 'A&E Floor'}</strong>. Discharging immediately frees this Emergency bay/trolley and closes the A&amp;E encounter.
+                </Typography>
+              </Alert>
+
+              <FormControl fullWidth size="small">
+                <InputLabel>Discharge Disposition</InputLabel>
+                <Select
+                  label="Discharge Disposition"
+                  value={dischargeEmType}
+                  onChange={e => setDischargeEmType(e.target.value)}
+                >
+                  <MenuItem value="RECOVERED_HOME">Stabilized — Discharged Home</MenuItem>
+                  <MenuItem value="DAMA">Left / Discharged Against Medical Advice (DAMA)</MenuItem>
+                  <MenuItem value="REFERRED_OUT">Referred to External Facility</MenuItem>
+                </Select>
+              </FormControl>
+
+              <TextField
+                fullWidth
+                multiline
+                rows={3}
+                size="small"
+                label="Discharge Summary / Clinical Notes"
+                placeholder="e.g. Patient stabilized, pain controlled, vitals within normal limits..."
+                value={dischargeEmSummary}
+                onChange={e => setDischargeEmSummary(e.target.value)}
+              />
+
+              <TextField
+                fullWidth
+                multiline
+                rows={2}
+                size="small"
+                label="Take-Home & Follow-Up Advice"
+                placeholder="e.g. Follow up at Outpatient Clinic in 3 days or return if symptoms recur..."
+                value={dischargeEmFollowUp}
+                onChange={e => setDischargeEmFollowUp(e.target.value)}
+              />
+
+              {dischargeEmType === 'DAMA' && (
+                <Paper
+                  variant="outlined"
+                  sx={{ p: 1.8, borderRadius: 2, bgcolor: '#fffbeb', borderColor: '#f59e0b' }}
+                >
+                  <Typography variant="subtitle2" fontWeight={800} sx={{ color: '#92400e', mb: 1 }}>
+                    ⚖️ Official Faith Foundation DAMA Form Details (Optional Pre-Fill)
+                  </Typography>
+                  <Grid container spacing={1.2}>
+                    <Grid item xs={12} sm={6}>
+                      <TextField fullWidth size="small" label="Declarant Name (Mr/Mrs/Miss)" value={emDamaForm.signerName} onChange={e => setEmDamaForm(p => ({ ...p, signerName: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField fullWidth size="small" label="Relationship to Patient" value={emDamaForm.relationship} onChange={e => setEmDamaForm(p => ({ ...p, relationship: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    </Grid>
+                    <Grid item xs={12}>
+                      <TextField fullWidth size="small" label="Declarant Address" value={emDamaForm.signerAddress} onChange={e => setEmDamaForm(p => ({ ...p, signerAddress: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField fullWidth size="small" label="Witness (1) Name" value={emDamaForm.witness1Name} onChange={e => setEmDamaForm(p => ({ ...p, witness1Name: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField fullWidth size="small" label="Witness (1) Rank / Designation" value={emDamaForm.witness1Rank} onChange={e => setEmDamaForm(p => ({ ...p, witness1Rank: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField fullWidth size="small" label="Witness (2) Name" value={emDamaForm.witness2Name} onChange={e => setEmDamaForm(p => ({ ...p, witness2Name: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField fullWidth size="small" label="Witness (2) Rank / Designation" value={emDamaForm.witness2Rank} onChange={e => setEmDamaForm(p => ({ ...p, witness2Rank: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    </Grid>
+                  </Grid>
+                </Paper>
+              )}
+              {dischargeEmType === 'REFERRED_OUT' && (
+                <Paper
+                  variant="outlined"
+                  sx={{ p: 1.8, borderRadius: 2, bgcolor: '#eff6ff', borderColor: '#3b82f6' }}
+                >
+                  <Typography variant="subtitle2" fontWeight={800} sx={{ color: '#1e3a8a', mb: 1 }}>
+                    📤 Official Faith Foundation Letter of Referral Details
+                  </Typography>
+                  <Stack spacing={1.2}>
+                    <TextField fullWidth size="small" multiline rows={2} label="Receiving Facility / Consultant & Address" value={emReferralForm.receivingFacility} onChange={e => setEmReferralForm(p => ({ ...p, receivingFacility: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    <TextField fullWidth size="small" multiline rows={2} label="Presenting Complaints" value={emReferralForm.presentingComplaints} onChange={e => setEmReferralForm(p => ({ ...p, presentingComplaints: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    <TextField fullWidth size="small" multiline rows={2} label="Clinical Findings" value={emReferralForm.clinicalFindings} onChange={e => setEmReferralForm(p => ({ ...p, clinicalFindings: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    <TextField fullWidth size="small" label="Impression / Diagnosis" value={emReferralForm.impression} onChange={e => setEmReferralForm(p => ({ ...p, impression: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    <TextField fullWidth size="small" multiline rows={2} label="Previous Medication" value={emReferralForm.previousMedication} onChange={e => setEmReferralForm(p => ({ ...p, previousMedication: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                    <TextField fullWidth size="small" multiline rows={2} label="Reason for Referral" value={emReferralForm.reasonForReferral} onChange={e => setEmReferralForm(p => ({ ...p, reasonForReferral: e.target.value }))} sx={{ bgcolor: '#fff' }} />
+                  </Stack>
+                </Paper>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2, borderTop: '1px solid #e2e8f0', flexWrap: 'wrap', gap: 1 }}>
+          <Button onClick={() => setDischargeEmOpen(false)} disabled={submittingEmDischarge}>
+            Cancel
+          </Button>
+          {dischargeEmType === 'DAMA' && (
+            <Button variant="outlined" color="warning" onClick={triggerEmDamaPrint} disabled={submittingEmDischarge} sx={{ fontWeight: 800, textTransform: 'none' }}>
+              🖨️ Preview / Print DAMA Form
+            </Button>
+          )}
+          {dischargeEmType === 'REFERRED_OUT' && (
+            <Button variant="outlined" color="primary" onClick={triggerEmReferralPrint} disabled={submittingEmDischarge} sx={{ fontWeight: 800, textTransform: 'none' }}>
+              🖨️ Preview / Print Referral Letter
+            </Button>
+          )}
+          <Button
+            variant="contained"
+            color={dischargeEmType === 'DAMA' ? 'warning' : dischargeEmType === 'REFERRED_OUT' ? 'primary' : 'success'}
+            onClick={handleConfirmEmergencyDischarge}
+            disabled={submittingEmDischarge}
+            startIcon={submittingEmDischarge ? <CircularProgress size={16} color="inherit" /> : <CheckCircle />}
+            sx={{
+              fontWeight: 800,
+              bgcolor: dischargeEmType === 'DAMA' ? '#d97706' : dischargeEmType === 'REFERRED_OUT' ? '#1d4ed8' : '#059669',
+              '&:hover': { bgcolor: dischargeEmType === 'DAMA' ? '#b45309' : dischargeEmType === 'REFERRED_OUT' ? '#1e40af' : '#047857' },
+            }}
+          >
+            {submittingEmDischarge
+              ? 'Processing...'
+              : dischargeEmType === 'DAMA'
+              ? 'Confirm DAMA, Save to EMR & Print'
+              : dischargeEmType === 'REFERRED_OUT'
+              ? 'Confirm Referral, Save to EMR & Print'
+              : 'Confirm Discharge & Release Spot'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ── 15. DOCTOR ORDER OXYGEN / NEBULIZER / SUCTION / NURSING PROCEDURE ── */}
+      <OrderNursingProcedureDialog
+        open={emNursingProcOpen}
+        onClose={() => setEmNursingProcOpen(false)}
+        mode="DOCTOR_ORDER"
+        patient={
+          selectedArrival?.patientId || selectedArrival?.patient?.id
+            ? {
+                id: selectedArrival.patientId || selectedArrival.patient?.id || '',
+                name: selectedArrival.patient
+                  ? `${selectedArrival.patient.firstName} ${selectedArrival.patient.lastName}`.trim()
+                  : selectedArrival.tempPatientName || selectedArrival.arrivalCode,
+                mrn: selectedArrival.patient?.patientNumber,
+                wardName: `Emergency Ward (A&E) • ${selectedArrival.bed?.bedCode || 'Floor'}`,
+              }
+            : null
+        }
       />
 
       {/* ── 13. SHARED EXTERNAL LAB RESULT ENTRY DIALOG (TWO-WAY SYNCED WITH LIMS) ── */}

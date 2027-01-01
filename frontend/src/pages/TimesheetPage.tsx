@@ -504,47 +504,41 @@ export default function TimesheetPage() {
       }));
   }, [employees]);
 
-  // Executive Administrators & Bishop Dropdown Options — strictly from live database employees
-  // Prioritizes Hospital Administrator role first (not Super Admin), then Bishop, then Medical Director, then Super Admin
+  // Hospital Administrator Dropdown Options — strictly from live database employees having the Hospital Administrator role
   const EXECUTIVE_ADMIN_OPTIONS = useMemo(() => {
     if (!employees || employees.length === 0) return [];
 
     const filtered = employees.filter((emp: any) => {
-      const role = (emp.role || emp.designation || '').toLowerCase();
-      const dept = (emp.department || '').toLowerCase();
-      return (
-        role.includes('admin') ||
-        role.includes('bishop') ||
-        role.includes('medical director') ||
-        dept.includes('executive') ||
-        dept.includes('diocese')
-      );
-    }).map((emp: any) => {
-      const fullName = `${emp.firstName} ${emp.lastName}`.trim();
+      const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim().toLowerCase();
       const roleLower = String(emp.role || '').toLowerCase();
       const desigLower = String(emp.designation || '').toLowerCase();
-      const nameLower = fullName.toLowerCase();
       const isSuperAdminAccount =
         roleLower.includes('super_admin') ||
         roleLower.includes('super admin') ||
         desigLower.includes('super admin') ||
-        nameLower.includes('superadmin');
+        fullName.includes('superadmin');
       const isBishop = roleLower.includes('bishop') || (emp.department || '').toLowerCase().includes('diocese');
-      const isHospitalAdmin =
-        !isSuperAdminAccount &&
-        !isBishop &&
-        (roleLower.includes('hospital administrator') ||
-          roleLower === 'admin' ||
-          roleLower === 'administrator' ||
-          desigLower.includes('hospital administrator') ||
-          nameLower.includes('hospital administrator'));
-      const priority = isHospitalAdmin ? 0 : isBishop ? 1 : !isSuperAdminAccount ? 2 : 3;
+      if (isSuperAdminAccount || isBishop) return false;
+      return (
+        roleLower.includes('hospital administrator') ||
+        desigLower.includes('hospital administrator') ||
+        roleLower === 'admin' ||
+        roleLower === 'administrator' ||
+        desigLower === 'admin' ||
+        desigLower === 'administrator'
+      );
+    }).map((emp: any) => {
+      const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim();
+      const roleLower = String(emp.role || '').toLowerCase();
+      const desigLower = String(emp.designation || '').toLowerCase();
+      const isExactHospitalAdmin =
+        roleLower.includes('hospital administrator') || desigLower.includes('hospital administrator');
       return {
         id: emp.id || emp.employeeId,
         name: fullName,
-        title: emp.role || emp.designation || 'Hospital Administrator',
-        isBishop,
-        priority,
+        title: emp.designation || emp.role || 'Hospital Administrator',
+        isBishop: false,
+        priority: isExactHospitalAdmin ? 0 : 1,
       };
     });
 
@@ -1496,8 +1490,8 @@ export default function TimesheetPage() {
         compliancePercentage: generatedGrid.compliancePercentage,
         status: 'DRAFT',
         staffSignature: { signed: false, name: emp ? `${emp.firstName} ${emp.lastName}` : currentUserName, date: null, signatureData: savedSignature?.signatureData || null },
-        supervisorSignature: { signed: false, name: selectedCoordinator || 'Chinedu Okafor', role: 'Revenue Unit Lead', date: null, signatureData: null },
-        adminSignature: { signed: false, name: selectedAdmin || 'Amedu Alapa', role: 'Hospital Administrator', date: null, signatureData: null },
+        supervisorSignature: { signed: false, name: selectedCoordinator || '', role: 'Direct Supervisor', date: null, signatureData: null },
+        adminSignature: { signed: false, name: selectedAdmin || '', role: 'Hospital Administrator', date: null, signatureData: null },
         comments: '',
         returnInfo: null
       };
@@ -1550,14 +1544,14 @@ export default function TimesheetPage() {
         },
         supervisorSignature: {
           signed: false,
-          name: selectedCoordinator || 'Chinedu Okafor',
-          role: 'Revenue Unit Lead',
+          name: selectedCoordinator || '',
+          role: 'Direct Supervisor',
           date: null,
           signatureData: null
         },
         adminSignature: {
           signed: false,
-          name: selectedAdmin || 'Amedu Alapa',
+          name: selectedAdmin || '',
           role: 'Hospital Administrator',
           date: null,
           signatureData: null
@@ -1613,14 +1607,14 @@ export default function TimesheetPage() {
         },
         supervisorSignature: {
           signed: false,
-          name: selectedCoordinator || 'Chinedu Okafor',
-          role: 'Revenue Unit Lead',
+          name: selectedCoordinator || '',
+          role: 'Direct Supervisor',
           date: null,
           signatureData: null
         },
         adminSignature: {
           signed: false,
-          name: selectedAdmin || 'Amedu Alapa',
+          name: selectedAdmin || '',
           role: 'Hospital Administrator',
           date: null,
           signatureData: null
@@ -2080,7 +2074,7 @@ export default function TimesheetPage() {
       return;
     }
     try {
-      const effectiveAdmin = adminName || (isSuperAdminOrBishop ? currentUserName : 'Amedu Alapa');
+      const effectiveAdmin = adminName || (isSuperAdminOrBishop ? currentUserName : '');
       const isBishop = effectiveAdmin.toLowerCase().includes('bishop') || effectiveAdmin.toLowerCase().includes('most rev') || effectiveAdmin.toLowerCase().includes('fr.');
       const sigData = savedSignature.signatureData;
       
@@ -2979,7 +2973,11 @@ export default function TimesheetPage() {
                     onChange={(e) => handleYearChange(Number(e.target.value))}
                     sx={{ minWidth: 100, fontWeight: 700, bgcolor: '#ffffff' }}
                   >
-                    {[2026, 2025, 2024, 2023].map(y => (
+                    {(() => {
+                      const maxYear = Math.max(new Date().getFullYear(), selectedYear) + 1;
+                      const minYear = 2023;
+                      return Array.from({ length: maxYear - minYear + 1 }, (_, i) => maxYear - i);
+                    })().map(y => (
                       <MenuItem key={y} value={y}>{y}</MenuItem>
                     ))}
                   </Select>
@@ -3999,7 +3997,7 @@ export default function TimesheetPage() {
                             No Bishop / Diocesan Patron onboarded yet
                           </MenuItem>
                         )
-                      ) : (
+                      ) : ELIGIBLE_SUPERVISORS.length > 0 ? (
                         ELIGIBLE_SUPERVISORS.map((s) => (
                           <MenuItem key={s.id || s.name} value={s.name}>
                             <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ width: '100%' }}>
@@ -4016,10 +4014,9 @@ export default function TimesheetPage() {
                             </Stack>
                           </MenuItem>
                         ))
-                      )}
-                      {!isAdminTimesheet && !ELIGIBLE_SUPERVISORS.some(s => s.name === selectedCoordinator) && selectedCoordinator && (
-                        <MenuItem value={selectedCoordinator}>
-                          {selectedCoordinator}
+                      ) : (
+                        <MenuItem value="" disabled>
+                          No mapped supervisor — assign in Supervisor Mapping
                         </MenuItem>
                       )}
                     </Select>
@@ -4225,14 +4222,15 @@ export default function TimesheetPage() {
                           }
                         }}
                       >
-                        {EXECUTIVE_ADMIN_OPTIONS.map((a) => (
-                          <MenuItem key={a.id || a.name} value={a.name}>
-                            {a.name} ({a.title})
-                          </MenuItem>
-                        ))}
-                        {!EXECUTIVE_ADMIN_OPTIONS.some(a => a.name === selectedAdmin) && selectedAdmin && (
-                          <MenuItem value={selectedAdmin}>
-                            {selectedAdmin}
+                        {EXECUTIVE_ADMIN_OPTIONS.length > 0 ? (
+                          EXECUTIVE_ADMIN_OPTIONS.map((a) => (
+                            <MenuItem key={a.id || a.name} value={a.name}>
+                              {a.name} ({a.title})
+                            </MenuItem>
+                          ))
+                        ) : (
+                          <MenuItem value="" disabled>
+                            No Hospital Administrator staff configured
                           </MenuItem>
                         )}
                       </Select>
@@ -4502,7 +4500,7 @@ export default function TimesheetPage() {
                               startIcon={<Visibility sx={{ fontSize: '14px !important' }} />}
                               onClick={() => {
                                 setSelectedReviewTs(ts);
-                                setReviewTargetAdmin(selectedAdmin || 'Amedu Alapa');
+                                setReviewTargetAdmin(selectedAdmin || '');
                                 setReviewModalOpen(true);
                               }}
                               sx={{
@@ -5916,16 +5914,7 @@ export default function TimesheetPage() {
                     </MenuItem>
                   ))
                 ) : (
-                  [
-                    <MenuItem key="EMP-006" value="EMP-006">Mary Okon (Senior Cashier & Revenue Officer)</MenuItem>,
-                    <MenuItem key="EMP-012" value="EMP-012">David Adeleke (Senior Accountant & Auditor)</MenuItem>,
-                    <MenuItem key="EMP-009" value="EMP-009">Chinedu Okafor (Revenue Unit Lead & Accountant)</MenuItem>,
-                    <MenuItem key="EMP-007" value="EMP-007">Blessing Ugwu (Cashier / Front Desk)</MenuItem>,
-                    <MenuItem key="EMP-008" value="EMP-008">Ibrahim Danladi (Cashier / Emergency Desk)</MenuItem>,
-                    <MenuItem key="EMP-001" value="EMP-001">Dr. Emeka Okafor (Consultant Physician)</MenuItem>,
-                    <MenuItem key="EMP-002" value="EMP-002">Ngozi Adeyemi (Chief Matron / Nursing)</MenuItem>,
-                    <MenuItem key="EMP-013" value="EMP-013">Dr. Emmanuel Vegher (Chief Consultant Physician)</MenuItem>
-                  ]
+                  <MenuItem value="" disabled>No staff records loaded yet</MenuItem>
                 )}
               </Select>
             </FormControl>
@@ -5953,7 +5942,11 @@ export default function TimesheetPage() {
                     label="Year"
                     onChange={(e) => setNewTsYear(e.target.value)}
                   >
-                    {['2026', '2025', '2024'].map(y => (
+                    {(() => {
+                      const maxYear = Math.max(new Date().getFullYear(), Number(newTsYear) || 0) + 1;
+                      const minYear = 2023;
+                      return Array.from({ length: maxYear - minYear + 1 }, (_, i) => String(maxYear - i));
+                    })().map(y => (
                       <MenuItem key={y} value={y}>{y}</MenuItem>
                     ))}
                   </Select>
@@ -7136,7 +7129,7 @@ export default function TimesheetPage() {
                             <Chip label="Certified & Approved" size="small" color="success" sx={{ fontWeight: 800, fontSize: '0.68rem', height: 20 }} />
                           </Box>
                           <Typography variant="subtitle1" fontWeight={800} color="#0f172a" sx={{ mt: 0.5 }}>
-                            {selectedReviewTs.adminSignature?.name || selectedAdmin || 'Tunde Fashola'}
+                            {selectedReviewTs.adminSignature?.name || selectedAdmin || 'Hospital Administrator'}
                           </Typography>
                           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
                             {selectedReviewTs.adminSignature?.role || 'Hospital Administrator'}

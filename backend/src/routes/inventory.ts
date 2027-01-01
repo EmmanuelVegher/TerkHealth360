@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import jwt from 'jsonwebtoken';
 import { prisma } from '../prisma.js';
 import { logAudit } from '../utils/auditHelper.js';
 import { extractDrugFromImage } from '../utils/drugVisionExtractor.js';
@@ -7,7 +8,27 @@ import { isHardResetActive } from '../utils/resetState.js';
 const router = Router();
 
 const authMiddleware = (req: any, res: any, next: NextFunction) => {
-  req.user = { id: 'SYSTEM' }; 
+  const authHeader = req.headers?.authorization;
+  const token = authHeader && authHeader.startsWith('Bearer ')
+    ? authHeader.split(' ')[1]
+    : (req.query?.token as string | undefined);
+
+  if (token && process.env.JWT_SECRET) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET) as any;
+      if (decoded) {
+        if (decoded.userId && !decoded.id) decoded.id = decoded.userId;
+        if (decoded.id && !decoded.userId) decoded.userId = decoded.id;
+        req.user = decoded;
+        return next();
+      }
+    } catch {
+      // Fall through to SYSTEM fallback for non-admin routes
+    }
+  }
+  if (!req.user) {
+    req.user = { id: 'SYSTEM' };
+  }
   next();
 };
 
@@ -186,19 +207,22 @@ export const DEFAULT_CONTROLLED_SUBSTANCES = [
 async function ensureMasterCatalogueAndControlledSubstances() {
   if (isHardResetActive()) return;
   try {
-    const defaultStores = [
-      { name: 'Central Pharmacy Warehouse', code: 'WH-MAIN', location: 'Main Block Ground Floor', capacity: 50000 },
-      { name: 'Pharmacy Dispensary', code: 'DISP-MAIN', location: 'Pharmacy Dispensary Hall', capacity: 20000 },
-      { name: 'OPD Pharmacy Depot', code: 'OPD-PHARM', location: 'Outpatient Building 1st Floor', capacity: 15000 },
-      { name: 'Main Clinical Laboratory Reagent Store', code: 'LAB-MAIN', location: 'Laboratory Wing 2nd Floor', capacity: 25000 },
-      { name: 'Blood Bank Storage Vault', code: 'BLOOD-BANK', location: 'Blood Transfusion Unit', capacity: 10000 },
-    ];
-    for (const store of defaultStores) {
-      await prisma.pharmacyWarehouse.upsert({
-        where: { code: store.code },
-        update: { name: store.name, location: store.location },
-        create: store,
-      }).catch(() => {});
+    const existingWhCount = await prisma.pharmacyWarehouse.count();
+    if (existingWhCount === 0) {
+      const defaultStores = [
+        { name: 'Central Pharmacy Warehouse', code: 'WH-MAIN', location: 'Main Block Ground Floor', capacity: 50000 },
+        { name: 'Pharmacy Dispensary', code: 'DISP-MAIN', location: 'Pharmacy Dispensary Hall', capacity: 20000 },
+        { name: 'OPD Pharmacy Depot', code: 'OPD-PHARM', location: 'Outpatient Building 1st Floor', capacity: 15000 },
+        { name: 'Main Clinical Laboratory Reagent Store', code: 'LAB-MAIN', location: 'Laboratory Wing 2nd Floor', capacity: 25000 },
+        { name: 'Blood Bank Storage Vault', code: 'BLOOD-BANK', location: 'Blood Transfusion Unit', capacity: 10000 },
+      ];
+      for (const store of defaultStores) {
+        await prisma.pharmacyWarehouse.upsert({
+          where: { code: store.code },
+          update: {},
+          create: store,
+        }).catch(() => {});
+      }
     }
 
     const whMain = await prisma.pharmacyWarehouse.findFirst({ where: { code: 'WH-MAIN' } });
@@ -514,9 +538,26 @@ router.post('/ai-auto-create-drug', authMiddleware, async (req: any, res: Respon
   }
 });
 
+let warehouseDeptLinksReady = false;
+async function ensureWarehouseDeptLinksTable() {
+  if (warehouseDeptLinksReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS warehouse_department_links (
+      warehouse_id TEXT PRIMARY KEY,
+      department_id TEXT,
+      department_name TEXT,
+      department_code TEXT,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  warehouseDeptLinksReady = true;
+}
+
 router.get('/warehouses', async (req: Request, res: Response) => {
   try {
-    if (!isHardResetActive()) {
+    await ensureWarehouseDeptLinksTable().catch(() => {});
+    const existingWarehouseCount = await prisma.pharmacyWarehouse.count();
+    if (!isHardResetActive() && existingWarehouseCount === 0) {
       const defaultStores = [
         { name: 'Central Pharmacy Warehouse', code: 'WH-MAIN', location: 'Main Block Ground Floor', capacity: 50000 },
         { name: 'Pharmacy Dispensary', code: 'DISP-MAIN', location: 'Pharmacy Dispensary Hall', capacity: 20000 },
@@ -527,7 +568,7 @@ router.get('/warehouses', async (req: Request, res: Response) => {
       for (const store of defaultStores) {
         await prisma.pharmacyWarehouse.upsert({
           where: { code: store.code },
-          update: { name: store.name, location: store.location },
+          update: {},
           create: store,
         }).catch(() => {});
       }
@@ -577,20 +618,110 @@ router.get('/warehouses', async (req: Request, res: Response) => {
       }
     }
 
-    res.json({ success: true, data: warehouses });
+    const linkRows = (await prisma.$queryRawUnsafe(
+      `SELECT warehouse_id, department_id, department_name, department_code FROM warehouse_department_links`
+    ).catch(() => [])) as any[];
+    const linkMap = new Map<string, any>();
+    for (const r of linkRows) {
+      linkMap.set(String(r.warehouse_id), {
+        departmentId: r.department_id || '',
+        departmentName: r.department_name || '',
+        departmentCode: r.department_code || '',
+      });
+    }
+
+    const enrichedWarehouses = warehouses.map(w => ({
+      ...w,
+      ...(linkMap.get(w.id) || { departmentId: '', departmentName: '', departmentCode: '' }),
+    }));
+
+    res.json({ success: true, data: enrichedWarehouses });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
+async function isWarehouseAdmin(req: any): Promise<boolean> {
+  const checkAdminValues = (roleVal: any, rolesVal: any, designationVal: any, usernameVal?: any) => {
+    const role = String(roleVal || '').toUpperCase();
+    const roles: string[] = Array.isArray(rolesVal)
+      ? rolesVal.map((r: any) => String(typeof r === 'string' ? r : (r?.name || r?.role?.name || '')).toUpperCase())
+      : [];
+    const designation = String(designationVal || '').toLowerCase();
+    const username = String(usernameVal || '').toLowerCase();
+    return (
+      role === 'SUPER_ADMIN' ||
+      role === 'ADMIN' ||
+      role === 'ADMINISTRATOR' ||
+      roles.includes('SUPER_ADMIN') ||
+      roles.includes('ADMIN') ||
+      roles.includes('ADMINISTRATOR') ||
+      designation.includes('admin') ||
+      username === 'superadmin' ||
+      username === 'admin'
+    );
+  };
+
+  if (checkAdminValues(req?.user?.role, req?.user?.roles, req?.user?.designation || req?.user?.staff?.designation, req?.user?.username)) {
+    return true;
+  }
+
+  const userId = req?.user?.id || req?.user?.userId;
+  if (userId && userId !== 'SYSTEM') {
+    try {
+      const dbUser = await prisma.user.findUnique({
+        where: { id: String(userId) },
+        include: {
+          roles: { include: { role: true } },
+          staff: { select: { designation: true } },
+        },
+      });
+      if (dbUser) {
+        const dbRoles = dbUser.roles.map((ur: any) => ur.role?.name).filter(Boolean);
+        return checkAdminValues((dbUser as any).role, dbRoles, dbUser.staff?.designation, dbUser.username);
+      }
+    } catch {
+      // Ignore lookup errors
+    }
+  }
+  return false;
+}
+
 router.post('/warehouses', authMiddleware, async (req: any, res: Response) => {
   try {
-    const { name, code, location, capacity } = req.body;
+    if (!(await isWarehouseAdmin(req))) {
+      return res.status(403).json({ success: false, error: 'Only Admin or Super Admin can configure warehouse locations.' });
+    }
+    const name = String(req.body?.name || '').trim();
+    const code = String(req.body?.code || '').trim();
+    const location = String(req.body?.location || '').trim();
+    const capacity = Number(req.body?.capacity) || 0;
+    if (!name || !code) {
+      return res.status(400).json({ success: false, error: 'Location Name and Short Code are required.' });
+    }
     const wh = await prisma.pharmacyWarehouse.create({
-      data: { name, code, location, capacity: Number(capacity) || 0 }
+      data: { name, code, location, capacity }
     });
-    res.json({ success: true, data: wh });
+    const departmentId = String(req.body?.departmentId || '').trim();
+    const departmentName = String(req.body?.departmentName || '').trim();
+    const departmentCode = String(req.body?.departmentCode || '').trim();
+    if (departmentId || departmentName) {
+      await ensureWarehouseDeptLinksTable().catch(() => {});
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO warehouse_department_links (warehouse_id, department_id, department_name, department_code, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (warehouse_id) DO UPDATE SET department_id = EXCLUDED.department_id, department_name = EXCLUDED.department_name, department_code = EXCLUDED.department_code, updated_at = NOW()`,
+        wh.id,
+        departmentId || null,
+        departmentName || null,
+        departmentCode || null
+      ).catch(() => {});
+    }
+    res.json({ success: true, data: { ...wh, departmentId, departmentName, departmentCode } });
   } catch (error: any) {
+    if (error?.code === 'P2002') {
+      return res.status(400).json({ success: false, error: 'A warehouse location with that short code already exists.' });
+    }
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -950,19 +1081,61 @@ router.post('/adjustments', authMiddleware, async (req: any, res: Response) => {
 
 router.put('/warehouses/:id', authMiddleware, async (req: any, res: Response) => {
   try {
-    const { name, code, location, capacity } = req.body;
+    if (!(await isWarehouseAdmin(req))) {
+      return res.status(403).json({ success: false, error: 'Only Admin or Super Admin can update warehouse locations.' });
+    }
+    const existing = await prisma.pharmacyWarehouse.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Warehouse location not found.' });
+    }
+    const name = req.body?.name !== undefined ? String(req.body.name).trim() : existing.name;
+    const code = req.body?.code !== undefined ? String(req.body.code).trim() : existing.code;
+    const location = req.body?.location !== undefined ? String(req.body.location).trim() : existing.location;
+    const capacity = req.body?.capacity !== undefined && req.body?.capacity !== '' ? Number(req.body.capacity) : existing.capacity;
+    if (!name || !code) {
+      return res.status(400).json({ success: false, error: 'Location Name and Short Code are required.' });
+    }
     const warehouse = await prisma.pharmacyWarehouse.update({
       where: { id: req.params.id },
-      data: { name, code, location, capacity: Number(capacity) }
+      data: { name, code, location, capacity: Number.isFinite(capacity) ? capacity : existing.capacity }
     });
-    res.json({ success: true, data: warehouse });
+    const hasDeptField = req.body?.departmentId !== undefined || req.body?.departmentName !== undefined;
+    const departmentId = String(req.body?.departmentId || '').trim();
+    const departmentName = String(req.body?.departmentName || '').trim();
+    const departmentCode = String(req.body?.departmentCode || '').trim();
+    if (hasDeptField) {
+      await ensureWarehouseDeptLinksTable().catch(() => {});
+      if (departmentId || departmentName) {
+        await prisma.$executeRawUnsafe(
+          `INSERT INTO warehouse_department_links (warehouse_id, department_id, department_name, department_code, updated_at)
+           VALUES ($1, $2, $3, $4, NOW())
+           ON CONFLICT (warehouse_id) DO UPDATE SET department_id = EXCLUDED.department_id, department_name = EXCLUDED.department_name, department_code = EXCLUDED.department_code, updated_at = NOW()`,
+          warehouse.id,
+          departmentId || null,
+          departmentName || null,
+          departmentCode || null
+        ).catch(() => {});
+      } else {
+        await prisma.$executeRawUnsafe(
+          `DELETE FROM warehouse_department_links WHERE warehouse_id = $1`,
+          warehouse.id
+        ).catch(() => {});
+      }
+    }
+    res.json({ success: true, data: { ...warehouse, departmentId, departmentName, departmentCode } });
   } catch (error: any) {
+    if (error?.code === 'P2002') {
+      return res.status(400).json({ success: false, error: 'Another warehouse location already uses that short code.' });
+    }
     res.status(500).json({ success: false, error: error.message });
   }
 });
 
 router.delete('/warehouses/:id', authMiddleware, async (req: any, res: Response) => {
   try {
+    if (!(await isWarehouseAdmin(req))) {
+      return res.status(403).json({ success: false, error: 'Only Admin or Super Admin can delete warehouse locations.' });
+    }
     const { id } = req.params;
     const targetEvacuateWarehouseId = req.body?.targetEvacuateWarehouseId || req.query?.targetEvacuateWarehouseId;
 
@@ -1033,6 +1206,19 @@ router.delete('/warehouses/:id', authMiddleware, async (req: any, res: Response)
           data: { warehouseId: null }
         });
       }
+    }
+
+    // Re-point or detach any dependent transfers, stock adjustments, and IoT devices so FK constraints never block deletion
+    const fallbackId = targetWarehouse && targetWarehouse.id !== id ? targetWarehouse.id : null;
+    if (fallbackId) {
+      await prisma.pharmacyTransfer.updateMany({ where: { sourceId: id }, data: { sourceId: fallbackId } }).catch(() => {});
+      await prisma.pharmacyTransfer.updateMany({ where: { destinationId: id }, data: { destinationId: fallbackId } }).catch(() => {});
+      await prisma.pharmacyStockAdjustment.updateMany({ where: { warehouseId: id }, data: { warehouseId: fallbackId } }).catch(() => {});
+      await prisma.pharmacyIoTDevice.updateMany({ where: { warehouseId: id }, data: { warehouseId: fallbackId } }).catch(() => {});
+    } else {
+      await prisma.pharmacyTransfer.deleteMany({ where: { OR: [{ sourceId: id }, { destinationId: id }] } }).catch(() => {});
+      await prisma.pharmacyStockAdjustment.deleteMany({ where: { warehouseId: id } }).catch(() => {});
+      await prisma.pharmacyIoTDevice.deleteMany({ where: { warehouseId: id } }).catch(() => {});
     }
 
     await prisma.pharmacyWarehouse.delete({ where: { id } });
@@ -1315,6 +1501,7 @@ router.post('/receipts', authMiddleware, async (req: any, res: Response) => {
   try {
     const {
       poId,
+      requisitionId,
       supplierId,
       itemId,
       warehouseId,
@@ -1386,6 +1573,13 @@ router.post('/receipts', authMiddleware, async (req: any, res: Response) => {
     }
 
     const grnNo = 'GRN-' + Date.now().toString().slice(-6);
+
+    if (requisitionId) {
+      await prisma.pharmacyRequisition.update({
+        where: { id: String(requisitionId) },
+        data: { status: 'RECEIVED' },
+      }).catch(() => {});
+    }
 
     // 2. Create GRN Header
     const grn = await prisma.pharmacyGRN.create({
@@ -2512,6 +2706,9 @@ router.post('/items/bulk', authMiddleware, async (req: any, res: Response) => {
 
 router.post('/warehouses/bulk', authMiddleware, async (req: any, res: Response) => {
   try {
+    if (!(await isWarehouseAdmin(req))) {
+      return res.status(403).json({ success: false, error: 'Only Admin or Super Admin can bulk import warehouse locations.' });
+    }
     const items = req.body;
     let count = 0;
     for (const item of items) {

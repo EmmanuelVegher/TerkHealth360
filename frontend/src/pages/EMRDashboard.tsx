@@ -16,7 +16,7 @@ import {
   MedicalServices, Science, Receipt, Launch, MonitorHeart, Air, Scale,
   FitnessCenter, RestartAlt, FilterAlt, Close, CloudSync, SyncAlt, HealthAndSafety,
   Edit, CloudDownload, Assignment, LibraryBooks, Storage, Description, Check, ExpandMore, Sync,
-  FolderShared, PersonalVideo, EventNote,
+  FolderShared, PersonalVideo, EventNote, Visibility, PictureAsPdf,
 } from '@mui/icons-material';
 import {
   ResponsiveContainer, AreaChart, Area, LineChart, Line, BarChart, Bar,
@@ -24,6 +24,7 @@ import {
 } from 'recharts';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../services/api';
+import { openHospitalPrintPreview } from '../utils/printPreviewHelper';
 import { ClinicalChartsHub } from '../components/ClinicalChartsHub';
 import { TreatmentChartPrintTemplate } from '../components/TreatmentChartPrintTemplate';
 import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
@@ -224,6 +225,226 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
   const [labOrders, setLabOrders] = useState<any[]>([]);
   const [extResultTarget, setExtResultTarget] = useState<ExternalLabReferralTarget | null>(null);
   const [printingTreatmentChart, setPrintingTreatmentChart] = useState(false);
+  const [fullHistoryModalOpen, setFullHistoryModalOpen] = useState(false);
+
+  const flattenPrescriptionsForHistory = () => {
+    const flattened: Array<{
+      date: string;
+      drugName: string;
+      dosage: string;
+      route: string;
+      frequency: string;
+      duration: string;
+      prescriber: string;
+      status: string;
+    }> = [];
+
+    for (const rx of unifiedPrescriptionsList || []) {
+      const dt = rx.orderedAt || rx.authoredOn || rx.createdAt;
+      const dateStr = dt ? new Date(dt).toLocaleDateString('en-GB') : '—';
+      const prescriber = rx.prescriber
+        ? `Dr. ${rx.prescriber.firstName || ''} ${rx.prescriber.lastName || ''}`.trim()
+        : rx.prescriberName || rx.doctorName || 'Attending Doctor';
+
+      if (Array.isArray(rx.items) && rx.items.length > 0) {
+        for (const item of rx.items) {
+          const ind = String(item.clinicalIndication || '').trim();
+          const isExt =
+            ind.toLowerCase().startsWith('external purchase:') ||
+            item.medication?.itemCode === 'EXT-PURCHASE-MED' ||
+            item.medication?.genericName === 'External Purchase Medication';
+          let drugName = '';
+          if (ind.toLowerCase().startsWith('external purchase:')) {
+            drugName = ind.replace(/^external purchase:\s*/i, '').trim();
+          } else if (item.medication && item.medication.genericName !== 'External Purchase Medication') {
+            drugName = item.medication.brandName
+              ? `${item.medication.genericName} (${item.medication.brandName})`
+              : item.medication.genericName;
+          } else if (item.name || item.medicationName) {
+            drugName = item.name || item.medicationName;
+          } else {
+            drugName = ind || 'Prescribed Medication';
+          }
+          if (isExt && !drugName.toLowerCase().includes('external')) {
+            drugName = `${drugName} (External Purchase)`;
+          }
+          flattened.push({
+            date: dateStr,
+            drugName,
+            dosage: item.dose || item.strength || '—',
+            route: item.route || item.dosageForm || 'PO',
+            frequency: item.frequency || '—',
+            duration: item.duration || (item.durationDays ? `${item.durationDays} days` : ''),
+            prescriber,
+            status: item.status || rx.status || 'ORDERED',
+          });
+        }
+      } else {
+        flattened.push({
+          date: dateStr,
+          drugName: rx.medicationName || rx.medicationDisplay || rx.name || rx.medicationCode || 'Prescribed Medication',
+          dosage: rx.dosage || rx.dosageInstruction || rx.dosageText || rx.dose || '—',
+          route: rx.route || 'PO',
+          frequency: rx.frequency || '—',
+          duration: rx.duration || '',
+          prescriber,
+          status: rx.status || 'ORDERED',
+        });
+      }
+    }
+    return flattened;
+  };
+
+  const handleOpenFullMedicalHistoryPdf = () => {
+    if (!emrData?.patient) return;
+    const p = emrData.patient;
+    const fullName = `${p.firstName || ''} ${p.lastName || ''}`.trim() || 'Patient';
+    const mrn = p.patientNumber || p.id?.substring(0, 8).toUpperCase() || '—';
+    const dobStr = p.birthDate ? new Date(p.birthDate).toLocaleDateString('en-GB') : 'N/A';
+    const ageStr = p.birthDate ? `${Math.max(0, new Date().getFullYear() - new Date(p.birthDate).getFullYear())} yrs` : 'N/A';
+    const esc = (v: any) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const origin = window.location.origin;
+
+    const allergiesHtml = (emrData.allergies || []).length > 0
+      ? (emrData.allergies || []).map((a: any) => `<span class="badge-red">${esc(a.allergen)}${a.severity ? ` (${esc(a.severity)})` : ''}</span>`).join(' ')
+      : '<span style="color:#64748b;">No known drug allergies recorded.</span>';
+
+    const problemsHtml = (emrData.activeProblems || []).length > 0
+      ? (emrData.activeProblems || []).map((c: any) => `<li><strong>${esc(c.code || '')}</strong> ${esc(c.display || c.name || '')} <span style="color:#64748b;">(${c.createdAt ? new Date(c.createdAt).toLocaleDateString('en-GB') : ''})</span></li>`).join('')
+      : '<li style="color:#64748b;">No active diagnoses recorded.</li>';
+
+    const soapHtml = (emrData.consultationNotes || []).length > 0
+      ? (emrData.consultationNotes || []).map((n: any) => `
+          <div class="soap-card">
+            <div class="soap-hdr">
+              <strong>${esc(n.doctorName || 'Medical Officer')}</strong> ${n.doctorDesignation ? `(${esc(n.doctorDesignation)})` : ''}
+              <span>${n.createdAt ? new Date(n.createdAt).toLocaleString('en-GB') : ''}</span>
+            </div>
+            ${n.subjective ? `<div><strong>S:</strong> ${esc(n.subjective)}</div>` : ''}
+            ${n.objective ? `<div><strong>O:</strong> ${esc(n.objective)}</div>` : ''}
+            ${n.assessment ? `<div><strong>A:</strong> ${esc(n.assessment)}</div>` : ''}
+            ${n.plan ? `<div><strong>P:</strong> ${esc(n.plan)}</div>` : ''}
+          </div>
+        `).join('')
+      : '<p style="color:#64748b;font-size:12px;">No consultation / SOAP notes recorded.</p>';
+
+    const vitalsRows = (emrData.triageRecords || []).slice(0, 30).map((t: any) => {
+      const dt = t.createdAt ? new Date(t.createdAt) : null;
+      const signer = t.creator ? `${t.creator.firstName || ''} ${t.creator.lastName || ''}`.trim() : 'Nurse';
+      return `<tr>
+        <td>${dt ? dt.toLocaleDateString('en-GB') : '—'}</td>
+        <td>${dt ? dt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '—'}</td>
+        <td>${t.temperature ? `${t.temperature}°C` : '—'}</td>
+        <td>${t.pulseRate || '—'}</td>
+        <td>${t.respiratoryRate || '—'}</td>
+        <td>${t.systolic || t.diastolic ? `${t.systolic || '—'}/${t.diastolic || '—'}` : '—'}</td>
+        <td>${t.spo2 ? `${t.spo2}%` : '—'}</td>
+        <td>${t.weight ? `${t.weight} kg` : '—'}</td>
+        <td>${esc(signer)}</td>
+      </tr>`;
+    }).join('');
+
+    const flattenedRx = flattenPrescriptionsForHistory();
+    const rxRows = flattenedRx.map((rx) => `
+      <tr>
+        <td>${esc(rx.date)}</td>
+        <td><strong>${esc(rx.drugName)}</strong></td>
+        <td>${esc(rx.dosage)} ${rx.route ? `(${esc(rx.route)})` : ''}</td>
+        <td>${esc(rx.frequency)}${rx.duration ? ` · ${esc(rx.duration)}` : ''}</td>
+        <td>${esc(rx.prescriber)}</td>
+        <td>${esc(rx.status)}</td>
+      </tr>
+    `).join('');
+
+    const labRows = (labOrders || []).slice(0, 30).flatMap((order: any) =>
+      (order.items || [{ test: { testName: order.orderNumber }, status: order.status }]).map((it: any) => `
+        <tr>
+          <td>${order.orderedAt ? new Date(order.orderedAt).toLocaleDateString('en-GB') : '—'}</td>
+          <td><strong>${esc(it.test?.testName || it.testName || order.orderNumber)}</strong></td>
+          <td>${esc(it.result?.resultValue || it.result?.resultText || it.status || order.status || 'PENDING')} ${esc(it.result?.resultUnit || '')}</td>
+          <td>${esc(it.result?.referenceRange || '—')}</td>
+          <td>${esc(order.status || '—')}</td>
+        </tr>
+      `)
+    ).join('');
+
+    const radRows = (radOrders || []).slice(0, 20).map((r: any) => `
+      <tr>
+        <td>${r.orderedAt || r.createdAt ? new Date(r.orderedAt || r.createdAt).toLocaleDateString('en-GB') : '—'}</td>
+        <td><strong>${esc(r.modality || r.studyType || 'Imaging')}</strong> — ${esc(r.procedureName || r.bodyPart || '')}</td>
+        <td>${esc(r.findings || r.impression || r.reportText || r.status || '—')}</td>
+      </tr>
+    `).join('');
+
+    const ok = openHospitalPrintPreview({
+      title: `Complete Medical History — ${fullName} (${mrn})`,
+      pdfFileName: `Medical_History_${fullName}_${mrn}`,
+      styles: `
+        .hdr { display: flex; align-items: center; justify-content: space-between; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 12px; }
+        .hdr img { width: 60px; height: 60px; object-fit: contain; }
+        .hdr-c { flex: 1; text-align: center; }
+        .hdr-c h1 { font-size: 18px; margin: 0; font-weight: 900; }
+        .hdr-c p { margin: 2px 0; font-size: 11.5px; }
+        .doc-title { font-size: 15px; font-weight: 800; letter-spacing: 0.8px; margin-top: 4px; text-decoration: underline; }
+        .bio-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 12px; border: 1px solid #cbd5e1; padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; background: #f8fafc; }
+        .sec-title { font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; background: #1e293b; color: #fff; padding: 5px 10px; margin: 14px 0 8px; border-radius: 4px; }
+        .badge-red { display: inline-block; background: #fee2e2; color: #b91c1c; padding: 2px 7px; border-radius: 4px; font-weight: 700; font-size: 11px; margin-right: 4px; }
+        .soap-card { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; font-size: 11.5px; line-height: 1.45; page-break-inside: avoid; }
+        .soap-hdr { display: flex; justify-content: space-between; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin-bottom: 5px; font-size: 11.5px; }
+        table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 8px; }
+        th, td { border: 1px solid #94a3b8; padding: 4px 6px; text-align: left; }
+        th { background: #f1f5f9; font-weight: 700; }
+        ul { margin: 4px 0 8px 18px; padding: 0; font-size: 12px; }
+        .footer { margin-top: 16px; border-top: 1px solid #94a3b8; padding-top: 6px; font-size: 11px; font-style: italic; display: flex; justify-content: space-between; }
+      `,
+      bodyHtml: `
+        <div class="hdr">
+          <img src="${origin}/anglican-logo.png" onerror="this.style.display='none'" />
+          <div class="hdr-c">
+            <h1>FAITH FOUNDATION MISSION HOSPITAL, NSUKKA.</h1>
+            <p>No. 20 Ogurugu Road, Odenigbo Nsukka, Enugu State, Nigeria</p>
+            <div class="doc-title">COMPREHENSIVE PATIENT MEDICAL HISTORY (EMR)</div>
+          </div>
+          <img src="${origin}/hospital-logo.png" onerror="this.style.display='none'" />
+        </div>
+
+        <div class="bio-grid">
+          <div><strong>Patient Name:</strong> ${esc(fullName)}</div>
+          <div><strong>MRN / Folder No:</strong> ${esc(mrn)}</div>
+          <div><strong>Gender / Age:</strong> ${esc(p.gender || 'N/A')} · ${esc(ageStr)} (DOB: ${esc(dobStr)})</div>
+          <div><strong>Blood Group / Genotype:</strong> ${esc(p.bloodGroup || 'N/A')} / ${esc(p.genotype || 'N/A')}</div>
+          <div><strong>Care Status:</strong> ${emrData.activeAdmission ? `ADMITTED (${esc(emrData.activeAdmission.bed?.ward?.name)} · Bed ${esc(emrData.activeAdmission.bed?.number)})` : 'OUTPATIENT / DISCHARGED'}</div>
+          <div><strong>Insurance / Scheme:</strong> ${esc(p.insurancePolicies?.[0]?.provider?.name || 'Private / Self-Pay')}</div>
+          <div style="grid-column: span 2;"><strong>Allergies:</strong> ${allergiesHtml}</div>
+        </div>
+
+        <div class="sec-title">1. Diagnoses &amp; Active Clinical Problems (${(emrData.activeProblems || []).length})</div>
+        <ul>${problemsHtml}</ul>
+
+        <div class="sec-title">2. Doctor SOAP Notes, Ward Rounds, DAMA &amp; Referral Records (${(emrData.consultationNotes || []).length})</div>
+        ${soapHtml}
+
+        <div class="sec-title">3. Vital Signs &amp; Triage History (${(emrData.triageRecords || []).length})</div>
+        ${vitalsRows ? `<table><thead><tr><th>Date</th><th>Time</th><th>Temp</th><th>Pulse</th><th>Resp</th><th>BP</th><th>SpO2</th><th>Weight</th><th>Sign</th></tr></thead><tbody>${vitalsRows}</tbody></table>` : '<p style="color:#64748b;font-size:12px;">No vital signs recorded.</p>'}
+
+        <div class="sec-title">4. Medications &amp; Prescriptions History (${flattenedRx.length})</div>
+        ${rxRows ? `<table><thead><tr><th>Date</th><th>Medication</th><th>Dosage &amp; Route</th><th>Frequency / Duration</th><th>Prescriber</th><th>Status</th></tr></thead><tbody>${rxRows}</tbody></table>` : '<p style="color:#64748b;font-size:12px;">No prescriptions recorded.</p>'}
+
+        <div class="sec-title">5. Laboratory Investigations &amp; Results (${(labOrders || []).length})</div>
+        ${labRows ? `<table><thead><tr><th>Date</th><th>Test</th><th>Result</th><th>Ref. Range</th><th>Status</th></tr></thead><tbody>${labRows}</tbody></table>` : '<p style="color:#64748b;font-size:12px;">No laboratory investigations recorded.</p>'}
+
+        ${radRows ? `<div class="sec-title">6. Radiology &amp; Imaging Reports (${(radOrders || []).length})</div><table><thead><tr><th>Date</th><th>Study / Modality</th><th>Findings / Status</th></tr></thead><tbody>${radRows}</tbody></table>` : ''}
+
+        <div class="footer">
+          <span>Motto: Jehovah Rapha · Confidential Medical Record</span>
+          <span>Generated: ${new Date().toLocaleString('en-GB')}</span>
+        </div>
+      `,
+    });
+    if (!ok) {
+      enqueueSnackbar('Pop-up blocked — please allow pop-ups to view or download the Medical History PDF.', { variant: 'warning' });
+    }
+  };
 
   const handlePrintTreatmentChart = () => {
     setPrintingTreatmentChart(true);
@@ -1324,28 +1545,29 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
         </Box>
       ) : emrData ? (
         <Stack spacing={3}>
-          {/* ── Patient Profile Hero Summary Card ───────────────────────────── */}
-          <Card variant="outlined" sx={{ borderRadius: 3, p: 2.5, boxShadow: '0 4px 20px rgba(0,0,0,0.04)' }}>
-            <Grid container spacing={2.5} alignItems="center">
+          {/* ── Patient Profile Hero Summary Card (100% Responsive) ───────────── */}
+          <Card variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, sm: 2.5 }, boxShadow: '0 4px 20px rgba(0,0,0,0.04)' }}>
+            <Grid container spacing={{ xs: 2, md: 2.5 }} alignItems="center">
               <Grid item xs={12} md={4}>
-                <Stack direction="row" spacing={2} alignItems="center">
+                <Stack direction="row" spacing={1.75} alignItems="center">
                   <Avatar
                     sx={{
-                      width: 64,
-                      height: 64,
+                      width: { xs: 52, sm: 60 },
+                      height: { xs: 52, sm: 60 },
                       bgcolor: '#3b5bdb',
-                      fontSize: '1.5rem',
+                      fontSize: { xs: '1.25rem', sm: '1.45rem' },
                       fontWeight: 800,
-                      boxShadow: '0 4px 12px rgba(59,91,219,0.3)',
+                      boxShadow: '0 4px 12px rgba(59,91,219,0.28)',
+                      flexShrink: 0,
                     }}
                   >
                     {emrData.patient?.firstName?.[0] || 'P'}
                   </Avatar>
-                  <Box>
-                    <Typography variant="h6" fontWeight={800}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="h6" fontWeight={800} sx={{ fontSize: { xs: '1.05rem', sm: '1.2rem' }, lineHeight: 1.25 }} noWrap>
                       {emrData.patient?.firstName} {emrData.patient?.lastName}
                     </Typography>
-                    <Stack direction="row" spacing={1} alignItems="center" mt={0.3}>
+                    <Stack direction="row" spacing={0.75} alignItems="center" mt={0.4} flexWrap="wrap" useFlexGap>
                       <Typography variant="caption" color="text.secondary" fontWeight={700} sx={{ fontFamily: 'monospace' }}>
                         MRN: {emrData.patient?.patientNumber || emrData.patient?.id?.substring(0, 8).toUpperCase()}
                       </Typography>
@@ -1360,8 +1582,8 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                 </Stack>
               </Grid>
 
-              <Grid item xs={12} md={5}>
-                <Grid container spacing={1.5}>
+              <Grid item xs={12} md={4}>
+                <Grid container spacing={1.25}>
                   <Grid item xs={6}>
                     <Typography variant="caption" color="text.secondary" display="block">Age / Birth Date</Typography>
                     <Typography variant="body2" fontWeight={700}>
@@ -1381,7 +1603,7 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                         label={`ADMITTED: ${emrData.activeAdmission.bed?.ward?.name || 'Ward'} (Bed ${emrData.activeAdmission.bed?.number})`}
                         color="error"
                         size="small"
-                        sx={{ fontWeight: 800, fontSize: '0.68rem' }}
+                        sx={{ fontWeight: 800, fontSize: '0.68rem', maxWidth: '100%' }}
                       />
                     ) : (
                       <Chip label="OUTPATIENT (OPD Care)" color="primary" variant="outlined" size="small" sx={{ fontWeight: 800, fontSize: '0.68rem' }} />
@@ -1396,45 +1618,111 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
                 </Grid>
               </Grid>
 
-              <Grid item xs={12} md={3} textAlign={{ xs: 'left', md: 'right' }}>
-                <Stack spacing={1} alignItems={{ xs: 'flex-start', md: 'flex-end' }}>
-                  <Button
-                    variant="contained"
-                    startIcon={<Print />}
-                    onClick={() => {
-                      setPrintingTreatmentChart(false);
-                      setTimeout(() => window.print(), 80);
-                    }}
-                    sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.8, bgcolor: '#0f172a' }}
-                  >
-                    Print EMR Summary
-                  </Button>
-                  <Button
-                    variant="outlined"
-                    color="primary"
-                    startIcon={<Print />}
-                    onClick={handlePrintTreatmentChart}
-                    sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.65, fontSize: '0.78rem' }}
-                  >
-                    Print Treatment Chart
-                  </Button>
-                  <Button
-                    variant="outlined"
-                    startIcon={<Refresh />}
-                    onClick={() => loadEMR(selectedPat.id)}
-                    sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.5, fontSize: '0.75rem' }}
-                  >
-                    Refresh Records
-                  </Button>
-                  <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                    {[['hiv-art', 'HIV'], ['tb-dots', 'TB'], ['malaria', 'Malaria'], ['immunization', 'EPI'], ['polio-afp', 'AFP'], ['mch', 'MCH']].map(([id, label]) => (
-                      <Button key={id} size="small" variant="text" onClick={() => navigate(`/clinics/${id}/patient/${selectedPat.id}`)}
-                        sx={{ textTransform: 'none', fontWeight: 800, fontSize: '0.7rem', minWidth: 0, px: 1 }}>{label} clinic ↗</Button>
-                    ))}
-                  </Stack>
-                </Stack>
+              <Grid item xs={12} md={4}>
+                <Grid container spacing={1}>
+                  <Grid item xs={6}>
+                    <Button
+                      fullWidth
+                      variant="contained"
+                      size="small"
+                      startIcon={<Visibility sx={{ fontSize: 16 }} />}
+                      onClick={() => setFullHistoryModalOpen(true)}
+                      sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.8, fontSize: '0.78rem', bgcolor: '#0284c7', '&:hover': { bgcolor: '#0369a1' } }}
+                    >
+                      View History
+                    </Button>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Button
+                      fullWidth
+                      variant="contained"
+                      size="small"
+                      startIcon={<PictureAsPdf sx={{ fontSize: 16 }} />}
+                      onClick={handleOpenFullMedicalHistoryPdf}
+                      sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.8, fontSize: '0.78rem', bgcolor: '#dc2626', '&:hover': { bgcolor: '#b91c1c' } }}
+                    >
+                      Download PDF
+                    </Button>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Button
+                      fullWidth
+                      variant="contained"
+                      size="small"
+                      startIcon={<Print sx={{ fontSize: 16 }} />}
+                      onClick={handleOpenFullMedicalHistoryPdf}
+                      sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.75, fontSize: '0.76rem', bgcolor: '#0f172a', '&:hover': { bgcolor: '#1e293b' } }}
+                    >
+                      EMR Summary
+                    </Button>
+                  </Grid>
+                  <Grid item xs={6}>
+                    <Button
+                      fullWidth
+                      variant="outlined"
+                      color="primary"
+                      size="small"
+                      startIcon={<Print sx={{ fontSize: 16 }} />}
+                      onClick={handlePrintTreatmentChart}
+                      sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', py: 0.75, fontSize: '0.76rem' }}
+                    >
+                      Treatment Chart
+                    </Button>
+                  </Grid>
+                  <Grid item xs={12}>
+                    <Button
+                      fullWidth
+                      variant="outlined"
+                      size="small"
+                      startIcon={<Refresh sx={{ fontSize: 16 }} />}
+                      onClick={() => loadEMR(selectedPat.id)}
+                      sx={{ borderRadius: 2, fontWeight: 700, textTransform: 'none', py: 0.55, fontSize: '0.75rem', borderColor: '#cbd5e1', color: '#334155', '&:hover': { borderColor: '#94a3b8', bgcolor: '#f8fafc' } }}
+                    >
+                      Refresh Patient Records
+                    </Button>
+                  </Grid>
+                </Grid>
               </Grid>
             </Grid>
+
+            {/* Specialty Clinic Quick-Navigation Strip */}
+            <Box
+              sx={{
+                mt: 2,
+                pt: 1.5,
+                borderTop: '1px solid #e2e8f0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 1,
+              }}
+            >
+              <Typography variant="caption" fontWeight={800} color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Specialty Clinic Charts:
+              </Typography>
+              <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                {[
+                  ['hiv-art', 'HIV Clinic'],
+                  ['tb-dots', 'TB Clinic'],
+                  ['malaria', 'Malaria Clinic'],
+                  ['immunization', 'EPI Clinic'],
+                  ['polio-afp', 'AFP Clinic'],
+                  ['mch', 'MCH Clinic'],
+                ].map(([id, label]) => (
+                  <Chip
+                    key={id}
+                    label={`${label} ↗`}
+                    size="small"
+                    variant="outlined"
+                    color="primary"
+                    clickable
+                    onClick={() => navigate(`/clinics/${id}/patient/${selectedPat.id}`)}
+                    sx={{ fontWeight: 700, fontSize: '0.72rem', borderRadius: 1.5 }}
+                  />
+                ))}
+              </Stack>
+            </Box>
           </Card>
 
           {/* ── Predictive Analytics & Longitudinal Vitals Intelligence ────────── */}
@@ -4303,6 +4591,203 @@ export const EMRDashboard: React.FC<EMRDashboardProps> = ({
           if (selectedPat?.id) loadEMR(selectedPat.id, true);
         }}
       />
+
+      {/* ── Complete Patient Medical History Viewer Dialog ── */}
+      <Dialog
+        open={fullHistoryModalOpen}
+        onClose={() => setFullHistoryModalOpen(false)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle sx={{ bgcolor: '#0f172a', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+          <Box>
+            <Typography variant="h6" fontWeight={800}>
+              Complete Medical History — {emrData?.patient?.firstName} {emrData?.patient?.lastName}
+            </Typography>
+            <Typography variant="caption" sx={{ color: '#cbd5e1' }}>
+              MRN: {emrData?.patient?.patientNumber || '—'} · Blood Group: {emrData?.patient?.bloodGroup || 'N/A'} / {emrData?.patient?.genotype || 'N/A'}
+            </Typography>
+          </Box>
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={<PictureAsPdf />}
+              onClick={handleOpenFullMedicalHistoryPdf}
+              sx={{ bgcolor: '#dc2626', '&:hover': { bgcolor: '#b91c1c' }, fontWeight: 800, textTransform: 'none' }}
+            >
+              Print / Save PDF
+            </Button>
+            <IconButton size="small" onClick={() => setFullHistoryModalOpen(false)} sx={{ color: '#fff' }}>
+              <Close />
+            </IconButton>
+          </Stack>
+        </DialogTitle>
+        <DialogContent dividers sx={{ bgcolor: '#f8fafc', p: 2.5 }}>
+          {emrData && (
+            <Stack spacing={2.5}>
+              {/* Allergies & Diagnoses */}
+              <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid #e2e8f0' }}>
+                <Typography variant="subtitle2" fontWeight={800} gutterBottom>
+                  Allergies &amp; Recorded Diagnoses
+                </Typography>
+                <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mb: 1 }}>
+                  {(emrData.allergies || []).length > 0 ? (
+                    (emrData.allergies || []).map((a: any, i: number) => (
+                      <Chip key={i} size="small" color="error" label={`⚠ Allergy: ${a.allergen}`} sx={{ fontWeight: 800 }} />
+                    ))
+                  ) : (
+                    <Chip size="small" label="No known allergies" variant="outlined" />
+                  )}
+                </Stack>
+                <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+                  {(emrData.activeProblems || []).length > 0 ? (
+                    (emrData.activeProblems || []).map((c: any, i: number) => (
+                      <Chip key={i} size="small" color="primary" variant="outlined" label={`${c.code ? `${c.code} — ` : ''}${c.display || c.name}`} sx={{ fontWeight: 700 }} />
+                    ))
+                  ) : (
+                    <Typography variant="caption" color="text.secondary">No diagnoses recorded.</Typography>
+                  )}
+                </Stack>
+              </Paper>
+
+              {/* Doctor SOAP Notes */}
+              <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid #e2e8f0' }}>
+                <Typography variant="subtitle2" fontWeight={800} gutterBottom>
+                  Doctor SOAP Notes, Discharge, DAMA &amp; Referral Records ({(emrData.consultationNotes || []).length})
+                </Typography>
+                {(emrData.consultationNotes || []).length === 0 ? (
+                  <Typography variant="caption" color="text.secondary">No consultation notes recorded.</Typography>
+                ) : (
+                  <Stack spacing={1.2}>
+                    {(emrData.consultationNotes || []).map((n: any, i: number) => (
+                      <Box key={n.id || i} sx={{ p: 1.5, borderRadius: 1.5, bgcolor: '#f8fafc', border: '1px solid #cbd5e1' }}>
+                        <Stack direction="row" justifyContent="space-between" flexWrap="wrap" gap={0.5} sx={{ mb: 0.75 }}>
+                          <Typography variant="caption" fontWeight={800} color="primary.dark">
+                            {n.doctorName || 'Medical Officer'} {n.doctorDesignation ? `(${n.doctorDesignation})` : ''}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {n.createdAt ? new Date(n.createdAt).toLocaleString('en-GB') : ''}
+                          </Typography>
+                        </Stack>
+                        {n.subjective && <Typography variant="caption" display="block"><strong>S:</strong> {n.subjective}</Typography>}
+                        {n.objective && <Typography variant="caption" display="block"><strong>O:</strong> {n.objective}</Typography>}
+                        {n.assessment && <Typography variant="caption" display="block"><strong>A:</strong> {n.assessment}</Typography>}
+                        {n.plan && <Typography variant="caption" display="block"><strong>P:</strong> {n.plan}</Typography>}
+                      </Box>
+                    ))}
+                  </Stack>
+                )}
+              </Paper>
+
+              {/* Vital Signs Summary */}
+              <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid #e2e8f0' }}>
+                <Typography variant="subtitle2" fontWeight={800} gutterBottom>
+                  Vital Signs History ({(emrData.triageRecords || []).length})
+                </Typography>
+                {(emrData.triageRecords || []).length === 0 ? (
+                  <Typography variant="caption" color="text.secondary">No vitals recorded.</Typography>
+                ) : (
+                  <TableContainer sx={{ overflowX: 'auto' }}>
+                    <Table size="small">
+                      <TableHead>
+                        <TableRow sx={{ bgcolor: '#f1f5f9' }}>
+                          {['Date', 'Temp', 'Pulse', 'Resp', 'BP', 'SpO2', 'Weight'].map(h => (
+                            <TableCell key={h} sx={{ fontWeight: 800, fontSize: '0.72rem' }}>{h}</TableCell>
+                          ))}
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {(emrData.triageRecords || []).slice(0, 15).map((t: any, i: number) => (
+                          <TableRow key={t.id || i}>
+                            <TableCell sx={{ fontSize: '0.74rem' }}>{t.createdAt ? new Date(t.createdAt).toLocaleString('en-GB') : '—'}</TableCell>
+                            <TableCell sx={{ fontSize: '0.74rem' }}>{t.temperature ? `${t.temperature}°C` : '—'}</TableCell>
+                            <TableCell sx={{ fontSize: '0.74rem' }}>{t.pulseRate || '—'}</TableCell>
+                            <TableCell sx={{ fontSize: '0.74rem' }}>{t.respiratoryRate || '—'}</TableCell>
+                            <TableCell sx={{ fontSize: '0.74rem' }}>{t.systolic || t.diastolic ? `${t.systolic}/${t.diastolic}` : '—'}</TableCell>
+                            <TableCell sx={{ fontSize: '0.74rem' }}>{t.spo2 ? `${t.spo2}%` : '—'}</TableCell>
+                            <TableCell sx={{ fontSize: '0.74rem' }}>{t.weight ? `${t.weight} kg` : '—'}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                )}
+              </Paper>
+
+              {/* Prescriptions & Medications (Full Drug Names, Dosage, Route, Frequency, Prescriber & Status) */}
+              {(() => {
+                const flatRx = flattenPrescriptionsForHistory();
+                return (
+                  <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid #e2e8f0' }}>
+                    <Typography variant="subtitle2" fontWeight={800} gutterBottom>
+                      Medications &amp; Prescriptions History ({flatRx.length})
+                    </Typography>
+                    {flatRx.length === 0 ? (
+                      <Typography variant="caption" color="text.secondary">No prescriptions recorded.</Typography>
+                    ) : (
+                      <TableContainer sx={{ overflowX: 'auto' }}>
+                        <Table size="small">
+                          <TableHead>
+                            <TableRow sx={{ bgcolor: '#f1f5f9' }}>
+                              {['Date', 'Drug Name', 'Dosage & Route', 'Frequency / Duration', 'Prescriber', 'Status'].map(h => (
+                                <TableCell key={h} sx={{ fontWeight: 800, fontSize: '0.72rem', whiteSpace: 'nowrap' }}>{h}</TableCell>
+                              ))}
+                            </TableRow>
+                          </TableHead>
+                          <TableBody>
+                            {flatRx.map((rx, i) => (
+                              <TableRow key={i} hover>
+                                <TableCell sx={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>{rx.date}</TableCell>
+                                <TableCell sx={{ fontSize: '0.75rem', fontWeight: 800 }}>{rx.drugName}</TableCell>
+                                <TableCell sx={{ fontSize: '0.74rem' }}>{rx.dosage} {rx.route ? `(${rx.route})` : ''}</TableCell>
+                                <TableCell sx={{ fontSize: '0.74rem' }}>{rx.frequency}{rx.duration ? ` · ${rx.duration}` : ''}</TableCell>
+                                <TableCell sx={{ fontSize: '0.73rem' }}>{rx.prescriber}</TableCell>
+                                <TableCell sx={{ fontSize: '0.72rem' }}>
+                                  <Chip size="small" label={rx.status} color={rx.status === 'DISPENSED' ? 'success' : 'default'} variant="outlined" sx={{ height: 20, fontSize: '0.65rem', fontWeight: 700 }} />
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </TableContainer>
+                    )}
+                  </Paper>
+                );
+              })()}
+
+              {/* Lab Investigations */}
+              <Paper elevation={0} sx={{ p: 2, borderRadius: 2, border: '1px solid #e2e8f0' }}>
+                <Typography variant="subtitle2" fontWeight={800} gutterBottom>
+                  Laboratory Investigations &amp; Results ({(labOrders || []).length})
+                </Typography>
+                {(labOrders || []).length === 0 ? (
+                  <Typography variant="caption" color="text.secondary">No laboratory investigations recorded.</Typography>
+                ) : (
+                  <Stack spacing={0.75}>
+                    {(labOrders || []).map((o: any, i: number) => (
+                      <Typography key={i} variant="caption" display="block">
+                        🧪 <strong>Lab #{o.orderNumber}</strong> ({o.status}) — {(o.items || []).map((it: any) => `${it.test?.testName || it.testName}${it.result?.resultValue ? `: ${it.result.resultValue} ${it.result.resultUnit || ''}` : ''}`).join(', ')}
+                      </Typography>
+                    ))}
+                  </Stack>
+                )}
+              </Paper>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+          <Button onClick={() => setFullHistoryModalOpen(false)}>Close</Button>
+          <Button
+            variant="contained"
+            startIcon={<PictureAsPdf />}
+            onClick={handleOpenFullMedicalHistoryPdf}
+            sx={{ bgcolor: '#dc2626', '&:hover': { bgcolor: '#b91c1c' }, fontWeight: 800, textTransform: 'none' }}
+          >
+            Download PDF / Print
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Dedicated Treatment Chart Print Template (Printed ONLY when clicking Print Treatment Chart) */}
       {printingTreatmentChart && (emrData?.patient || selectedPat) && (

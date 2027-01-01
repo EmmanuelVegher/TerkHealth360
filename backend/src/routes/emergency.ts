@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { isHardResetActive } from '../utils/resetState.js';
+import { evaluateEmergencyCreditStatus } from '../services/emergencyCreditPolicy.js';
 
 const router = Router();
 import { prisma } from '../prisma.js';
@@ -313,7 +314,32 @@ router.get('/arrivals', async (req, res, next) => {
       return item;
     });
 
-    res.json(mergedFinal);
+    // Enrich every emergency arrival with live 24h / ₦50,000 Emergency Credit Shield status
+    const enrichedFinal = await Promise.all(
+      mergedFinal.map(async (item: any) => {
+        try {
+          const creditStatus = await evaluateEmergencyCreditStatus(item.patientId || null, {
+            id: item.id,
+            arrivalTime: item.arrivalTime || new Date(),
+          });
+          return { ...item, emergencyCreditStatus: creditStatus };
+        } catch {
+          return item;
+        }
+      })
+    );
+
+    res.json(enrichedFinal);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Live Emergency Credit Shield Status lookup for any patient (used by Emergency, Pharmacy, LIMS, eMAR, Cashier)
+router.get('/credit-status/:patientId', async (req, res, next) => {
+  try {
+    const status = await evaluateEmergencyCreditStatus(req.params.patientId);
+    res.json({ success: true, data: status });
   } catch (error) {
     next(error);
   }
@@ -428,6 +454,35 @@ function mapVisitStatusToArrivalStatus(visitStatus: string, workflowStatus?: str
 
 
 
+// Helper: create a real temporary MPI Patient (with linked User) for Unknown / Unregistered A&E arrivals
+async function createTempEmergencyPatient(labelRaw: string, arrivalCode: string) {
+  const label = String(labelRaw || `Unknown A&E ${arrivalCode}`).trim();
+  const genderGuess = /\bfemale\b/i.test(label) ? 'FEMALE' : /\bmale\b/i.test(label) ? 'MALE' : 'OTHER';
+  const tokens = label.split(/\s+/).filter(Boolean);
+  const tempFirst = (tokens[0] || 'Unknown').slice(0, 60);
+  const tempLast = (tokens.slice(1).join(' ') || `A&E ${arrivalCode}`).slice(0, 80);
+  const rand = `${Date.now().toString().slice(-5)}${Math.floor(Math.random() * 90 + 10)}`;
+  const dummyUser = await prisma.user.create({
+    data: {
+      username: `ed_temp_${rand}`,
+      email: `ed_temp_${rand}@temp.ffh.local`,
+      passwordHash: 'TEMP_EMERGENCY_LOCKED',
+      role: 'PATIENT',
+    },
+  });
+  return prisma.patient.create({
+    data: {
+      userId: dummyUser.id,
+      patientNumber: `ED-${new Date().getFullYear()}-${rand.slice(0, 5)}`,
+      firstName: tempFirst,
+      lastName: tempLast,
+      gender: genderGuess as any,
+      birthDate: new Date('1990-01-01'),
+      status: 'ACTIVE',
+    },
+  });
+}
+
 // Register emergency patient arrival (supports temp UNKNOWN tags for unconscious/police escorts)
 router.post('/arrivals', async (req, res, next) => {
   try {
@@ -449,16 +504,27 @@ router.post('/arrivals', async (req, res, next) => {
       }
     }
 
+    // Auto-provision a real temporary MPI Patient folder for Unknown / Unregistered A&E arrivals
+    let resolvedPatientId: string | null = patientId || null;
+    if (!resolvedPatientId) {
+      const tempPat = await createTempEmergencyPatient(
+        tempPatientName || `UNKNOWN-AE-${Date.now().toString().slice(-4)}`,
+        arrivalCode
+      ).catch(() => null);
+      if (tempPat) resolvedPatientId = tempPat.id;
+    }
+
     const arrival = await prisma.emergencyArrival.create({
       data: {
         arrivalCode,
-        patientId: patientId || null,
-        tempPatientName: patientId ? null : (tempPatientName || `UNKNOWN-MALE-${Date.now().toString().slice(-4)}`),
+        patientId: resolvedPatientId,
+        tempPatientName: patientId ? null : (tempPatientName || `UNKNOWN-AE-${Date.now().toString().slice(-4)}`),
         arrivalMethod: arrivalMethod || 'WALK_IN',
         presentingComplaint,
         bedId: assignedBedId,
         status: assignedBedId ? 'TREATMENT' : 'ARRIVED'
-      }
+      },
+      include: { patient: true },
     });
 
     res.status(201).json(arrival);
@@ -1033,6 +1099,44 @@ router.post('/arrivals/:id/handover', async (req: any, res, next) => {
       }
     }
 
+    // Archive the A&E Transfer Handover as a finalized EMR ConsultationNote so the receiving Ward / Theatre / eMAR immediately displays all A&E SOAP notes & diagnosis
+    if (arr.patientId && (currentDiagnosis || outstandingCare)) {
+      try {
+        let resolvedDoctorId = req.user?.staffId || req.user?.id || null;
+        if (resolvedDoctorId) {
+          const staffRec = await prisma.staff.findFirst({
+            where: { OR: [{ id: resolvedDoctorId }, { userId: resolvedDoctorId }] },
+            select: { id: true },
+          });
+          if (staffRec) resolvedDoctorId = staffRec.id;
+        }
+        const latestTriage = await prisma.emergencyTriage.findFirst({
+          where: { arrivalId },
+          orderBy: { triageTime: 'desc' },
+        });
+        const triageObj = latestTriage
+          ? `A&E Acuity: ${latestTriage.triageCategory} | Temp: ${latestTriage.temperature ?? 'N/A'}°C | BP: ${latestTriage.bpSystolic ?? '-'}/${latestTriage.bpDiastolic ?? '-'} mmHg | HR: ${latestTriage.heartRate ?? '-'} bpm | RR: ${latestTriage.respirationRate ?? '-'}/min | SpO2: ${latestTriage.spo2 ?? '-'}% | GCS: ${latestTriage.gcsScore ?? 15}/15`
+          : `Transferred from A&E (${arr.arrivalCode || arrivalId})`;
+
+        await prisma.consultationNote.create({
+          data: {
+            patientId: arr.patientId,
+            authorId: resolvedDoctorId || 'system-ae-handover',
+            subjective: `A&E Transfer Handover → ${resolvedWardName}${assignedBedNumber ? ` (Bed ${assignedBedNumber})` : ''}. Presenting Complaint: ${arr.presentingComplaint || 'Emergency presentation'}`,
+            objective: triageObj,
+            assessment: currentDiagnosis || arr.presentingComplaint || 'Emergency Transfer',
+            plan: [
+              outstandingCare || '',
+              medicationsActive ? `Active A&E Medications: ${medicationsActive}` : '',
+            ].filter(Boolean).join('\n\n'),
+            isFinalized: true,
+          },
+        });
+      } catch (noteErr) {
+        console.warn('Non-fatal: Failed to archive A&E transfer handover to ConsultationNote:', noteErr);
+      }
+    }
+
     res.status(201).json({
       ...handover,
       destinationWard: resolvedWardName,
@@ -1044,6 +1148,131 @@ router.post('/arrivals/:id/handover', async (req: any, res, next) => {
 });
 
 // Declare Hospital Disaster Plan / Mass Casualty
+// ── POST /emergency/arrivals/:id/discharge (Formal A&E Discharge + Free Trolley/Bay) ──
+router.post('/arrivals/:id/discharge', async (req: any, res, next) => {
+  try {
+    const arrivalId = await ensureEmergencyArrival(req.params.id);
+    const {
+      dischargeType = 'RECOVERED_HOME',
+      dischargeSummary,
+      followUpInstructions,
+      damaDetails,
+      referralDetails,
+    } = req.body || {};
+
+    const existingArr = await prisma.emergencyArrival.findUnique({
+      where: { id: arrivalId },
+      include: { bed: true, patient: true },
+    });
+    if (!existingArr) {
+      return res.status(404).json({ message: 'Emergency arrival not found' });
+    }
+
+    const prevEmBedId = existingArr.bedId || null;
+    const finalStatus = dischargeType === 'DAMA' ? 'LEFT_AGAINST_MEDICAL_ADVICE' : 'DISCHARGED';
+    const reasonText =
+      dischargeType === 'DAMA'
+        ? 'Discharged Against Medical Advice (DAMA) from A&E'
+        : dischargeType === 'REFERRED_OUT'
+        ? 'Referred to External Facility from A&E'
+        : 'Discharged Home from Emergency Ward (A&E)';
+
+    const updated = await prisma.emergencyArrival.update({
+      where: { id: arrivalId },
+      data: { status: finalStatus, bedId: null },
+    });
+
+    if (prevEmBedId) {
+      await prisma.emergencyBed.update({
+        where: { id: prevEmBedId },
+        data: { status: 'AVAILABLE' },
+      }).catch(() => {});
+    }
+
+    if (existingArr.patientId) {
+      const emAdmissions = await prisma.admission.findMany({
+        where: { patientId: existingArr.patientId, status: 'ADMITTED' },
+        select: { id: true, bedId: true },
+      }).catch(() => [] as any[]);
+      const bedIds = emAdmissions.map((a: any) => a.bedId).filter(Boolean);
+      if (bedIds.length > 0) {
+        await prisma.bed.updateMany({ where: { id: { in: bedIds } }, data: { status: 'AVAILABLE' } }).catch(() => {});
+      }
+      if (emAdmissions.length > 0) {
+        await prisma.admission.updateMany({
+          where: { id: { in: emAdmissions.map((a: any) => a.id) } },
+          data: { status: 'DISCHARGED', dischargedAt: new Date(), dischargeReason: reasonText },
+        }).catch(() => {});
+      }
+
+      const summaryBody = String(dischargeSummary || '').trim();
+      const followUpBody = String(followUpInstructions || '').trim();
+      const isDama = dischargeType === 'DAMA';
+      const isReferral = dischargeType === 'REFERRED_OUT';
+      if (isDama || isReferral || summaryBody || followUpBody) {
+        const damaMetaLines = isDama
+          ? [
+              `FORMAL DISCHARGE AGAINST MEDICAL ADVICE (DAMA) — Emergency Ward (A&E) (${existingArr.bed?.bedCode || existingArr.arrivalCode})`,
+              damaDetails?.signerName ? `Declarant (Mr/Mrs/Miss): ${damaDetails.signerName}` : null,
+              damaDetails?.relationship ? `Relationship to Patient: ${damaDetails.relationship}` : null,
+              damaDetails?.signerAddress ? `Declarant Address: ${damaDetails.signerAddress}` : null,
+              damaDetails?.witness1Name ? `Witness 1: ${damaDetails.witness1Name}${damaDetails.witness1Rank ? ` (${damaDetails.witness1Rank})` : ''}` : null,
+              damaDetails?.witness2Name ? `Witness 2: ${damaDetails.witness2Name}${damaDetails.witness2Rank ? ` (${damaDetails.witness2Rank})` : ''}` : null,
+              'Declaration: Consequences of leaving against medical advice explained; hospital absolved of adverse outcome.',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : null;
+
+        const referralMetaLines = isReferral
+          ? [
+              referralDetails?.receivingFacility ? `Referred To: ${referralDetails.receivingFacility}` : 'Referred to External Facility from A&E',
+              referralDetails?.clinicalFindings ? `Clinical Findings: ${referralDetails.clinicalFindings}` : null,
+              referralDetails?.previousMedication ? `Previous Medication: ${referralDetails.previousMedication}` : null,
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : null;
+
+        await prisma.consultationNote.create({
+          data: {
+            patientId: existingArr.patientId,
+            authorId: req.user?.staffId || req.user?.id || 'system',
+            subjective: isDama
+              ? `⚠️ DISCHARGE AGAINST MEDICAL ADVICE (DAMA) — Emergency Ward (A&E) (${existingArr.bed?.bedCode || existingArr.arrivalCode})`
+              : isReferral
+              ? `📤 LETTER OF REFERRAL (A&E) — ${referralDetails?.presentingComplaints || existingArr.presentingComplaint || 'External Facility Referral'}`
+              : `Emergency Ward (A&E) Discharge (${existingArr.bed?.bedCode || existingArr.arrivalCode})`,
+            objective: isDama
+              ? (damaMetaLines || `Disposition: ${reasonText}`)
+              : isReferral
+              ? (referralMetaLines || `Disposition: ${reasonText}`)
+              : `Disposition: ${reasonText}`,
+            assessment: isReferral
+              ? (referralDetails?.impression || summaryBody || reasonText)
+              : (summaryBody || reasonText),
+            plan: isReferral
+              ? (referralDetails?.reasonForReferral || followUpBody || 'Patient referred from A&E with official Letter of Referral.')
+              : followUpBody || (isDama
+              ? 'Patient/relation elected DAMA from A&E after full counselling on medical risks. Official DAMA form printed for signatures and archived in EMR.'
+              : 'Discharged home from A&E with take-home care advice.'),
+            isFinalized: true,
+            signedAt: new Date(),
+          },
+        }).catch(() => {});
+      }
+    }
+
+    res.json({
+      success: true,
+      message: 'Patient discharged from Emergency Ward (A&E) and bay/trolley released.',
+      arrival: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/disasters', async (req, res, next) => {
   try {
     const { disasterName, commanderId, resourceShortages } = req.body;
@@ -1148,6 +1377,472 @@ router.get('/staffing-shifts', async (req, res, next) => {
       orderBy: { shiftDate: 'desc' }
     });
     res.json(list);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// AUTO-PROVISION TEMP MPI FOR EXISTING UNKNOWN A&E ARRIVALS
+// ══════════════════════════════════════════════════════════════════════════════
+async function ensureArrivalHasPatient(arrivalIdInput: string): Promise<{ arrivalId: string; patientId: string; patientName: string; patientMrn: string }> {
+  const arrivalId = await ensureEmergencyArrival(arrivalIdInput);
+  const arr = await prisma.emergencyArrival.findUnique({
+    where: { id: arrivalId },
+    include: { patient: true },
+  });
+  if (!arr) throw new Error('Emergency arrival not found');
+
+  if (arr.patientId && arr.patient) {
+    return {
+      arrivalId,
+      patientId: arr.patientId,
+      patientName: `${arr.patient.firstName} ${arr.patient.lastName}`.trim(),
+      patientMrn: arr.patient.patientNumber || '',
+    };
+  }
+
+  const created = await createTempEmergencyPatient(
+    arr.tempPatientName || `Unknown A&E ${arr.arrivalCode}`,
+    arr.arrivalCode
+  );
+
+  await prisma.emergencyArrival.update({
+    where: { id: arrivalId },
+    data: { patientId: created.id },
+  });
+
+  return {
+    arrivalId,
+    patientId: created.id,
+    patientName: `${created.firstName} ${created.lastName}`.trim(),
+    patientMrn: created.patientNumber,
+  };
+}
+
+router.post('/arrivals/:id/ensure-patient', async (req, res, next) => {
+  try {
+    const info = await ensureArrivalHasPatient(req.params.id);
+    const patient = await prisma.patient.findUnique({ where: { id: info.patientId } });
+    res.json({ success: true, ...info, patient });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// A&E & OPERATING THEATRE UNIT MINI-STORES (CRASH-CART / FLOOR STOCK) + BILLING
+// ══════════════════════════════════════════════════════════════════════════════
+let miniStoreReady = false;
+async function ensureUnitMiniStoreTables() {
+  if (miniStoreReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS unit_mini_store_items (
+      id TEXT PRIMARY KEY,
+      unit_code TEXT NOT NULL,
+      item_type TEXT NOT NULL DEFAULT 'DRUG',
+      item_code TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      unit TEXT NOT NULL DEFAULT 'Unit',
+      current_stock INTEGER NOT NULL DEFAULT 0,
+      reorder_level INTEGER NOT NULL DEFAULT 5,
+      unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      UNIQUE(unit_code, item_code)
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS unit_mini_store_usage (
+      id TEXT PRIMARY KEY,
+      unit_code TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      item_type TEXT NOT NULL DEFAULT 'DRUG',
+      patient_id TEXT NOT NULL,
+      patient_name TEXT NOT NULL,
+      arrival_id TEXT,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+      total_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+      invoice_no TEXT,
+      administered_by TEXT,
+      notes TEXT,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS warehouse_department_links (
+      warehouse_id TEXT PRIMARY KEY,
+      department_id TEXT,
+      department_name TEXT,
+      department_code TEXT,
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  miniStoreReady = true;
+}
+
+async function findLinkedWarehouseForUnit(unitCode: string) {
+  const unit = String(unitCode || 'AE_STORE').toUpperCase();
+  const warehouses = await prisma.pharmacyWarehouse.findMany({ orderBy: { createdAt: 'asc' } });
+  const linkRows = (await prisma.$queryRawUnsafe(
+    `SELECT warehouse_id, department_id, department_name, department_code FROM warehouse_department_links`
+  ).catch(() => [])) as any[];
+  const linkMap = new Map<string, { departmentId: string; departmentName: string; departmentCode: string }>();
+  for (const r of linkRows) {
+    linkMap.set(String(r.warehouse_id), {
+      departmentId: String(r.department_id || ''),
+      departmentName: String(r.department_name || ''),
+      departmentCode: String(r.department_code || ''),
+    });
+  }
+
+  const isEmergencyUnit = unit === 'AE_STORE' || unit.includes('EMER') || unit.includes('AE');
+  const isTheatreUnit = unit === 'THEATRE_STORE' || unit.includes('THEAT') || unit.includes('OT');
+
+  const matchesText = (txt: string) => {
+    const t = txt.toLowerCase();
+    if (isEmergencyUnit) return t.includes('emergency') || t.includes('a&e') || t.includes('accident') || t.includes('casualty') || t.includes('emer');
+    if (isTheatreUnit) return t.includes('theatre') || t.includes('theater') || t.includes('operating') || t.includes('surgical') || t === 'ot';
+    return false;
+  };
+
+  // 1. Priority: Explicitly linked via Warehouse Locations -> Linked Hospital Department
+  for (const w of warehouses) {
+    const link = linkMap.get(w.id);
+    if (link && (matchesText(link.departmentName) || matchesText(link.departmentCode))) {
+      return { ...w, ...link };
+    }
+  }
+
+  // 2. Fallback: Match by warehouse name or code (excluding central main store & main dispensary)
+  for (const w of warehouses) {
+    if (w.code === 'WH-MAIN' || w.code === 'DISP-MAIN') continue;
+    if (matchesText(w.name) || matchesText(w.code) || matchesText(w.location || '')) {
+      const link = linkMap.get(w.id) || { departmentId: '', departmentName: '', departmentCode: '' };
+      return { ...w, ...link };
+    }
+  }
+
+  return null;
+}
+
+// GET /api/emergency/mini-store?unit=AE_STORE|THEATRE_STORE
+router.get('/mini-store', async (req, res, next) => {
+  try {
+    await ensureUnitMiniStoreTables();
+    const unit = String(req.query.unit || 'AE_STORE').toUpperCase();
+    const linkedWarehouse = await findLinkedWarehouseForUnit(unit);
+
+    if (!linkedWarehouse) {
+      return res.json({
+        success: true,
+        unit,
+        linkedWarehouse: null,
+        items: [],
+        lowStockCount: 0,
+      });
+    }
+
+    // Pull ONLY real stock batches actually transferred into this linked warehouse
+    const batches = await prisma.pharmacyStockBatch.findMany({
+      where: {
+        warehouseId: linkedWarehouse.id,
+        currentQuantity: { gt: 0 },
+      },
+      include: { inventoryItem: true },
+      orderBy: { expiryDate: 'asc' },
+    });
+
+    const grouped = new Map<string, any>();
+    for (const b of batches) {
+      const inv = b.inventoryItem;
+      if (!inv) continue;
+      const existing = grouped.get(inv.id);
+      const qty = Number(b.currentQuantity || 0);
+      if (existing) {
+        existing.currentStock += qty;
+      } else {
+        const cls = String(inv.classification || '').toLowerCase();
+        const itemType = cls.includes('reagent') || cls.includes('lab')
+          ? 'LAB_KIT'
+          : cls.includes('consumable') || cls.includes('surgical') || cls.includes('supply')
+            ? 'CONSUMABLE'
+            : 'DRUG';
+        grouped.set(inv.id, {
+          id: inv.id,
+          unitCode: unit,
+          itemType,
+          itemCode: inv.itemCode || inv.id.slice(0, 8),
+          itemName: inv.brandName || inv.genericName || 'Medication',
+          unit: inv.baseDispensingUnit || inv.unitOfMeasure || 'Unit',
+          currentStock: qty,
+          reorderLevel: 5,
+          unitPrice: Number(inv.price || b.purchaseCost || 0),
+        });
+      }
+    }
+
+    const mapped = Array.from(grouped.values()).sort((a, b) => a.itemName.localeCompare(b.itemName));
+    res.json({
+      success: true,
+      unit,
+      linkedWarehouse: {
+        id: linkedWarehouse.id,
+        name: linkedWarehouse.name,
+        code: linkedWarehouse.code,
+        location: linkedWarehouse.location,
+        departmentName: linkedWarehouse.departmentName || '',
+      },
+      items: mapped,
+      lowStockCount: mapped.filter((i) => i.currentStock <= i.reorderLevel).length,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/emergency/mini-store/usage?patientId=...&unit=...
+router.get('/mini-store/usage', async (req, res, next) => {
+  try {
+    await ensureUnitMiniStoreTables();
+    const { patientId, unit } = req.query;
+    let rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM unit_mini_store_usage ORDER BY created_at DESC LIMIT 100`
+    )) as any[];
+    if (patientId) rows = rows.filter((r) => r.patient_id === String(patientId));
+    if (unit) rows = rows.filter((r) => r.unit_code === String(unit).toUpperCase());
+    res.json({
+      success: true,
+      data: rows.map((r) => ({
+        id: r.id,
+        unitCode: r.unit_code,
+        itemId: r.item_id,
+        itemName: r.item_name,
+        itemType: r.item_type,
+        patientId: r.patient_id,
+        patientName: r.patient_name,
+        arrivalId: r.arrival_id,
+        quantity: Number(r.quantity || 1),
+        unitPrice: Number(r.unit_price || 0),
+        totalAmount: Number(r.total_amount || 0),
+        invoiceNo: r.invoice_no,
+        administeredBy: r.administered_by,
+        notes: r.notes,
+        createdAt: r.created_at,
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/emergency/mini-store/replenish — Pharmacy/Lab/Admin restocks or adds item to A&E or Theatre Mini-Store
+router.post('/mini-store/replenish', async (req: any, res, next) => {
+  try {
+    await ensureUnitMiniStoreTables();
+    const { unitCode = 'AE_STORE', itemId, itemName, itemType = 'DRUG', unit = 'Unit', quantity = 10, unitPrice = 0, reorderLevel = 5 } = req.body || {};
+    const qty = Math.max(1, Math.round(Number(quantity) || 1));
+
+    if (itemId) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE unit_mini_store_items SET current_stock = current_stock + $1, unit_price = CASE WHEN $2 > 0 THEN $2 ELSE unit_price END, updated_at = NOW() WHERE id = $3`,
+        qty,
+        Number(unitPrice || 0),
+        itemId
+      );
+      return res.json({ success: true, message: `Added ${qty} unit(s) to ${unitCode} Mini-Store.` });
+    }
+
+    if (!itemName?.trim()) {
+      return res.status(400).json({ message: 'itemName or itemId is required.' });
+    }
+    const cleanCode = `${unitCode === 'THEATRE_STORE' ? 'OT' : 'AE'}-${String(itemName).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}-${Date.now().toString().slice(-3)}`;
+    const newId = `ums-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO unit_mini_store_items (id, unit_code, item_type, item_code, item_name, unit, current_stock, reorder_level, unit_price)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      newId,
+      String(unitCode).toUpperCase(),
+      String(itemType).toUpperCase(),
+      cleanCode,
+      itemName.trim(),
+      unit || 'Unit',
+      qty,
+      Number(reorderLevel || 5),
+      Number(unitPrice || 0)
+    );
+    res.status(201).json({ success: true, message: `Added ${itemName.trim()} (×${qty}) to ${unitCode} Mini-Store.` });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/emergency/mini-store/dispense — Instant Bedside Administer from Department-Linked Warehouse + Auto-Bill + ₦50k Shield Check
+router.post('/mini-store/dispense', async (req: any, res, next) => {
+  try {
+    await ensureUnitMiniStoreTables();
+    const { unitCode = 'AE_STORE', itemId, patientId: rawPatientId, arrivalId, quantity = 1, notes = '' } = req.body || {};
+    const qty = Math.max(1, Math.round(Number(quantity) || 1));
+
+    const linkedWarehouse = await findLinkedWarehouseForUnit(String(unitCode));
+    if (!linkedWarehouse) {
+      return res.status(400).json({ message: 'No dispensary/store is linked to this department yet. Configure a warehouse location first.' });
+    }
+
+    const invItem = await prisma.pharmacyInventoryItem.findUnique({ where: { id: String(itemId) } });
+    if (!invItem) return res.status(404).json({ message: 'Selected medication/item not found in inventory.' });
+
+    const batches = await prisma.pharmacyStockBatch.findMany({
+      where: {
+        warehouseId: linkedWarehouse.id,
+        inventoryItemId: invItem.id,
+        currentQuantity: { gt: 0 },
+      },
+      orderBy: { expiryDate: 'asc' },
+    });
+
+    const totalAvailable = batches.reduce((s, b) => s + Number(b.currentQuantity || 0), 0);
+    if (totalAvailable < qty) {
+      return res.status(400).json({
+        message: `Insufficient stock in ${linkedWarehouse.name} for ${invItem.brandName || invItem.genericName} (${totalAvailable} left). Please transfer stock from Central Store.`,
+      });
+    }
+
+    // Ensure a real patientId exists (auto-provision temp MPI if Unknown A&E arrival!)
+    let patientId = rawPatientId || '';
+    let patientName = 'Emergency Patient';
+    if (!patientId && arrivalId) {
+      const ensured = await ensureArrivalHasPatient(arrivalId);
+      patientId = ensured.patientId;
+      patientName = ensured.patientName;
+    } else if (patientId) {
+      const pat = await prisma.patient.findUnique({ where: { id: patientId }, select: { firstName: true, lastName: true, status: true } });
+      if (pat) {
+        if (String(pat.status || '').toUpperCase() === 'DECEASED') {
+          return res.status(400).json({ message: 'Cannot administer or bill items for a DECEASED patient.' });
+        }
+        patientName = `${pat.firstName} ${pat.lastName}`.trim();
+      }
+    }
+    if (!patientId) {
+      return res.status(400).json({ message: 'patientId or arrivalId is required.' });
+    }
+
+    const itemName = invItem.brandName || invItem.genericName || 'Medication';
+    const itemUnit = invItem.baseDispensingUnit || invItem.unitOfMeasure || 'Unit';
+    const cls = String(invItem.classification || '').toLowerCase();
+    const itemType = cls.includes('reagent') || cls.includes('lab')
+      ? 'LAB_KIT'
+      : cls.includes('consumable') || cls.includes('surgical') || cls.includes('supply')
+        ? 'CONSUMABLE'
+        : 'DRUG';
+    const unitPrice = Number(invItem.price || batches[0]?.purchaseCost || 0);
+    const totalAmount = Math.round(unitPrice * qty);
+
+    // Check 24h / ₦50,000 Emergency Stabilization Credit Shield
+    const creditStatus = await evaluateEmergencyCreditStatus(patientId).catch(() => null);
+    if (
+      creditStatus?.policyEnabled &&
+      creditStatus.isEmergencyActive &&
+      creditStatus.status === 'CAP_REACHED'
+    ) {
+      return res.status(402).json({
+        message: `Emergency ₦${creditStatus.creditLimitNgn.toLocaleString()} Credit Shield cap reached (Unpaid: ₦${creditStatus.unpaidEmergencyAmount.toLocaleString()}). Please settle payment at Cashier to continue.`,
+        creditStatus,
+      });
+    }
+
+    // Resolve actor name
+    let actorName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'A&E Clinician';
+    const uid = req.user?.staffId || req.user?.userId || req.user?.id;
+    if (uid) {
+      const st = await prisma.staff.findFirst({ where: { OR: [{ id: uid }, { userId: uid }] }, select: { firstName: true, lastName: true } }).catch(() => null);
+      if (st && (st.firstName || st.lastName)) actorName = `${st.firstName} ${st.lastName}`.trim();
+    }
+
+    // 1. Deduct stock from real PharmacyStockBatch (FEFO) in the linked warehouse
+    let remainingToDeduct = qty;
+    for (const batch of batches) {
+      if (remainingToDeduct <= 0) break;
+      const take = Math.min(Number(batch.currentQuantity || 0), remainingToDeduct);
+      await prisma.pharmacyStockBatch.update({
+        where: { id: batch.id },
+        data: { currentQuantity: Math.max(0, Number(batch.currentQuantity || 0) - take) },
+      });
+      remainingToDeduct -= take;
+    }
+    await prisma.pharmacyInventoryItem.update({
+      where: { id: invItem.id },
+      data: { stockLeft: Math.max(0, Number(invItem.stockLeft || 0) - qty) },
+    }).catch(() => {});
+
+    // 2. Auto-create Cashier Invoice so Cashier collects payment & ₦50,000 Credit Shield immediately deducts it!
+    const invoiceNo = `INV-${unitCode === 'THEATRE_STORE' ? 'OT' : 'AE'}-${Date.now().toString().slice(-6)}`;
+    if (totalAmount > 0) {
+      try {
+        await prisma.invoice.create({
+          data: {
+            patientId,
+            total: totalAmount,
+            amountPaid: 0,
+            status: 'PENDING',
+            reasonText: `${invoiceNo} · [${linkedWarehouse.name}] ${itemName} (×${qty})`,
+          },
+        });
+      } catch (invErr) {
+        console.warn('[UnitMiniStore] Non-fatal invoice creation warning:', invErr);
+      }
+    }
+
+    // 3. Auto-log on eMAR if item is a DRUG
+    if (itemType === 'DRUG') {
+      try {
+        await prisma.eMARRecord.create({
+          data: {
+            patientId,
+            medicationName: itemName,
+            dosage: `${qty} ${itemUnit}`,
+            route: 'IV / STAT',
+            scheduledTime: new Date(),
+            administeredTime: new Date(),
+            status: 'ADMINISTERED',
+            notes: `[${linkedWarehouse.name}] ${notes || 'Administered STAT from department dispensary stock'} — By ${actorName}`,
+          },
+        });
+      } catch {}
+    }
+
+    // 4. Record Mini-Store usage log
+    const usageId = `umsu-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO unit_mini_store_usage (id, unit_code, item_id, item_name, item_type, patient_id, patient_name, arrival_id, quantity, unit_price, total_amount, invoice_no, administered_by, notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      usageId,
+      String(unitCode).toUpperCase(),
+      invItem.id,
+      itemName,
+      itemType,
+      patientId,
+      patientName,
+      arrivalId || null,
+      qty,
+      unitPrice,
+      totalAmount,
+      totalAmount > 0 ? invoiceNo : null,
+      actorName,
+      notes || ''
+    );
+
+    const updatedCredit = await evaluateEmergencyCreditStatus(patientId).catch(() => null);
+
+    res.status(201).json({
+      success: true,
+      message: `⚡ Administered ${itemName} (×${qty}) from ${linkedWarehouse.name} · Billed ₦${totalAmount.toLocaleString()} (${invoiceNo})`,
+      data: { usageId, patientId, invoiceNo, totalAmount, remainingStock: Math.max(0, totalAvailable - qty) },
+      creditStatus: updatedCredit,
+    });
   } catch (error) {
     next(error);
   }

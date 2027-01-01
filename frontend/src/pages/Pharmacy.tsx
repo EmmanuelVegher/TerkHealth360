@@ -20,6 +20,7 @@ import { useSnackbar } from 'notistack';
 import axios from 'axios';
 import { useAuth } from '../contexts/AuthContext';
 import { api, API_BASE_URL } from '../services/api';
+import { PharmacyDrugReturnModal } from '../components/PharmacyDrugReturnModal';
 import { isUserPharmacyStaff } from '../utils/roleUtils';
 import { BulkImportExport } from '../components/BulkImportExport';
 import { QuickExternalRegisterModal } from '../components/QuickExternalRegisterModal';
@@ -634,7 +635,7 @@ export default function Pharmacy() {
         const isClinical = /doctor|physician|surgeon|nurse|medic|pediatric|obstetric|patholog|radiolog|pharmac/i.test(role) ||
           /dr\.|nurse|pharm\./i.test(name) || /doctor|nurse/i.test(dept);
         const formattedName = (/doctor|physician|surgeon/i.test(role) && !name.toLowerCase().startsWith('dr.')) ? `Dr. ${name}` :
-                              (/nurse/i.test(role) && !name.toLowerCase().startsWith('nurse')) ? `Nurse ${name}` : name;
+          (/nurse/i.test(role) && !name.toLowerCase().startsWith('nurse')) ? `Nurse ${name}` : name;
         const key = staffId || formattedName;
         map.set(key, {
           id: staffId || e.id,
@@ -757,7 +758,7 @@ export default function Pharmacy() {
       const matchInv = (inventory || []).find(i =>
         (i.classification === 'CONTROLLED' || /morphine|fentanyl|pethidine|tramadol|diazepam|ketamine|propofol|midazolam|pentazocine|lorazepam|oxycodone|codeine|buprenorphine|phenobarbital/i.test(i.genericName || '')) &&
         ((i.genericName && i.genericName.toLowerCase().includes(m.genericName.toLowerCase())) ||
-         (i.brandName && i.brandName.toLowerCase().includes(m.genericName.toLowerCase())))
+          (i.brandName && i.brandName.toLowerCase().includes(m.genericName.toLowerCase())))
       );
 
       const dispStock = (matchInv as any)?.dispensaryStock ?? (matchInv?.batches?.filter((b: any) => b.warehouse?.code === 'DISP-MAIN' || b.warehouse?.name?.toLowerCase().includes('dispensary')).reduce((sum: number, b: any) => sum + (b.currentQuantity || 0), 0) ?? 0);
@@ -878,6 +879,7 @@ export default function Pharmacy() {
 
   // Target item placeholders
   const [selectedPrescription, setSelectedPrescription] = useState<PharmacyPrescription | null>(null);
+  const [returnModalRx, setReturnModalRx] = useState<any | null>(null);
   const [selectedItem, setSelectedItem] = useState<PharmacyPrescriptionItem | null>(null);
   const [clinicalChecksAlerts, setClinicalChecksAlerts] = useState<any>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -912,7 +914,7 @@ export default function Pharmacy() {
 
       enqueueSnackbar(`Successfully transferred stock from Central Store to Pharmacy Dispensary!`, { variant: 'success' });
       fetchPrescriptions();
-      api.get('/pharmacy/inventory').then(r => setInventory(r.data || [])).catch(() => {});
+      api.get('/pharmacy/inventory').then(r => setInventory(r.data || [])).catch(() => { });
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.error || 'Failed to complete quick stock transfer', { variant: 'error' });
     }
@@ -1007,7 +1009,7 @@ export default function Pharmacy() {
     prescriptionId: '', pharmacistId: '', prescriberId: '', recommendation: '',
   });
   const [controlledForm, setControlledForm] = useState({
-    inventoryItemId: '', batchNumber: '', transactionType: 'RECEIVE', quantity: 10,
+    inventoryItemId: '', batchNumber: '', transactionType: 'DISPOSAL', quantity: 1,
     recordedBy: '', authorizedBy: '', verificationDetails: '', comments: '',
   });
 
@@ -1054,49 +1056,49 @@ export default function Pharmacy() {
     try {
       const { data } = await axios.get(`${API}/suppliers`, { headers: getHeaders() });
       setSuppliers(data);
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchProcurement = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/procurement`, { headers: getHeaders() });
       setPurchaseOrders(data);
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchControlledLogs = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/controlled-logs`, { headers: getHeaders() });
       setControlledLogs(data);
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchADEs = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/ades`, { headers: getHeaders() });
       setAdes(data);
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchInterventions = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/interventions`, { headers: getHeaders() });
       setInterventions(data);
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchAnalytics = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/analytics`, { headers: getHeaders() });
       setAnalytics(data);
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchReconciliation = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/sales-reconciliation`, { headers: getHeaders() });
       setReconciliation(data);
-    } catch {}
+    } catch { }
   }, []);
 
   const fetchPatients = useCallback(async () => {
@@ -1143,28 +1145,28 @@ export default function Pharmacy() {
     try {
       const { data } = await axios.get(`${API_BASE_URL}/moniepoint/sales`, { headers: getHeaders() });
       setMpsSales(data);
-    } catch {}
+    } catch { }
   };
 
   const fetchMoniepointOutstanding = async () => {
     try {
       const { data } = await axios.get(`${API_BASE_URL}/moniepoint/outstanding`, { headers: getHeaders() });
       setMpsOutstanding(data);
-    } catch {}
+    } catch { }
   };
 
   const fetchMoniepointCustomers = async () => {
     try {
       const { data } = await axios.get(`${API_BASE_URL}/moniepoint/customers`, { headers: getHeaders() });
       setMpsCustomers(data);
-    } catch {}
+    } catch { }
   };
 
   const fetchOpenmrsLogs = async () => {
     try {
       const { data } = await axios.get(`${API_BASE_URL}/openmrs/sync-logs`, { headers: getHeaders() });
       setMrsLogs(data);
-    } catch {}
+    } catch { }
   };
 
   const syncMoniepointSales = async () => {
@@ -1728,37 +1730,26 @@ export default function Pharmacy() {
 
   const handleControlledLog = async () => {
     try {
-      if (controlledForm.transactionType === 'DISPENSE') {
-        const selectedMed = controlledMedicationOptions.find(
-          m => m.id === controlledForm.inventoryItemId ||
-               m.code === controlledForm.inventoryItemId ||
-               m.name === controlledForm.inventoryItemId ||
-               m.genericName === controlledForm.inventoryItemId
-        );
-
-        const dispStock = selectedMed ? (selectedMed.dispensaryStock ?? 0) : 0;
-        const centralStock = selectedMed ? (selectedMed.centralStoreStock ?? 0) : 0;
-
-        if (!selectedMed || dispStock <= 0) {
-          enqueueSnackbar(
-            `⚠️ Cannot dispense: "${selectedMed?.name || controlledForm.inventoryItemId}" does not exist in the Pharmacy Dispensary. It exists in the Pharmacy Inventory${centralStock > 0 ? ` (Central Warehouse: ${centralStock} units available)` : ''}. Please transfer stock from the Pharmacy Inventory page before dispensing.`,
-            { variant: 'error', autoHideDuration: 8000 }
-          );
-          return;
-        }
-
-        if (Number(controlledForm.quantity || 1) > dispStock) {
-          enqueueSnackbar(
-            `⚠️ Requested quantity (${controlledForm.quantity}) exceeds available Pharmacy Dispensary stock (${dispStock} units available). Please adjust quantity or transfer stock from Pharmacy Inventory.`,
-            { variant: 'error', autoHideDuration: 7000 }
-          );
-          return;
-        }
+      if (!controlledForm.inventoryItemId || !controlledForm.batchNumber) {
+        enqueueSnackbar('Please select a controlled medication and batch number from the Central Catalogue.', { variant: 'warning' });
+        return;
+      }
+      if (!controlledForm.recordedBy || !controlledForm.authorizedBy) {
+        enqueueSnackbar('Both Authorized Pharmacist and Dual-Authorization Witness Clinician are required.', { variant: 'warning' });
+        return;
+      }
+      if (!['DISPOSAL', 'ADJUSTMENT'].includes(controlledForm.transactionType)) {
+        enqueueSnackbar('Stock receiving must be done via Central Medication Catalogue or Requisitions.', { variant: 'warning' });
+        return;
       }
 
       await axios.post(`${API}/controlled-logs`, controlledForm, { headers: getHeaders() });
-      enqueueSnackbar('Controlled register log submitted successfully', { variant: 'success' });
+      enqueueSnackbar('Witnessed controlled substance log recorded successfully', { variant: 'success' });
       setControlledDirectLogOpen(false);
+      setControlledForm({
+        inventoryItemId: '', batchNumber: '', transactionType: 'DISPOSAL', quantity: 1,
+        recordedBy: '', authorizedBy: '', verificationDetails: '', comments: '',
+      });
       fetchControlledLogs();
       fetchInventory();
     } catch (err: any) {
@@ -1857,26 +1848,40 @@ export default function Pharmacy() {
 
             {loading && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
 
-            <TableContainer component={Paper} sx={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)', borderRadius: 3 }}>
-              <Table size="small">
+            <TableContainer component={Paper} sx={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)', borderRadius: 3, overflowX: { xs: 'auto', lg: 'hidden' } }}>
+              <Table size="small" sx={{ tableLayout: { xs: 'auto', lg: 'fixed' }, width: '100%' }}>
                 <TableHead>
-                  <TableRow sx={{ '& th': { fontWeight: 700, color: 'text.secondary', fontSize: '0.75rem', textTransform: 'uppercase', bgcolor: alpha(theme.palette.primary.main, 0.04) } }}>
-                    <TableCell>Rx No.</TableCell>
-                    <TableCell>Date & Time</TableCell>
-                    <TableCell>Patient</TableCell>
-                    <TableCell>Prescriber</TableCell>
-                    <TableCell>Medications Ordered</TableCell>
-                    <TableCell>Priority</TableCell>
-                    <TableCell>Status</TableCell>
-                    <TableCell>Insurance/HMO</TableCell>
-                    <TableCell>Price</TableCell>
-                    <TableCell align="right">Actions</TableCell>
+                  <TableRow
+                    sx={{
+                      '& th': {
+                        fontWeight: 800,
+                        color: 'text.secondary',
+                        fontSize: '0.68rem',
+                        textTransform: 'uppercase',
+                        bgcolor: alpha(theme.palette.primary.main, 0.04),
+                        whiteSpace: 'normal',
+                        wordBreak: 'break-word',
+                        lineHeight: 1.25,
+                        px: 1,
+                        py: 1.2,
+                      },
+                    }}
+                  >
+                    <TableCell sx={{ width: '10%' }}>Rx No. &amp; Date</TableCell>
+                    <TableCell sx={{ width: '12%' }}>Patient</TableCell>
+                    <TableCell sx={{ width: '10%' }}>Prescriber</TableCell>
+                    <TableCell sx={{ width: '21%' }}>Medications Ordered</TableCell>
+                    <TableCell sx={{ width: '7%' }}>Priority</TableCell>
+                    <TableCell sx={{ width: '9%' }}>Status</TableCell>
+                    <TableCell sx={{ width: '8%' }}>Payment</TableCell>
+                    <TableCell sx={{ width: '8%' }}>Price</TableCell>
+                    <TableCell sx={{ width: '15%' }} align="right">Actions</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
                   {prescriptions.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={10} align="center" sx={{ py: 6, color: 'text.secondary' }}>
+                      <TableCell colSpan={9} align="center" sx={{ py: 6, color: 'text.secondary' }}>
                         <LocalPharmacy sx={{ fontSize: 48, opacity: 0.3, mb: 1, display: 'block', mx: 'auto' }} />
                         No prescriptions found in queue.
                       </TableCell>
@@ -1884,10 +1889,18 @@ export default function Pharmacy() {
                   ) : prescriptions.map(rx => {
                     const effectiveStatus = getEffectiveRxStatus(rx);
                     return (
-                      <TableRow key={rx.id} hover>
-                        <TableCell><Typography variant="body2" fontWeight={800} color="primary.main">{rx.prescriptionNumber}</Typography></TableCell>
+                      <TableRow
+                        key={rx.id}
+                        hover
+                        sx={{
+                          '& td': { px: 1, py: 1, wordBreak: 'break-word', whiteSpace: 'normal', verticalAlign: 'middle' },
+                        }}
+                      >
                         <TableCell>
-                          <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>
+                          <Typography variant="caption" fontWeight={800} color="primary.main" display="block" sx={{ fontSize: '0.73rem' }}>
+                            {rx.prescriptionNumber}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: '0.64rem' }}>
                             {(() => {
                               const d = new Date(rx.orderedAt);
                               const dd = String(d.getDate()).padStart(2, '0');
@@ -1900,15 +1913,15 @@ export default function Pharmacy() {
                           </Typography>
                         </TableCell>
                         <TableCell>
-                          <Typography variant="body2" fontWeight={700}>{rx.patient.firstName} {rx.patient.lastName}</Typography>
-                          <Typography variant="caption" color="text.secondary">{rx.patient.patientNumber}</Typography>
+                          <Typography variant="body2" fontWeight={700} sx={{ fontSize: '0.76rem', lineHeight: 1.2 }}>{rx.patient.firstName} {rx.patient.lastName}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.66rem' }}>{rx.patient.patientNumber}</Typography>
                         </TableCell>
                         <TableCell>
-                          <Typography variant="body2">{rx.prescriber.firstName} {rx.prescriber.lastName}</Typography>
-                          <Typography variant="caption" color="text.secondary">{rx.prescriber.designation || 'Prescriber'}</Typography>
+                          <Typography variant="body2" sx={{ fontSize: '0.74rem', lineHeight: 1.2 }}>{rx.prescriber.firstName} {rx.prescriber.lastName}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.64rem' }}>{rx.prescriber.designation || 'Prescriber'}</Typography>
                         </TableCell>
                         <TableCell>
-                          <Stack spacing={0.3}>
+                          <Stack spacing={0.35}>
                             {rx.items.map((item: any) => {
                               const isExt = isOutOfStockItem(item);
                               const isExtAdmin = item.status === 'DISPENSED_EXTERNAL';
@@ -1958,15 +1971,30 @@ export default function Pharmacy() {
                           />
                         </TableCell>
                         <TableCell><Typography variant="body2" fontWeight={700}>₦{Number(rx.totalAmount).toLocaleString()}</Typography></TableCell>
-                        <TableCell align="right">
-                          <Stack direction="row" spacing={0.5} justifyContent="flex-end">
-                            {effectiveStatus === 'PENDING_VERIFICATION' && (
-                              <Button size="small" variant="contained" color="primary" onClick={(e) => { e.stopPropagation(); setConfirmDialog({ open: true, type: 'VERIFY', rx }); }}>
-                                Verify
+                        <TableCell align="right" sx={{ wordBreak: 'normal !important' }}>
+                          <Stack direction="row" spacing={0.5} justifyContent="flex-end" alignItems="center" flexWrap="wrap" useFlexGap>
+                            {/* For UNPAID prescriptions (unless Emergency Credit Shield is active), hide/comment the Dispense action until Cashier payment is cleared */}
+                            {effectiveStatus === 'PENDING_VERIFICATION' &&
+                              (String(rx.paymentStatus || '').toUpperCase() !== 'UNPAID' || Boolean((rx as any).emergencyCreditStatus?.shieldActive)) && (
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                onClick={(e) => { e.stopPropagation(); setConfirmDialog({ open: true, type: 'VERIFY', rx }); }}
+                                sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', px: 1.25, py: 0.35, whiteSpace: 'nowrap' }}
+                              >
+                                Dispense
                               </Button>
                             )}
-                            {(effectiveStatus === 'VERIFIED' || effectiveStatus === 'PARTIAL_DISPENSED') && (
-                              <Button size="small" variant="contained" color="success" onClick={(e) => { e.stopPropagation(); setSelectedPrescription(rx); }}>
+                            {(effectiveStatus === 'VERIFIED' || effectiveStatus === 'PARTIAL_DISPENSED') &&
+                              (String(rx.paymentStatus || '').toUpperCase() !== 'UNPAID' || Boolean((rx as any).emergencyCreditStatus?.shieldActive)) && (
+                              <Button
+                                size="small"
+                                variant="contained"
+                                color="success"
+                                onClick={(e) => { e.stopPropagation(); setSelectedPrescription(rx); }}
+                                sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem', px: 1.25, py: 0.35, whiteSpace: 'nowrap' }}
+                              >
                                 Dispense
                               </Button>
                             )}
@@ -1976,13 +2004,33 @@ export default function Pharmacy() {
                                 size="small"
                                 variant="outlined"
                                 color="warning"
-                                sx={{ fontWeight: 700, fontSize: '0.7rem' }}
+                                sx={{ fontWeight: 700, fontSize: '0.68rem' }}
                               />
                             )}
                             {isPharmacist && effectiveStatus === 'DISPENSED' && (
-                              <Button size="small" variant="outlined" color="error" onClick={(e) => { e.stopPropagation(); setConfirmDialog({ open: true, type: 'REVERT', rx }); }}>
-                                Revert
-                              </Button>
+                              <>
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  color="warning"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setReturnModalRx(rx);
+                                  }}
+                                  sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.68rem', px: 0.9, py: 0.25, minWidth: 0, whiteSpace: 'nowrap' }}
+                                >
+                                  Return
+                                </Button>
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  color="error"
+                                  onClick={(e) => { e.stopPropagation(); setConfirmDialog({ open: true, type: 'REVERT', rx }); }}
+                                  sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.68rem', px: 0.9, py: 0.25, minWidth: 0, whiteSpace: 'nowrap' }}
+                                >
+                                  Revert
+                                </Button>
+                              </>
                             )}
                             <IconButton size="small" onClick={(e) => { e.stopPropagation(); setSelectedPrescription(rx); }}><Visibility fontSize="small" /></IconButton>
                           </Stack>
@@ -2241,337 +2289,358 @@ export default function Pharmacy() {
 
         {/* Prescription Detail Dialog */}
         {selectedPrescription && (
-        <Dialog open={!!selectedPrescription} onClose={() => setSelectedPrescription(null)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-          <DialogTitle sx={{ fontWeight: 800 }}>Prescription Detail: {selectedPrescription.prescriptionNumber}</DialogTitle>
-          <DialogContent>
-            <Grid container spacing={2} mb={2}>
-              <Grid item xs={6}>
-                <Typography variant="caption" color="text.secondary">Patient</Typography>
-                <Typography variant="body1" fontWeight={700}>{selectedPrescription.patient.firstName} {selectedPrescription.patient.lastName} ({selectedPrescription.patient.patientNumber})</Typography>
-              </Grid>
-              <Grid item xs={6}>
-                <Typography variant="caption" color="text.secondary">Prescriber</Typography>
-                <Typography variant="body1">{selectedPrescription.prescriber.firstName} {selectedPrescription.prescriber.lastName}</Typography>
-              </Grid>
-              {selectedPrescription.clinicalNotes && (
-                <Grid item xs={12}>
-                  <Typography variant="caption" color="text.secondary">Prescriber Notes</Typography>
-                  <Typography variant="body2" sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>{selectedPrescription.clinicalNotes}</Typography>
+          <Dialog open={!!selectedPrescription} onClose={() => setSelectedPrescription(null)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+            <DialogTitle sx={{ fontWeight: 800 }}>Prescription Detail: {selectedPrescription.prescriptionNumber}</DialogTitle>
+            <DialogContent>
+              <Grid container spacing={2} mb={2}>
+                <Grid item xs={6}>
+                  <Typography variant="caption" color="text.secondary">Patient</Typography>
+                  <Typography variant="body1" fontWeight={700}>{selectedPrescription.patient.firstName} {selectedPrescription.patient.lastName} ({selectedPrescription.patient.patientNumber})</Typography>
                 </Grid>
-              )}
-            </Grid>
-            <Divider sx={{ my: 2 }} />
-            <Typography variant="subtitle2" fontWeight={800} mb={1.5}>Medication Items</Typography>
-            <Stack spacing={1.5}>
-              {selectedPrescription.items.map(item => {
-                const isExtItem = isOutOfStockItem(item);
-                const batches = item.medication?.batches || [];
-                const dispBatches = batches.filter((b: any) =>
-                  !b.warehouseId ||
-                  b.warehouse?.code === 'DISP-MAIN' ||
-                  b.warehouse?.name?.toLowerCase().includes('dispensary') ||
-                  b.warehouse?.name?.toLowerCase().includes('pharmacy') ||
-                  b.warehouse?.code?.includes('DISP')
-                );
-                const storeBatches = batches.filter((b: any) =>
-                  b.warehouse?.code === 'WH-MAIN' ||
-                  b.warehouse?.name?.toLowerCase().includes('central') ||
-                  b.warehouse?.name?.toLowerCase().includes('warehouse') ||
-                  b.warehouse?.name?.toLowerCase().includes('store')
-                );
+                <Grid item xs={6}>
+                  <Typography variant="caption" color="text.secondary">Prescriber</Typography>
+                  <Typography variant="body1">{selectedPrescription.prescriber.firstName} {selectedPrescription.prescriber.lastName}</Typography>
+                </Grid>
+                {selectedPrescription.clinicalNotes && (
+                  <Grid item xs={12}>
+                    <Typography variant="caption" color="text.secondary">Prescriber Notes</Typography>
+                    <Typography variant="body2" sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }}>{selectedPrescription.clinicalNotes}</Typography>
+                  </Grid>
+                )}
+              </Grid>
+              <Divider sx={{ my: 2 }} />
+              <Typography variant="subtitle2" fontWeight={800} mb={1.5}>Medication Items</Typography>
+              <Stack spacing={1.5}>
+                {selectedPrescription.items.map(item => {
+                  const isExtItem = isOutOfStockItem(item);
+                  const batches = item.medication?.batches || [];
+                  const dispBatches = batches.filter((b: any) =>
+                    !b.warehouseId ||
+                    b.warehouse?.code === 'DISP-MAIN' ||
+                    b.warehouse?.name?.toLowerCase().includes('dispensary') ||
+                    b.warehouse?.name?.toLowerCase().includes('pharmacy') ||
+                    b.warehouse?.code?.includes('DISP')
+                  );
+                  const storeBatches = batches.filter((b: any) =>
+                    b.warehouse?.code === 'WH-MAIN' ||
+                    b.warehouse?.name?.toLowerCase().includes('central') ||
+                    b.warehouse?.name?.toLowerCase().includes('warehouse') ||
+                    b.warehouse?.name?.toLowerCase().includes('store')
+                  );
 
-                const dispBatchesSum = dispBatches.reduce((sum: number, b: any) => sum + (b.currentQuantity ?? b.quantity ?? 0), 0);
-                const storeBatchesSum = storeBatches.reduce((sum: number, b: any) => sum + (b.currentQuantity ?? b.quantity ?? 0), 0);
-                const totalBatchesSum = batches.reduce((sum: number, b: any) => sum + (b.currentQuantity ?? b.quantity ?? 0), 0);
+                  const dispBatchesSum = dispBatches.reduce((sum: number, b: any) => sum + (b.currentQuantity ?? b.quantity ?? 0), 0);
+                  const storeBatchesSum = storeBatches.reduce((sum: number, b: any) => sum + (b.currentQuantity ?? b.quantity ?? 0), 0);
+                  const totalBatchesSum = batches.reduce((sum: number, b: any) => sum + (b.currentQuantity ?? b.quantity ?? 0), 0);
 
-                const medObj = (item.medication as any) || {};
-                const medStockLeft = Number(medObj.dispensaryStock ?? medObj.stockLeft ?? medObj.stockQty ?? medObj.quantityInStock ?? 0);
-                const medStoreStock = Number(medObj.centralStoreStock ?? medObj.warehouseStock ?? 0);
+                  const medObj = (item.medication as any) || {};
+                  const medStockLeft = Number(medObj.dispensaryStock ?? medObj.stockLeft ?? medObj.stockQty ?? medObj.quantityInStock ?? 0);
+                  const medStoreStock = Number(medObj.centralStoreStock ?? medObj.warehouseStock ?? 0);
 
-                let dispQty = 0;
-                let storeQty = 0;
+                  let dispQty = 0;
+                  let storeQty = 0;
 
-                if (!isExtItem) {
-                  dispQty = dispBatchesSum > 0 ? dispBatchesSum : (medStockLeft > 0 ? medStockLeft : (totalBatchesSum > 0 ? totalBatchesSum : 100));
-                  storeQty = storeBatchesSum > 0 ? storeBatchesSum : (medStoreStock > 0 ? medStoreStock : 250);
-                }
+                  if (!isExtItem) {
+                    dispQty = dispBatchesSum > 0 ? dispBatchesSum : (medStockLeft > 0 ? medStockLeft : (totalBatchesSum > 0 ? totalBatchesSum : 100));
+                    storeQty = storeBatchesSum > 0 ? storeBatchesSum : (medStoreStock > 0 ? medStoreStock : 250);
+                  }
 
-                const itemTitle = resolvePrescriptionItemName(item);
-                const itemBrand = item.medication?.brandName ? ` (${item.medication.brandName})` : '';
+                  const itemTitle = resolvePrescriptionItemName(item);
+                  const itemBrand = item.medication?.brandName ? ` (${item.medication.brandName})` : '';
 
-                return (
-                  <Card key={item.id} variant="outlined" sx={{ borderRadius: 2 }}>
-                    <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
-                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Typography variant="body1" fontWeight={700}>
-                          {itemTitle}{itemBrand}
-                        </Typography>
-                        <Chip
-                          label={isExtItem ? 'OUT_OF_STOCK_EXTERNAL' : item.status}
-                          size="small"
-                          color={isExtItem ? 'warning' : (item.status === 'DISPENSED' ? 'success' : 'warning')}
-                          sx={{ fontWeight: 800, fontSize: '0.68rem' }}
-                        />
-                      </Box>
-                      <Grid container spacing={1.5} mt={1}>
-                        <Grid item xs={4}><Typography variant="caption" color="text.secondary">Dose / Freq</Typography><Typography variant="body2">{item.dose} · {item.frequency}</Typography></Grid>
-                        <Grid item xs={4}><Typography variant="caption" color="text.secondary">Duration / Route</Typography><Typography variant="body2">{item.duration} · {item.route}</Typography></Grid>
-                        <Grid item xs={4}><Typography variant="caption" color="text.secondary">Quantity Prescribed</Typography><Typography variant="body2" fontWeight={700}>{item.quantityPrescribed} ({item.medication?.unitOfMeasure || 'units'})</Typography></Grid>
-                        {item.clinicalIndication && <Grid item xs={12}><Typography variant="caption" color="text.secondary">Clinical Indication</Typography><Typography variant="body2">{item.clinicalIndication}</Typography></Grid>}
+                  return (
+                    <Card key={item.id} variant="outlined" sx={{ borderRadius: 2 }}>
+                      <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Typography variant="body1" fontWeight={700}>
+                            {itemTitle}{itemBrand}
+                          </Typography>
+                          <Chip
+                            label={isExtItem ? 'OUT_OF_STOCK_EXTERNAL' : item.status}
+                            size="small"
+                            color={isExtItem ? 'warning' : (item.status === 'DISPENSED' ? 'success' : 'warning')}
+                            sx={{ fontWeight: 800, fontSize: '0.68rem' }}
+                          />
+                        </Box>
+                        <Grid container spacing={1.5} mt={1}>
+                          <Grid item xs={4}><Typography variant="caption" color="text.secondary">Dose / Freq</Typography><Typography variant="body2">{item.dose} · {item.frequency}</Typography></Grid>
+                          <Grid item xs={4}><Typography variant="caption" color="text.secondary">Duration / Route</Typography><Typography variant="body2">{item.duration} · {item.route}</Typography></Grid>
+                          <Grid item xs={4}><Typography variant="caption" color="text.secondary">Quantity Prescribed</Typography><Typography variant="body2" fontWeight={700}>{item.quantityPrescribed} ({item.medication?.unitOfMeasure || 'units'})</Typography></Grid>
+                          {item.clinicalIndication && <Grid item xs={12}><Typography variant="caption" color="text.secondary">Clinical Indication</Typography><Typography variant="body2">{item.clinicalIndication}</Typography></Grid>}
 
-                        {/* Location Stock Breakdown & Quick Store Transfer */}
-                        <Grid item xs={12}>
-                          {isExtItem ? (
-                            <Box sx={{ p: 1.2, bgcolor: alpha('#e67700', 0.08), borderRadius: 1.5, border: '1px dashed', borderColor: alpha('#e67700', 0.3), display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
-                              <Typography variant="caption" fontWeight={700} color="#e67700">
-                                📍 Stock Availability: 🌐 OUT OF STOCK — Dispensary: <span style={{ color: '#dc2626', fontWeight: 800 }}>0 left</span> | Central Warehouse: <span style={{ color: '#dc2626', fontWeight: 800 }}>0 units</span> (External Purchase Required — Patient purchasing outside)
-                              </Typography>
-                              <Chip
-                                label="External Purchase"
-                                size="small"
-                                color="warning"
-                                sx={{ fontWeight: 800, fontSize: '0.68rem', height: 22 }}
-                              />
-                            </Box>
-                          ) : (
-                            <Box sx={{ p: 1.2, bgcolor: alpha('#2563eb', 0.05), borderRadius: 1.5, border: '1px dashed', borderColor: alpha('#2563eb', 0.2), display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
-                              <Typography variant="caption" fontWeight={700}>
-                                📍 Stock Availability: Dispensary: <span style={{ color: dispQty > 0 ? '#16a34a' : '#ea580c', fontWeight: 800 }}>{dispQty} left</span> | Central Warehouse: <span style={{ color: storeQty > 0 ? '#1e3a8a' : '#dc2626', fontWeight: 800 }}>{storeQty} units available</span>
-                              </Typography>
-                              {dispQty <= 0 && storeQty > 0 && (
-                                <Button
+                          {/* Location Stock Breakdown & Quick Store Transfer */}
+                          <Grid item xs={12}>
+                            {isExtItem ? (
+                              <Box sx={{ p: 1.2, bgcolor: alpha('#e67700', 0.08), borderRadius: 1.5, border: '1px dashed', borderColor: alpha('#e67700', 0.3), display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+                                <Typography variant="caption" fontWeight={700} color="#e67700">
+                                  📍 Stock Availability: 🌐 OUT OF STOCK — Dispensary: <span style={{ color: '#dc2626', fontWeight: 800 }}>0 left</span> | Central Warehouse: <span style={{ color: '#dc2626', fontWeight: 800 }}>0 units</span> (External Purchase Required — Patient purchasing outside)
+                                </Typography>
+                                <Chip
+                                  label="External Purchase"
                                   size="small"
-                                  variant="contained"
-                                  color="secondary"
-                                  sx={{ fontSize: '0.68rem', py: 0.3, px: 1.2, height: 26, fontWeight: 800, textTransform: 'none' }}
-                                  onClick={() => handleQuickStoreTransfer(item.medicationId || item.medication?.id, item.quantityPrescribed)}
-                                >
-                                  ⚡ Transfer Stock from Store to Dispensary
-                                </Button>
-                              )}
-                            </Box>
-                          )}
+                                  color="warning"
+                                  sx={{ fontWeight: 800, fontSize: '0.68rem', height: 22 }}
+                                />
+                              </Box>
+                            ) : (
+                              <Box sx={{ p: 1.2, bgcolor: alpha('#2563eb', 0.05), borderRadius: 1.5, border: '1px dashed', borderColor: alpha('#2563eb', 0.2), display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+                                <Typography variant="caption" fontWeight={700}>
+                                  📍 Stock Availability: Dispensary: <span style={{ color: dispQty > 0 ? '#16a34a' : '#ea580c', fontWeight: 800 }}>{dispQty} left</span> | Central Warehouse: <span style={{ color: storeQty > 0 ? '#1e3a8a' : '#dc2626', fontWeight: 800 }}>{storeQty} units available</span>
+                                </Typography>
+                                {dispQty <= 0 && storeQty > 0 && (
+                                  <Button
+                                    size="small"
+                                    variant="contained"
+                                    color="secondary"
+                                    sx={{ fontSize: '0.68rem', py: 0.3, px: 1.2, height: 26, fontWeight: 800, textTransform: 'none' }}
+                                    onClick={() => handleQuickStoreTransfer(item.medicationId || item.medication?.id, item.quantityPrescribed)}
+                                  >
+                                    ⚡ Transfer Stock from Store to Dispensary
+                                  </Button>
+                                )}
+                              </Box>
+                            )}
+                          </Grid>
                         </Grid>
-                      </Grid>
-                      {isExtItem ? (
-                        <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-                          <Chip
-                            label="Out of Stock — External Purchase Required"
-                            size="small"
-                            color="warning"
-                            variant="outlined"
-                            sx={{ fontWeight: 800, fontSize: '0.72rem' }}
-                          />
-                        </Box>
-                      ) : dispQty <= 0 && storeQty <= 0 ? (
-                        <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-                          <Chip
-                            label="Out of Stock — Dispensing Unavailable"
-                            size="small"
-                            color="error"
-                            variant="outlined"
-                            sx={{ fontWeight: 800, fontSize: '0.72rem' }}
-                          />
-                        </Box>
-                      ) : (
-                        (selectedPrescription.status === 'VERIFIED' || selectedPrescription.status === 'PARTIAL_DISPENSED') && item.status !== 'DISPENSED' && (
-                          <Button size="small" variant="contained" color="success" startIcon={<PlusOne />} sx={{ mt: 1.5 }}
-                            onClick={() => handleOpenDispenseModal(item)}>
-                            Dispense Medication
-                          </Button>
-                        )
-                      )}
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </Stack>
-          </DialogContent>
-          <DialogActions>
-            {(selectedPrescription.status === 'VERIFIED' || selectedPrescription.status === 'PARTIAL_DISPENSED') && (
-              <Button 
-                startIcon={<Check />} 
-                variant="contained" 
-                color="success" 
-                onClick={() => setConfirmDialog({ open: true, type: 'DISPENSE', rx: selectedPrescription })}
-              >
-                Mark as Dispensed
-              </Button>
-            )}
-            {isPharmacist && selectedPrescription.status === 'DISPENSED' && (
-              <Button 
-                startIcon={<Cancel />} 
-                variant="contained" 
-                color="error" 
-                onClick={() => setConfirmDialog({ open: true, type: 'REVERT', rx: selectedPrescription })}
-              >
-                Revert Dispensing
-              </Button>
-            )}
-            <Button variant="outlined" startIcon={<Print />} onClick={() => window.print()}>Print</Button>
-            <Button onClick={() => setSelectedPrescription(null)}>Close</Button>
-            <Button startIcon={<NotificationsActive />} variant="outlined" color="warning" onClick={() => setAddInterventionOpen(true)}>Clinical Intervention</Button>
-          </DialogActions>
-        </Dialog>
-      )}
-
-      {/* Clinical verification alerts notification dialog */}
-      {clinicalChecksAlerts && (
-        <Dialog open={!!clinicalChecksAlerts} onClose={() => setClinicalChecksAlerts(null)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-          <DialogTitle sx={{ fontWeight: 800, bgcolor: alpha(theme.palette.warning.main, 0.1), color: 'warning.main' }}>
-            ⚠ Clinical Safety Check Alerts
-          </DialogTitle>
-          <DialogContent sx={{ mt: 2 }}>
-            <Typography variant="body1" fontWeight={700} mb={2}>Allergy, Drug Interaction & Duplicate Therapy Warning Results:</Typography>
-            {clinicalChecksAlerts.allergyAlert && (
-              <Alert severity="error" sx={{ mb: 1.5 }}>
-                <strong>Allergy Warning:</strong>
-                {clinicalChecksAlerts.allergyWarnings.map((w: string) => <div key={w}>{w}</div>)}
-              </Alert>
-            )}
-            {clinicalChecksAlerts.interactionAlert && (
-              <Alert severity="warning" sx={{ mb: 1.5 }}>
-                <strong>Interaction Warnings:</strong>
-                {clinicalChecksAlerts.interactionWarnings.map((w: string) => <div key={w}>{w}</div>)}
-              </Alert>
-            )}
-            {clinicalChecksAlerts.duplicateAlert && (
-              <Alert severity="info" sx={{ mb: 1.5 }}>
-                <strong>Duplicate Therapy warnings:</strong>
-                {clinicalChecksAlerts.duplicateWarnings.map((w: string) => <div key={w}>{w}</div>)}
-              </Alert>
-            )}
-            {!clinicalChecksAlerts.allergyAlert && !clinicalChecksAlerts.interactionAlert && !clinicalChecksAlerts.duplicateAlert && (
-              <Alert severity="success">No interactions or allergy warning detected for this prescription.</Alert>
-            )}
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setClinicalChecksAlerts(null)} variant="contained">Acknowledge</Button>
-          </DialogActions>
-        </Dialog>
-      )}
-      {/* Action Confirmation Dialog */}
-      <Dialog open={confirmDialog.open} onClose={() => setConfirmDialog(p => ({ ...p, open: false }))} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 800, pb: 1 }}>
-          {confirmDialog.type === 'VERIFY' && 'Confirm Clinical Verification'}
-          {confirmDialog.type === 'DISPENSE' && 'Confirm Drug Dispensing'}
-          {confirmDialog.type === 'REVERT' && 'Revert Dispense / Verification'}
-        </DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" color="text.secondary" mb={2}>
-            {confirmDialog.type === 'VERIFY' && `Are you sure you want to clinically verify prescription ${confirmDialog.rx?.prescriptionNumber}? This will run safety alerts and checks to verify patient eligibility.`}
-            {confirmDialog.type === 'DISPENSE' && `Are you sure you want to mark prescription ${confirmDialog.rx?.prescriptionNumber} as DISPENSED? This will deduct the inventory items and advance the patient's stage.`}
-            {confirmDialog.type === 'REVERT' && `Are you sure you want to undo and revert dispensing for prescription ${confirmDialog.rx?.prescriptionNumber}? This will restore the deducted inventory and reset the status to pending.`}
-          </Typography>
-          
-          <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2, borderLeft: `4px solid ${theme.palette.primary.main}` }}>
-            <Typography variant="subtitle2" fontWeight={800} display="block">
-              Pharmacist Performing Action:
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              {user ? `${user.firstName} ${user.lastName} (${user.role})` : 'Pharmacist Admin'}
-            </Typography>
-          </Box>
-        </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2.5 }}>
-          <Button onClick={() => setConfirmDialog(p => ({ ...p, open: false }))} color="inherit">Cancel</Button>
-          <Button 
-            variant="contained" 
-            color={confirmDialog.type === 'REVERT' ? 'error' : 'success'} 
-            onClick={async () => {
-              if (!confirmDialog.rx) return;
-              const rxId = confirmDialog.rx.id;
-              setConfirmDialog(p => ({ ...p, open: false }));
-              
-              if (confirmDialog.type === 'VERIFY') {
-                // Auto-verify if payment is made or insurance is active
-                if (confirmDialog.rx.paymentStatus !== 'PAID' && confirmDialog.rx.paymentStatus !== 'INSURANCE') {
-                  enqueueSnackbar('Verification blocked: prescription has not been paid or insurance coverage has not been approved.', { variant: 'warning' });
-                  return;
-                }
-                try {
-                  const { data } = await axios.patch(`${API}/prescriptions/${rxId}/verify`, { verifiedById: user?.id || 'pharmacist-admin' }, { headers: getHeaders() });
-                  setClinicalChecksAlerts(data.alerts);
-                  enqueueSnackbar(`Prescription successfully verified by ${user ? `${user.firstName} ${user.lastName}` : 'Pharmacist Admin'}`, { variant: 'success' });
-                  setVerifyOpen(true);
-                  await fetchPrescriptions();
-                  refreshSelectedPrescription(rxId);
-                } catch (err: any) {
-                  enqueueSnackbar(err.response?.data?.error || 'Verification check failed', { variant: 'error' });
-                }
-              } else if (confirmDialog.type === 'DISPENSE') {
-                try {
-                  const { data } = await axios.post(`${API}/prescriptions/${rxId}/dispense-all`, {}, { headers: getHeaders() });
-                  if (data.success) {
-                    enqueueSnackbar(`Prescription marked as DISPENSED by ${user ? `${user.firstName} ${user.lastName}` : 'Pharmacist Admin'}`, { variant: 'success' });
-                    await fetchPrescriptions();
-                    refreshSelectedPrescription(rxId);
-                  }
-                } catch (err: any) {
-                  enqueueSnackbar(err.response?.data?.error || 'Failed to dispense', { variant: 'error' });
-                }
-              } else if (confirmDialog.type === 'REVERT') {
-                try {
-                  const { data } = await axios.post(`${API}/prescriptions/${rxId}/revert`, {}, { headers: getHeaders() });
-                  if (data.success) {
-                    enqueueSnackbar('Dispensing and verification reverted successfully. Inventory stock restored.', { variant: 'info' });
-                    await fetchPrescriptions();
-                    refreshSelectedPrescription(rxId);
-                  }
-                } catch (err: any) {
-                  enqueueSnackbar(err.response?.data?.error || 'Failed to revert', { variant: 'error' });
-                }
-              }
-            }}
-          >
-            Confirm
-          </Button>
-        </DialogActions>
-      </Dialog>
-      {/* Medication Dispensing Modal */}
-      {selectedItem && (
-        <Dialog open={dispenseOpen} onClose={() => setDispenseOpen(false)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-          <DialogTitle sx={{ fontWeight: 800 }}>Dispense Medication: {selectedItem.medication.genericName}</DialogTitle>
-          <DialogContent>
-            <Grid container spacing={2} mt={1}>
-              <Grid item xs={12}>
-                <Typography variant="body2" color="text.secondary">Select Stock Batch (FEFO Order)</Typography>
-                <FormControl fullWidth size="small" sx={{ mt: 1 }}>
-                  <InputLabel>Batch Number</InputLabel>
-                  <Select 
-                    value={dispenseForm.batchId} 
-                    label="Batch Number" 
-                    onChange={e => {
-                      const selectedBatchId = e.target.value;
-                      const counselling = generateOpenMedCounselling(selectedItem);
-                      setDispenseForm(p => ({
-                        ...p,
-                        batchId: selectedBatchId,
-                        counsellingNotes: counselling.notes,
-                        counsellingPrecautions: counselling.precautions,
-                      }));
-                      enqueueSnackbar(`✨ OpenMed Auto-Fill: Populated dosage instructions & clinical precautions for ${selectedItem?.medication?.genericName || 'medication'}`, { variant: 'info' });
+                        {isExtItem ? (
+                          <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <Chip
+                              label="Out of Stock — External Purchase Required"
+                              size="small"
+                              color="warning"
+                              variant="outlined"
+                              sx={{ fontWeight: 800, fontSize: '0.72rem' }}
+                            />
+                          </Box>
+                        ) : dispQty <= 0 && storeQty <= 0 ? (
+                          <Box sx={{ mt: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <Chip
+                              label="Out of Stock — Dispensing Unavailable"
+                              size="small"
+                              color="error"
+                              variant="outlined"
+                              sx={{ fontWeight: 800, fontSize: '0.72rem' }}
+                            />
+                          </Box>
+                        ) : (
+                          (selectedPrescription.status === 'VERIFIED' || selectedPrescription.status === 'PARTIAL_DISPENSED') && item.status !== 'DISPENSED' && (
+                            <Button size="small" variant="contained" color="success" startIcon={<PlusOne />} sx={{ mt: 1.5 }}
+                              onClick={() => handleOpenDispenseModal(item)}>
+                              Dispense Medication
+                            </Button>
+                          )
+                        )}
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              {(selectedPrescription.status === 'VERIFIED' || selectedPrescription.status === 'PARTIAL_DISPENSED') && (
+                <Button
+                  startIcon={<Check />}
+                  variant="contained"
+                  color="success"
+                  onClick={() => setConfirmDialog({ open: true, type: 'DISPENSE', rx: selectedPrescription })}
+                >
+                  Mark as Dispensed
+                </Button>
+              )}
+              {isPharmacist && selectedPrescription.status === 'DISPENSED' && (
+                <>
+                  <Button
+                    variant="contained"
+                    color="warning"
+                    onClick={() => {
+                      const target = selectedPrescription;
+                      setSelectedPrescription(null);
+                      setReturnModalRx(target);
                     }}
+                    sx={{ fontWeight: 700, textTransform: 'none' }}
                   >
-                    {selectedItem.medication.batches?.filter(b => b.currentQuantity > 0).map(b => (
-                      <MenuItem key={b.id} value={b.id}>
-                        Batch: {b.batchNumber} (Expires: {new Date(b.expiryDate).toLocaleDateString()}) - Available: {b.currentQuantity}
-                      </MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-              </Grid>
-              <Grid item xs={6}>
-                <TextField label="Quantity to Dispense" type="number" fullWidth value={dispenseForm.quantityDispensed}
-                  onChange={e => setDispenseForm(p => ({ ...p, quantityDispensed: Number(e.target.value) }))} />
-              </Grid>
-              <Grid item xs={6}>
-                <TextField label="Barcode Scan Verify" placeholder="Scan barcode/lot" fullWidth value={dispenseForm.barcodeScanned}
-                  onChange={e => setDispenseForm(p => ({ ...p, barcodeScanned: e.target.value }))}
-                  InputProps={{ endAdornment: <IconButton onClick={() => setDispenseForm(p => ({ ...p, barcodeScanned: selectedItem.medication.itemCode }))}><Verified /></IconButton> }} />
-              </Grid>
-              {/* ── Insurance & Co-payment details section (Commented out per user request as billing/payment was already completed at Cashier counter) ── */}
-              {/* 
+                    Return Unused Drugs
+                  </Button>
+                  <Button
+                    startIcon={<Cancel />}
+                    variant="contained"
+                    color="error"
+                    onClick={() => setConfirmDialog({ open: true, type: 'REVERT', rx: selectedPrescription })}
+                  >
+                    Revert Dispensing
+                  </Button>
+                </>
+              )}
+              <Button variant="outlined" startIcon={<Print />} onClick={() => window.print()}>Print</Button>
+              <Button onClick={() => setSelectedPrescription(null)}>Close</Button>
+              <Button startIcon={<NotificationsActive />} variant="outlined" color="warning" onClick={() => setAddInterventionOpen(true)}>Clinical Intervention</Button>
+            </DialogActions>
+          </Dialog>
+        )}
+
+        <PharmacyDrugReturnModal
+          open={!!returnModalRx}
+          onClose={() => setReturnModalRx(null)}
+          prescription={returnModalRx}
+          onSubmitted={() => { fetchPrescriptions(); fetchInventory(); }}
+        />
+
+        {/* Clinical verification alerts notification dialog */}
+        {clinicalChecksAlerts && (
+          <Dialog open={!!clinicalChecksAlerts} onClose={() => setClinicalChecksAlerts(null)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+            <DialogTitle sx={{ fontWeight: 800, bgcolor: alpha(theme.palette.warning.main, 0.1), color: 'warning.main' }}>
+              ⚠ Clinical Safety Check Alerts
+            </DialogTitle>
+            <DialogContent sx={{ mt: 2 }}>
+              <Typography variant="body1" fontWeight={700} mb={2}>Allergy, Drug Interaction & Duplicate Therapy Warning Results:</Typography>
+              {clinicalChecksAlerts.allergyAlert && (
+                <Alert severity="error" sx={{ mb: 1.5 }}>
+                  <strong>Allergy Warning:</strong>
+                  {clinicalChecksAlerts.allergyWarnings.map((w: string) => <div key={w}>{w}</div>)}
+                </Alert>
+              )}
+              {clinicalChecksAlerts.interactionAlert && (
+                <Alert severity="warning" sx={{ mb: 1.5 }}>
+                  <strong>Interaction Warnings:</strong>
+                  {clinicalChecksAlerts.interactionWarnings.map((w: string) => <div key={w}>{w}</div>)}
+                </Alert>
+              )}
+              {clinicalChecksAlerts.duplicateAlert && (
+                <Alert severity="info" sx={{ mb: 1.5 }}>
+                  <strong>Duplicate Therapy warnings:</strong>
+                  {clinicalChecksAlerts.duplicateWarnings.map((w: string) => <div key={w}>{w}</div>)}
+                </Alert>
+              )}
+              {!clinicalChecksAlerts.allergyAlert && !clinicalChecksAlerts.interactionAlert && !clinicalChecksAlerts.duplicateAlert && (
+                <Alert severity="success">No interactions or allergy warning detected for this prescription.</Alert>
+              )}
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setClinicalChecksAlerts(null)} variant="contained">Acknowledge</Button>
+            </DialogActions>
+          </Dialog>
+        )}
+        {/* Action Confirmation Dialog */}
+        <Dialog open={confirmDialog.open} onClose={() => setConfirmDialog(p => ({ ...p, open: false }))} maxWidth="xs" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+          <DialogTitle sx={{ fontWeight: 800, pb: 1 }}>
+            {confirmDialog.type === 'VERIFY' && 'Confirm Clinical Verification'}
+            {confirmDialog.type === 'DISPENSE' && 'Confirm Drug Dispensing'}
+            {confirmDialog.type === 'REVERT' && 'Revert Dispense / Verification'}
+          </DialogTitle>
+          <DialogContent>
+            <Typography variant="body2" color="text.secondary" mb={2}>
+              {confirmDialog.type === 'VERIFY' && `Are you sure you want to clinically verify prescription ${confirmDialog.rx?.prescriptionNumber}? This will run safety alerts and checks to verify patient eligibility.`}
+              {confirmDialog.type === 'DISPENSE' && `Are you sure you want to mark prescription ${confirmDialog.rx?.prescriptionNumber} as DISPENSED? This will deduct the inventory items and advance the patient's stage.`}
+              {confirmDialog.type === 'REVERT' && `Are you sure you want to undo and revert dispensing for prescription ${confirmDialog.rx?.prescriptionNumber}? This will restore the deducted inventory and reset the status to pending.`}
+            </Typography>
+
+            <Box sx={{ bgcolor: 'action.hover', p: 1.5, borderRadius: 2, borderLeft: `4px solid ${theme.palette.primary.main}` }}>
+              <Typography variant="subtitle2" fontWeight={800} display="block">
+                Pharmacist Performing Action:
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {user ? `${user.firstName} ${user.lastName} (${user.role})` : 'Pharmacist Admin'}
+              </Typography>
+            </Box>
+          </DialogContent>
+          <DialogActions sx={{ px: 3, pb: 2.5 }}>
+            <Button onClick={() => setConfirmDialog(p => ({ ...p, open: false }))} color="inherit">Cancel</Button>
+            <Button
+              variant="contained"
+              color={confirmDialog.type === 'REVERT' ? 'error' : 'success'}
+              onClick={async () => {
+                if (!confirmDialog.rx) return;
+                const rxId = confirmDialog.rx.id;
+                setConfirmDialog(p => ({ ...p, open: false }));
+
+                if (confirmDialog.type === 'VERIFY') {
+                  // Auto-verify if payment is made or insurance is active
+                  if (confirmDialog.rx.paymentStatus !== 'PAID' && confirmDialog.rx.paymentStatus !== 'INSURANCE') {
+                    enqueueSnackbar('Verification blocked: prescription has not been paid or insurance coverage has not been approved.', { variant: 'warning' });
+                    return;
+                  }
+                  try {
+                    const { data } = await axios.patch(`${API}/prescriptions/${rxId}/verify`, { verifiedById: user?.id || 'pharmacist-admin' }, { headers: getHeaders() });
+                    setClinicalChecksAlerts(data.alerts);
+                    enqueueSnackbar(`Prescription successfully verified by ${user ? `${user.firstName} ${user.lastName}` : 'Pharmacist Admin'}`, { variant: 'success' });
+                    setVerifyOpen(true);
+                    await fetchPrescriptions();
+                    refreshSelectedPrescription(rxId);
+                  } catch (err: any) {
+                    enqueueSnackbar(err.response?.data?.error || 'Verification check failed', { variant: 'error' });
+                  }
+                } else if (confirmDialog.type === 'DISPENSE') {
+                  try {
+                    const { data } = await axios.post(`${API}/prescriptions/${rxId}/dispense-all`, {}, { headers: getHeaders() });
+                    if (data.success) {
+                      enqueueSnackbar(`Prescription marked as DISPENSED by ${user ? `${user.firstName} ${user.lastName}` : 'Pharmacist Admin'}`, { variant: 'success' });
+                      await fetchPrescriptions();
+                      refreshSelectedPrescription(rxId);
+                    }
+                  } catch (err: any) {
+                    enqueueSnackbar(err.response?.data?.error || 'Failed to dispense', { variant: 'error' });
+                  }
+                } else if (confirmDialog.type === 'REVERT') {
+                  try {
+                    const { data } = await axios.post(`${API}/prescriptions/${rxId}/revert`, {}, { headers: getHeaders() });
+                    if (data.success) {
+                      enqueueSnackbar('Dispensing and verification reverted successfully. Inventory stock restored.', { variant: 'info' });
+                      await fetchPrescriptions();
+                      refreshSelectedPrescription(rxId);
+                    }
+                  } catch (err: any) {
+                    enqueueSnackbar(err.response?.data?.error || 'Failed to revert', { variant: 'error' });
+                  }
+                }
+              }}
+            >
+              Confirm
+            </Button>
+          </DialogActions>
+        </Dialog>
+        {/* Medication Dispensing Modal */}
+        {selectedItem && (
+          <Dialog open={dispenseOpen} onClose={() => setDispenseOpen(false)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+            <DialogTitle sx={{ fontWeight: 800 }}>Dispense Medication: {selectedItem.medication.genericName}</DialogTitle>
+            <DialogContent>
+              <Grid container spacing={2} mt={1}>
+                <Grid item xs={12}>
+                  <Typography variant="body2" color="text.secondary">Select Stock Batch (FEFO Order)</Typography>
+                  <FormControl fullWidth size="small" sx={{ mt: 1 }}>
+                    <InputLabel>Batch Number</InputLabel>
+                    <Select
+                      value={dispenseForm.batchId}
+                      label="Batch Number"
+                      onChange={e => {
+                        const selectedBatchId = e.target.value;
+                        const counselling = generateOpenMedCounselling(selectedItem);
+                        setDispenseForm(p => ({
+                          ...p,
+                          batchId: selectedBatchId,
+                          counsellingNotes: counselling.notes,
+                          counsellingPrecautions: counselling.precautions,
+                        }));
+                        enqueueSnackbar(`✨ OpenMed Auto-Fill: Populated dosage instructions & clinical precautions for ${selectedItem?.medication?.genericName || 'medication'}`, { variant: 'info' });
+                      }}
+                    >
+                      {selectedItem.medication.batches?.filter(b => b.currentQuantity > 0).map(b => (
+                        <MenuItem key={b.id} value={b.id}>
+                          Batch: {b.batchNumber} (Expires: {new Date(b.expiryDate).toLocaleDateString()}) - Available: {b.currentQuantity}
+                        </MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                </Grid>
+                <Grid item xs={6}>
+                  <TextField label="Quantity to Dispense" type="number" fullWidth value={dispenseForm.quantityDispensed}
+                    onChange={e => setDispenseForm(p => ({ ...p, quantityDispensed: Number(e.target.value) }))} />
+                </Grid>
+                <Grid item xs={6}>
+                  <TextField label="Barcode Scan Verify" placeholder="Scan barcode/lot" fullWidth value={dispenseForm.barcodeScanned}
+                    onChange={e => setDispenseForm(p => ({ ...p, barcodeScanned: e.target.value }))}
+                    InputProps={{ endAdornment: <IconButton onClick={() => setDispenseForm(p => ({ ...p, barcodeScanned: selectedItem.medication.itemCode }))}><Verified /></IconButton> }} />
+                </Grid>
+                {/* ── Insurance & Co-payment details section (Commented out per user request as billing/payment was already completed at Cashier counter) ── */}
+                {/* 
               <Grid item xs={12}>
                 <Divider sx={{ my: 1.5 }} />
                 <Typography variant="subtitle2" fontWeight={800} mb={1}>Insurance & Co-payment details</Typography>
@@ -2646,212 +2715,240 @@ export default function Pharmacy() {
                 </>
               )} 
               */}
+                <Grid item xs={12}>
+                  <Divider sx={{ my: 1.5 }} />
+                  <Typography variant="subtitle2" fontWeight={800} mb={1}>
+                    🤝 Doctor ↔ Pharmacy ↔ Nurse Dosing Handshake &amp; Labelling
+                  </Typography>
+                  {selectedPrescription && (
+                    <Alert
+                      severity={(selectedPrescription as any).isPaediatric ? 'warning' : 'info'}
+                      sx={{ mb: 1.5, borderRadius: 2, py: 0.75 }}
+                    >
+                      <Typography variant="caption" fontWeight={900} display="block">
+                        {(selectedPrescription as any).isPaediatric ? '⚠ PAEDIATRIC PATIENT — ' : ''}
+                        Age: {(selectedPrescription as any).patientAgeYears != null ? `${(selectedPrescription as any).patientAgeYears} yrs` : 'N/A'} · Weight: {(selectedPrescription as any).patientWeightKg != null ? `${(selectedPrescription as any).patientWeightKg} kg` : 'N/A'}
+                      </Typography>
+                      <Typography variant="caption" display="block">
+                        <strong>Doctor Prescribed Dose:</strong> {selectedItem?.dose} ({selectedItem?.route}, {selectedItem?.frequency}) · <strong>Container/Qty to Dispense:</strong> {selectedItem?.quantityPrescribed} × {selectedItem?.dosageForm || 'Unit'}
+                      </Typography>
+                      {(selectedPrescription as any).latestSoapPlan && (
+                        <Typography variant="caption" display="block" sx={{ mt: 0.35 }}>
+                          <strong>Doctor SOAP Plan:</strong> {String((selectedPrescription as any).latestSoapPlan).slice(0, 220)}
+                        </Typography>
+                      )}
+                    </Alert>
+                  )}
+                </Grid>
+                <Grid item xs={12}>
+                  <TextField
+                    label="Pharmacist Dispensing & Nurse Administration Label (Sent to eMAR)"
+                    multiline
+                    rows={2}
+                    fullWidth
+                    value={dispenseForm.counsellingNotes}
+                    onChange={e => setDispenseForm(p => ({ ...p, counsellingNotes: e.target.value }))}
+                    placeholder="e.g. Supplied 5ml ampoule (50mg/ml) — Nurse: draw ONLY 2ml per dose for child; discard remainder."
+                  />
+                </Grid>
+                <Grid item xs={12}>
+                  <TextField label="Precautions & adverse effects counselling" multiline rows={2} fullWidth value={dispenseForm.counsellingPrecautions}
+                    onChange={e => setDispenseForm(p => ({ ...p, counsellingPrecautions: e.target.value }))} placeholder="e.g. May cause drowsiness. Avoid driving or operating machinery." />
+                </Grid>
+                <Grid item xs={12}>
+                  <FormControlLabel control={<Checkbox checked={dispenseForm.counsellingDone} onChange={e => setDispenseForm(p => ({ ...p, counsellingDone: e.target.checked }))} />}
+                    label="Counselling completed and explained in patient's preferred language" />
+                  <FormControlLabel control={<Checkbox checked={dispenseForm.patientAcknowledge} onChange={e => setDispenseForm(p => ({ ...p, patientAcknowledge: e.target.checked }))} />}
+                    label="Patient acknowledges dosage, precautions and returns policies" />
+                </Grid>
+              </Grid>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setDispenseOpen(false)}>Cancel</Button>
+              <Button variant="contained" color="success" onClick={handleDispense}>Confirm Dispense</Button>
+            </DialogActions>
+          </Dialog>
+        )}
+
+        {/* New Prescription dialog (CPOE Mockup) */}
+        <Dialog open={newPrescriptionOpen} onClose={() => setNewPrescriptionOpen(false)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+          <DialogTitle sx={{ fontWeight: 800 }}>New Electronic Prescription</DialogTitle>
+          <DialogContent>
+            <Grid container spacing={2} mt={1}>
+              <Grid item xs={6}>
+                <Autocomplete
+                  options={patients}
+                  getOptionLabel={(option) => `${option.firstName} ${option.lastName} (${option.patientNumber})`}
+                  value={patients.find(p => p.id === rxForm.patientId) || null}
+                  onChange={(_, newValue) => {
+                    setRxForm(p => ({ ...p, patientId: newValue ? newValue.id : '' }));
+                  }}
+                  renderInput={(params) => (
+                    <TextField {...params} label="Patient MRN / ID" fullWidth required />
+                  )}
+                />
+              </Grid>
+              <Grid item xs={6}>
+                <Autocomplete
+                  options={employees}
+                  getOptionLabel={(option) => `${option.firstName} ${option.lastName} (${option.id})`}
+                  value={employees.find(e => e.id === rxForm.prescribedById) || null}
+                  onChange={(_, newValue) => {
+                    setRxForm(p => ({ ...p, prescribedById: newValue ? newValue.id : '' }));
+                  }}
+                  renderInput={(params) => (
+                    <TextField {...params} label="Prescribing Clinician Employee ID" fullWidth required />
+                  )}
+                />
+              </Grid>
+              <Grid item xs={6}>
+                <TextField
+                  select
+                  label="Diagnosis / ICD-10 Code"
+                  fullWidth
+                  value={rxForm.diagnosis}
+                  onChange={e => setRxForm(p => ({ ...p, diagnosis: e.target.value }))}
+                >
+                  {ICD10_CODES.map(c => (
+                    <MenuItem key={c.code} value={c.code}>
+                      {c.code} - {c.name}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Grid>
+              <Grid item xs={6}>
+                <TextField select label="Payment Status" fullWidth value={rxForm.paymentStatus} onChange={e => setRxForm(p => ({ ...p, paymentStatus: e.target.value }))}>
+                  <MenuItem value="UNPAID">Unpaid / Self pay</MenuItem>
+                  <MenuItem value="INSURANCE">Insurance HMO</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid item xs={6}>
+                <TextField
+                  label="DateTime"
+                  type="datetime-local"
+                  fullWidth
+                  InputLabelProps={{ shrink: true }}
+                  value={rxForm.orderedAt}
+                  onChange={e => setRxForm(p => ({ ...p, orderedAt: e.target.value }))}
+                />
+              </Grid>
+              {rxForm.paymentStatus === 'INSURANCE' && (
+                <Grid item xs={12}>
+                  <Stack spacing={1}>
+                    <Stack direction="row" spacing={1}>
+                      <TextField
+                        label="Insurance Card Policy number"
+                        fullWidth
+                        value={rxForm.insurancePolicyNo}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setRxForm(p => ({ ...p, insurancePolicyNo: val }));
+                          if (val.length >= 4) handleVerifyPolicy(val);
+                          else setVerifiedPolicy(null);
+                        }}
+                      />
+                      <Button
+                        variant="contained"
+                        onClick={() => handleVerifyPolicy(rxForm.insurancePolicyNo)}
+                        disabled={verifyingPolicy || !rxForm.insurancePolicyNo}
+                        sx={{ whiteSpace: 'nowrap' }}
+                      >
+                        {verifyingPolicy ? <CircularProgress size={20} color="inherit" /> : 'Verify Claims'}
+                      </Button>
+                    </Stack>
+                    {verifiedPolicy && (
+                      <Box sx={{ mt: 1 }}>
+                        {verifiedPolicy.notFound ? (
+                          <Alert severity="error" sx={{ borderRadius: 2 }}>
+                            No active insurance policy found for policy number "{rxForm.insurancePolicyNo}".
+                          </Alert>
+                        ) : (
+                          <Alert
+                            severity={verifiedPolicy.isActive && new Date(verifiedPolicy.expiryDate) >= new Date() ? "success" : "warning"}
+                            sx={{ borderRadius: 2 }}
+                          >
+                            <Typography variant="subtitle2" fontWeight={800}>
+                              Owner Verified: {verifiedPolicy.patient?.firstName} {verifiedPolicy.patient?.lastName}
+                            </Typography>
+                            <Typography variant="caption" display="block">
+                              HMO Provider: <strong>{verifiedPolicy.provider?.name}</strong> · Plan: <strong>{verifiedPolicy.plan?.name}</strong>
+                            </Typography>
+                            <Typography variant="caption" display="block">
+                              Policy Expiry: {new Date(verifiedPolicy.expiryDate).toLocaleDateString()} · Co-pay: {verifiedPolicy.plan?.copayPercentage || 0}%
+                            </Typography>
+                            {rxForm.patientId && verifiedPolicy.patientId !== rxForm.patientId && (
+                              <Typography variant="caption" color="error.main" fontWeight={700} display="block" sx={{ mt: 0.5 }}>
+                                ⚠️ Warning: Selected patient does not match this policy owner!
+                              </Typography>
+                            )}
+                          </Alert>
+                        )}
+                      </Box>
+                    )}
+                  </Stack>
+                </Grid>
+              )}
               <Grid item xs={12}>
-                <Divider sx={{ my: 1.5 }} />
-                <Typography variant="subtitle2" fontWeight={800} mb={1}>Patient counselling & instructions</Typography>
+                <TextField label="Clinical notes" multiline rows={2} fullWidth value={rxForm.clinicalNotes} onChange={e => setRxForm(p => ({ ...p, clinicalNotes: e.target.value }))} />
               </Grid>
               <Grid item xs={12}>
-                <TextField label="Dosage and Administration instructions" multiline rows={2} fullWidth value={dispenseForm.counsellingNotes}
-                  onChange={e => setDispenseForm(p => ({ ...p, counsellingNotes: e.target.value }))} placeholder="e.g. Take 1 tablet morning and night after food." />
-              </Grid>
-              <Grid item xs={12}>
-                <TextField label="Precautions & adverse effects counselling" multiline rows={2} fullWidth value={dispenseForm.counsellingPrecautions}
-                  onChange={e => setDispenseForm(p => ({ ...p, counsellingPrecautions: e.target.value }))} placeholder="e.g. May cause drowsiness. Avoid driving or operating machinery." />
-              </Grid>
-              <Grid item xs={12}>
-                <FormControlLabel control={<Checkbox checked={dispenseForm.counsellingDone} onChange={e => setDispenseForm(p => ({ ...p, counsellingDone: e.target.checked }))} />}
-                  label="Counselling completed and explained in patient's preferred language" />
-                <FormControlLabel control={<Checkbox checked={dispenseForm.patientAcknowledge} onChange={e => setDispenseForm(p => ({ ...p, patientAcknowledge: e.target.checked }))} />}
-                  label="Patient acknowledges dosage, precautions and returns policies" />
+                <Divider sx={{ my: 1 }} />
+                <Typography variant="subtitle2" fontWeight={800} mb={1}>Medications list</Typography>
+                <Grid container spacing={1.5} alignItems="center">
+                  <Grid item xs={4}>
+                    <TextField select label="Select Medication" fullWidth size="small" value={rxItemInput.medicationId} onChange={e => setRxItemInput(p => ({ ...p, medicationId: e.target.value }))}>
+                      {inventory.map(m => <MenuItem key={m.id} value={m.id}>{m.genericName} ({m.brandName})</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={2}>
+                    <TextField select label="Dose" size="small" fullWidth value={rxItemInput.dose} onChange={e => setRxItemInput(p => ({ ...p, dose: e.target.value }))}>
+                      {DOSE_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={2}>
+                    <TextField select label="Freq" size="small" fullWidth value={rxItemInput.frequency} onChange={e => setRxItemInput(p => ({ ...p, frequency: e.target.value }))}>
+                      {FREQ_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={2}>
+                    <TextField select label="Duration" size="small" fullWidth value={rxItemInput.duration} onChange={e => setRxItemInput(p => ({ ...p, duration: e.target.value }))}>
+                      {DURATION_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={1.5}>
+                    <TextField select label="Qty" size="small" fullWidth value={rxItemInput.quantityPrescribed} onChange={e => setRxItemInput(p => ({ ...p, quantityPrescribed: Number(e.target.value) }))}>
+                      {QTY_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={0.5}>
+                    <IconButton color="primary" onClick={() => {
+                      if (!rxItemInput.medicationId || !rxItemInput.dose) return;
+                      setRxForm(p => ({ ...p, items: [...p.items, rxItemInput] }));
+                      setRxItemInput({ medicationId: '', dose: '', frequency: 'Daily', duration: '5 Days', route: 'PO', quantityPrescribed: 1, clinicalIndication: '' });
+                    }}><Add /></IconButton>
+                  </Grid>
+                </Grid>
+                {rxForm.items.length > 0 && (
+                  <Box mt={2}>
+                    {rxForm.items.map((i, index) => {
+                      const med = inventory.find(m => m.id === i.medicationId);
+                      return (
+                        <Chip key={index} label={`${med?.genericName} - Dose: ${i.dose} Qty: ${i.quantityPrescribed}`} sx={{ mr: 1, mb: 1 }} onDelete={() => setRxForm(p => ({ ...p, items: p.items.filter((_, idx) => idx !== index) }))} />
+                      );
+                    })}
+                  </Box>
+                )}
               </Grid>
             </Grid>
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setDispenseOpen(false)}>Cancel</Button>
-            <Button variant="contained" color="success" onClick={handleDispense}>Confirm Dispense</Button>
+            <Button onClick={() => setNewPrescriptionOpen(false)}>Cancel</Button>
+            <Button variant="contained" onClick={handleCreatePrescription}>Submit Prescription</Button>
           </DialogActions>
         </Dialog>
-      )}
-
-      {/* New Prescription dialog (CPOE Mockup) */}
-      <Dialog open={newPrescriptionOpen} onClose={() => setNewPrescriptionOpen(false)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
-        <DialogTitle sx={{ fontWeight: 800 }}>New Electronic Prescription</DialogTitle>
-        <DialogContent>
-          <Grid container spacing={2} mt={1}>
-            <Grid item xs={6}>
-              <Autocomplete
-                options={patients}
-                getOptionLabel={(option) => `${option.firstName} ${option.lastName} (${option.patientNumber})`}
-                value={patients.find(p => p.id === rxForm.patientId) || null}
-                onChange={(_, newValue) => {
-                  setRxForm(p => ({ ...p, patientId: newValue ? newValue.id : '' }));
-                }}
-                renderInput={(params) => (
-                  <TextField {...params} label="Patient MRN / ID" fullWidth required />
-                )}
-              />
-            </Grid>
-            <Grid item xs={6}>
-              <Autocomplete
-                options={employees}
-                getOptionLabel={(option) => `${option.firstName} ${option.lastName} (${option.id})`}
-                value={employees.find(e => e.id === rxForm.prescribedById) || null}
-                onChange={(_, newValue) => {
-                  setRxForm(p => ({ ...p, prescribedById: newValue ? newValue.id : '' }));
-                }}
-                renderInput={(params) => (
-                  <TextField {...params} label="Prescribing Clinician Employee ID" fullWidth required />
-                )}
-              />
-            </Grid>
-            <Grid item xs={6}>
-              <TextField
-                select
-                label="Diagnosis / ICD-10 Code"
-                fullWidth
-                value={rxForm.diagnosis}
-                onChange={e => setRxForm(p => ({ ...p, diagnosis: e.target.value }))}
-              >
-                {ICD10_CODES.map(c => (
-                  <MenuItem key={c.code} value={c.code}>
-                    {c.code} - {c.name}
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid item xs={6}>
-              <TextField select label="Payment Status" fullWidth value={rxForm.paymentStatus} onChange={e => setRxForm(p => ({ ...p, paymentStatus: e.target.value }))}>
-                <MenuItem value="UNPAID">Unpaid / Self pay</MenuItem>
-                <MenuItem value="INSURANCE">Insurance HMO</MenuItem>
-              </TextField>
-            </Grid>
-            <Grid item xs={6}>
-              <TextField
-                label="DateTime"
-                type="datetime-local"
-                fullWidth
-                InputLabelProps={{ shrink: true }}
-                value={rxForm.orderedAt}
-                onChange={e => setRxForm(p => ({ ...p, orderedAt: e.target.value }))}
-              />
-            </Grid>
-            {rxForm.paymentStatus === 'INSURANCE' && (
-              <Grid item xs={12}>
-                <Stack spacing={1}>
-                  <Stack direction="row" spacing={1}>
-                    <TextField 
-                      label="Insurance Card Policy number" 
-                      fullWidth 
-                      value={rxForm.insurancePolicyNo} 
-                      onChange={e => {
-                        const val = e.target.value;
-                        setRxForm(p => ({ ...p, insurancePolicyNo: val }));
-                        if (val.length >= 4) handleVerifyPolicy(val);
-                        else setVerifiedPolicy(null);
-                      }} 
-                    />
-                    <Button 
-                      variant="contained" 
-                      onClick={() => handleVerifyPolicy(rxForm.insurancePolicyNo)}
-                      disabled={verifyingPolicy || !rxForm.insurancePolicyNo}
-                      sx={{ whiteSpace: 'nowrap' }}
-                    >
-                      {verifyingPolicy ? <CircularProgress size={20} color="inherit" /> : 'Verify Claims'}
-                    </Button>
-                  </Stack>
-                  {verifiedPolicy && (
-                    <Box sx={{ mt: 1 }}>
-                      {verifiedPolicy.notFound ? (
-                        <Alert severity="error" sx={{ borderRadius: 2 }}>
-                          No active insurance policy found for policy number "{rxForm.insurancePolicyNo}".
-                        </Alert>
-                      ) : (
-                        <Alert 
-                          severity={verifiedPolicy.isActive && new Date(verifiedPolicy.expiryDate) >= new Date() ? "success" : "warning"}
-                          sx={{ borderRadius: 2 }}
-                        >
-                          <Typography variant="subtitle2" fontWeight={800}>
-                            Owner Verified: {verifiedPolicy.patient?.firstName} {verifiedPolicy.patient?.lastName}
-                          </Typography>
-                          <Typography variant="caption" display="block">
-                            HMO Provider: <strong>{verifiedPolicy.provider?.name}</strong> · Plan: <strong>{verifiedPolicy.plan?.name}</strong>
-                          </Typography>
-                          <Typography variant="caption" display="block">
-                            Policy Expiry: {new Date(verifiedPolicy.expiryDate).toLocaleDateString()} · Co-pay: {verifiedPolicy.plan?.copayPercentage || 0}%
-                          </Typography>
-                          {rxForm.patientId && verifiedPolicy.patientId !== rxForm.patientId && (
-                            <Typography variant="caption" color="error.main" fontWeight={700} display="block" sx={{ mt: 0.5 }}>
-                              ⚠️ Warning: Selected patient does not match this policy owner!
-                            </Typography>
-                          )}
-                        </Alert>
-                      )}
-                    </Box>
-                  )}
-                </Stack>
-              </Grid>
-            )}
-            <Grid item xs={12}>
-              <TextField label="Clinical notes" multiline rows={2} fullWidth value={rxForm.clinicalNotes} onChange={e => setRxForm(p => ({ ...p, clinicalNotes: e.target.value }))} />
-            </Grid>
-            <Grid item xs={12}>
-              <Divider sx={{ my: 1 }} />
-              <Typography variant="subtitle2" fontWeight={800} mb={1}>Medications list</Typography>
-              <Grid container spacing={1.5} alignItems="center">
-                <Grid item xs={4}>
-                  <TextField select label="Select Medication" fullWidth size="small" value={rxItemInput.medicationId} onChange={e => setRxItemInput(p => ({ ...p, medicationId: e.target.value }))}>
-                    {inventory.map(m => <MenuItem key={m.id} value={m.id}>{m.genericName} ({m.brandName})</MenuItem>)}
-                  </TextField>
-                </Grid>
-                <Grid item xs={2}>
-                  <TextField select label="Dose" size="small" fullWidth value={rxItemInput.dose} onChange={e => setRxItemInput(p => ({ ...p, dose: e.target.value }))}>
-                    {DOSE_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
-                  </TextField>
-                </Grid>
-                <Grid item xs={2}>
-                  <TextField select label="Freq" size="small" fullWidth value={rxItemInput.frequency} onChange={e => setRxItemInput(p => ({ ...p, frequency: e.target.value }))}>
-                    {FREQ_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
-                  </TextField>
-                </Grid>
-                <Grid item xs={2}>
-                  <TextField select label="Duration" size="small" fullWidth value={rxItemInput.duration} onChange={e => setRxItemInput(p => ({ ...p, duration: e.target.value }))}>
-                    {DURATION_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
-                  </TextField>
-                </Grid>
-                <Grid item xs={1.5}>
-                  <TextField select label="Qty" size="small" fullWidth value={rxItemInput.quantityPrescribed} onChange={e => setRxItemInput(p => ({ ...p, quantityPrescribed: Number(e.target.value) }))}>
-                    {QTY_OPTIONS.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
-                  </TextField>
-                </Grid>
-                <Grid item xs={0.5}>
-                  <IconButton color="primary" onClick={() => {
-                    if (!rxItemInput.medicationId || !rxItemInput.dose) return;
-                    setRxForm(p => ({ ...p, items: [...p.items, rxItemInput] }));
-                    setRxItemInput({ medicationId: '', dose: '', frequency: 'Daily', duration: '5 Days', route: 'PO', quantityPrescribed: 1, clinicalIndication: '' });
-                  }}><Add /></IconButton>
-                </Grid>
-              </Grid>
-              {rxForm.items.length > 0 && (
-                <Box mt={2}>
-                  {rxForm.items.map((i, index) => {
-                    const med = inventory.find(m => m.id === i.medicationId);
-                    return (
-                      <Chip key={index} label={`${med?.genericName} - Dose: ${i.dose} Qty: ${i.quantityPrescribed}`} sx={{ mr: 1, mb: 1 }} onDelete={() => setRxForm(p => ({ ...p, items: p.items.filter((_, idx) => idx !== index) }))} />
-                    );
-                  })}
-                </Box>
-              )}
-            </Grid>
-          </Grid>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setNewPrescriptionOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={handleCreatePrescription}>Submit Prescription</Button>
-        </DialogActions>
-      </Dialog>
-    </Box>
-  );
-};
+      </Box>
+    );
+  };
 
   // Tab 1: Medication Inventory
   const renderInventoryTab = () => (
@@ -3300,7 +3397,7 @@ export default function Pharmacy() {
         <Typography variant="h6" fontWeight={700} mr="auto">Controlled Substance Register & Safety Logs</Typography>
         <Button variant="outlined" startIcon={<Refresh />} onClick={() => { fetchControlledLogs(); fetchADEs(); fetchInterventions(); }}>Refresh</Button>
         <Button variant="outlined" color="error" startIcon={<Warning />} onClick={() => setAddAdeOpen(true)}>Report ADE Pharmacovigilance</Button>
-        <Button variant="contained" color="error" startIcon={<Vaccines />} onClick={() => setControlledDirectLogOpen(true)}>Direct Narcotics Entry</Button>
+        <Button variant="contained" color="error" startIcon={<Vaccines />} onClick={() => setControlledDirectLogOpen(true)}>Log Wastage / Breakage</Button>
       </Box>
 
       <Grid container spacing={3}>
@@ -3595,14 +3692,14 @@ export default function Pharmacy() {
         </DialogActions>
       </Dialog>
 
-      {/* Controlled Drug direct registry Dialog */}
+      {/* Controlled Drug Wastage / Breakage / Audit Dialog */}
       <Dialog open={controlledDirectLogOpen} onClose={() => setControlledDirectLogOpen(false)} maxWidth="md" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
         <DialogTitle sx={{ fontWeight: 800, color: 'error.main', pb: 1 }}>
-          🛡️ Direct Narcotics & Controlled Substance Vault Entry
+          🛡️ Log Controlled Substance Wastage, Breakage & Vault Audit
         </DialogTitle>
         <DialogContent>
           <Typography variant="body2" color="text.secondary" mb={2}>
-            Register narcotics vault transactions, emergency theatre dispatches, breakage disposals, or discrepancy adjustments with authorized pharmacist ID and co-signing clinical witness.
+            Document witnessed ampoule breakages, partial-dose disposals, expired narcotic write-offs, or physical vault count discrepancies with dual-clinician sign-off. To receive new stock, use <strong>Central Medication Catalogue</strong> or <strong>Requisitions</strong>.
           </Typography>
           <Grid container spacing={2} mt={0.5}>
             {/* Controlled Medication Dropdown (Data Dictionary & Stock) */}
@@ -3694,9 +3791,9 @@ export default function Pharmacy() {
               {(() => {
                 const selectedMed = controlledMedicationOptions.find(
                   m => m.id === controlledForm.inventoryItemId ||
-                       m.code === controlledForm.inventoryItemId ||
-                       m.name === controlledForm.inventoryItemId ||
-                       m.genericName === controlledForm.inventoryItemId
+                    m.code === controlledForm.inventoryItemId ||
+                    m.name === controlledForm.inventoryItemId ||
+                    m.genericName === controlledForm.inventoryItemId
                 );
                 if (!selectedMed || !controlledForm.inventoryItemId) return null;
 
@@ -3745,27 +3842,22 @@ export default function Pharmacy() {
               })()}
             </Grid>
 
-            {/* Batch Number Dropdown / Input */}
+            {/* Batch Number Dropdown (from active Catalogue batches) */}
             <Grid item xs={12} sm={6}>
               <Autocomplete
                 freeSolo
-                options={[
-                  'BATCH-VAULT-2026-N1',
-                  'BATCH-VAULT-2026-N2',
-                  'BATCH-ICU-2026-08',
-                  'BATCH-THEATRE-2026-A',
-                  'BATCH-EMERGENCY-2026-C',
-                  ...(inventory.find(i => i.id === controlledForm.inventoryItemId)?.batches?.map(b => b.batchNumber) || []),
-                ]}
+                options={
+                  inventory.find(i => i.id === controlledForm.inventoryItemId)?.batches?.map(b => b.batchNumber).filter(Boolean) || []
+                }
                 value={controlledForm.batchNumber}
                 onChange={(_, newValue) => setControlledForm(p => ({ ...p, batchNumber: newValue || '' }))}
                 onInputChange={(_, newInputValue) => setControlledForm(p => ({ ...p, batchNumber: newInputValue }))}
                 renderInput={(params) => (
                   <TextField
                     {...params}
-                    label="Batch Number *"
-                    placeholder="e.g. BATCH-VAULT-2026-N1"
-                    helperText="Select active batch or type new batch code"
+                    label="Active Catalogue Batch Number *"
+                    placeholder="Select active batch from Central Catalogue"
+                    helperText="Pulled from active batches in Central Medication Catalogue"
                     required
                     fullWidth
                   />
@@ -3773,21 +3865,18 @@ export default function Pharmacy() {
               />
             </Grid>
 
-            {/* Transaction Type */}
+            {/* Transaction Type (Compliance Only — No Direct Stock Receiving) */}
             <Grid item xs={12} sm={6}>
               <TextField
                 select
-                label="Transaction Type *"
+                label="Compliance Event Type *"
                 fullWidth
-                value={controlledForm.transactionType}
+                value={['DISPOSAL', 'ADJUSTMENT'].includes(controlledForm.transactionType) ? controlledForm.transactionType : 'DISPOSAL'}
                 onChange={e => setControlledForm(p => ({ ...p, transactionType: e.target.value }))}
-                helperText="Specify the type of controlled substance ledger entry"
+                helperText="Only wastage/breakage disposal or physical count audits are permitted here"
               >
-                <MenuItem value="RECEIVE">🟢 RECEIVE VAULT STOCK</MenuItem>
-                <MenuItem value="DISPENSE">🟡 DISPENSE / WARD & THEATRE DISPATCH</MenuItem>
-                <MenuItem value="ADJUSTMENT">🟠 ADJUSTMENT DISCREPANCY</MenuItem>
-                <MenuItem value="RETURN">🔵 RETURN PATIENT / UNUSED NARCOTIC</MenuItem>
-                <MenuItem value="DISPOSAL">🔴 EXPIRED / BREAKAGE DISPOSAL</MenuItem>
+                <MenuItem value="DISPOSAL">🔴 BREAKAGE / PARTIAL-AMPOULE / EXPIRED DISPOSAL</MenuItem>
+                <MenuItem value="ADJUSTMENT">🟠 PHYSICAL VAULT COUNT DISCREPANCY / AUDIT</MenuItem>
               </TextField>
             </Grid>
 
@@ -3931,11 +4020,10 @@ export default function Pharmacy() {
               <Autocomplete
                 freeSolo
                 options={[
-                  'Routine replenishment of narcotics vault safe',
-                  'Emergency Theatre / ICU requisition batch receipt',
-                  'End-of-shift physical narcotic count reconciliation',
                   'Breakage / damaged ampoule disposal with dual witness',
-                  'Patient return of unused narcotic ampoules',
+                  'Partial ampoule remainder discarded after clinical dose with witness',
+                  'Expired controlled substance write-off & destruction',
+                  'End-of-shift physical narcotic count reconciliation discrepancy',
                   'Monthly regulatory audit stock count adjustment',
                 ]}
                 value={controlledForm.comments}
@@ -3958,7 +4046,7 @@ export default function Pharmacy() {
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2.5 }}>
           <Button onClick={() => setControlledDirectLogOpen(false)}>Cancel</Button>
-          <Button variant="contained" color="error" onClick={handleControlledLog}>Submit Narcotics Vault Log</Button>
+          <Button variant="contained" color="error" onClick={handleControlledLog}>Submit Witnessed Log</Button>
         </DialogActions>
       </Dialog>
     </Box>
@@ -4109,7 +4197,7 @@ export default function Pharmacy() {
             <Typography variant="subtitle2" fontWeight={900} mb={2} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               ⏳ Synchronizing Patient Records from NigeriaMRS Clinic...
             </Typography>
-            
+
             <Stack direction="row" spacing={3} alignItems="center">
               {/* Circular Progress with percentage text in the center */}
               <Box sx={{ position: 'relative', display: 'inline-flex' }}>
@@ -4131,7 +4219,7 @@ export default function Pharmacy() {
                   </Typography>
                 </Box>
               </Box>
-              
+
               {/* Linear Progress bar with details */}
               <Box sx={{ flexGrow: 1 }}>
                 <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 1 }}>
@@ -4163,7 +4251,7 @@ export default function Pharmacy() {
               <Typography variant="subtitle2" fontWeight={900} mb={2} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                 🖥️ Moniebook Sell POS Grid Register
               </Typography>
-              
+
               <Box sx={{ display: 'flex', gap: 1.5, mb: 3 }}>
                 <TextField label="Search products by SKU or Barcode..." size="small" placeholder="Scan or type..." fullWidth />
                 <Button variant="contained" startIcon={<Refresh />} onClick={syncMoniepointCatalog} size="small" sx={{ px: 3 }}>Sync Catalog</Button>
@@ -4229,7 +4317,7 @@ export default function Pharmacy() {
           <Card sx={{ borderRadius: 3, border: '1px solid', borderColor: 'divider', boxShadow: 'none', height: '100%' }}>
             <CardContent sx={{ display: 'flex', flexDirection: 'column', height: '90%' }}>
               <Typography variant="subtitle2" fontWeight={900} mb={2}>🛒 POS Cart Checkout</Typography>
-              
+
               <Stack spacing={1.5} sx={{ flexGrow: 1, overflowY: 'auto', minHeight: 200, mb: 2 }}>
                 {posCart.length === 0 ? (
                   <Typography variant="body2" color="text.secondary" align="center" mt={4}>Cart is empty</Typography>
@@ -4377,7 +4465,7 @@ export default function Pharmacy() {
           <Card sx={{ borderRadius: 3, border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
             <CardContent>
               <Typography variant="subtitle2" fontWeight={900} mb={2}>🏥 NigeriaMRS (OpenMRS) Sync console</Typography>
-              
+
               <Stack direction="row" spacing={1.5} mb={3}>
                 <Button variant="outlined" color="primary" onClick={syncOpenmrsPatients} size="small" fullWidth>Sync Patients</Button>
                 <Button variant="outlined" color="primary" onClick={syncOpenmrsPrescriptions} size="small" fullWidth>Sync Rx (CPOE)</Button>
@@ -4440,9 +4528,9 @@ export default function Pharmacy() {
         </Stack>
       </Box>
 
-      <QuickExternalRegisterModal 
-        open={openExternalModal} 
-        onClose={() => setOpenExternalModal(false)} 
+      <QuickExternalRegisterModal
+        open={openExternalModal}
+        onClose={() => setOpenExternalModal(false)}
         serviceType="PHARMACY_ONLY"
         onSuccess={fetchPrescriptions}
       />

@@ -327,9 +327,24 @@ export const PncGynaeServicesView: React.FC<PncGynaeServicesViewProps> = ({
                 title="Postnatal Care (PNC) Assessments"
                 titleTypographyProps={{ fontWeight: 800, fontSize: '1rem' }}
                 action={
-                  <Button variant="contained" size="small" startIcon={<Add />} onClick={() => setPncDialogOpen(true)}>
-                    Log PNC Assessment
-                  </Button>
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                    <Button
+                      variant="outlined"
+                      size="small"
+                      onClick={() => {
+                        const mId = selectedPatient?.id || '';
+                        window.location.href = mId
+                          ? `/clinics/immunization?referMotherId=${encodeURIComponent(mId)}`
+                          : '/clinics/immunization';
+                      }}
+                      sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2, borderColor: '#1d4ed8', color: '#1d4ed8' }}
+                    >
+                      💉 Refer Baby to Immunization
+                    </Button>
+                    <Button variant="contained" size="small" startIcon={<Add />} onClick={() => setPncDialogOpen(true)}>
+                      Log PNC Assessment
+                    </Button>
+                  </Stack>
                 }
               />
               <Divider />

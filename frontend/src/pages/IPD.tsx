@@ -21,8 +21,11 @@ import {
 } from '@mui/icons-material';
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
+import { useAuth } from '../contexts/AuthContext';
 import { api } from '../services/api';
 import { ClinicalChartsHubDialog, ClinicalChartTabKey } from '../components/ClinicalChartsHub';
+import { printOfficialDamaForm, printOfficialReferralLetter, printOfficialDischargeSummary } from '../utils/damaFormPrint';
+import { OrderNursingProcedureDialog } from './NursingProceduresDesk';
 import { calculateRxQuantityAndCost } from '../utils/rxCalculator';
 import ExternalLabResultDialog, { ExternalLabReferralTarget } from '../components/ExternalLabResultDialog';
 import { extractPatientAgeAndWeight } from '../utils/patientDemographics';
@@ -32,6 +35,7 @@ import { TerminologyAutocomplete } from '../components/TerminologyAutocomplete';
 import { lookupLabTestMetadata, analyzeLabResultWithOpenMed } from '../utils/labDictionary';
 import { PncGynaeServicesView } from '../components/PncGynaeServicesView';
 import { PhysioReferralModal } from '../components/PhysioReferralModal';
+import { SpecialistReferralModal, SpecialistReferralPatient } from '../components/SpecialistReferralModal';
 import { EMRHistoryDialog } from '../components/EMRHistoryDialog';
 import { startOfflineVoiceSession, OfflineVoiceSession } from '../utils/offlineVoiceDictation';
 
@@ -213,22 +217,22 @@ const WARD_SPECIALTY_DETAILS: Record<string, {
 
 // ICD-10 → Ward Category suggestion colors
 const CATEGORY_COLORS: Record<string, string> = {
-  EMERGENCY:   '#f03e3e',
-  MEDICAL:     '#3b5bdb',
-  SURGICAL:    '#0ca678',
-  PRIVATE:     '#6741d9',
-  ICU:         '#e67700',
-  MATERNITY:   '#c2255c',
-  PAEDIATRIC:  '#f59f00',
-  GENERAL:     '#495057',
+  EMERGENCY: '#f03e3e',
+  MEDICAL: '#3b5bdb',
+  SURGICAL: '#0ca678',
+  PRIVATE: '#6741d9',
+  ICU: '#e67700',
+  MATERNITY: '#c2255c',
+  PAEDIATRIC: '#f59f00',
+  GENERAL: '#495057',
 };
 
 const CONDITION_CONFIG: Record<string, { color: 'success' | 'error' | 'warning' | 'info' | 'default'; label: string }> = {
-  STABLE:      { color: 'success', label: 'Stable' },
-  RECOVERING:  { color: 'info',    label: 'Recovering' },
-  IMPROVING:   { color: 'info',    label: 'Improving' },
-  CRITICAL:    { color: 'error',   label: 'Critical' },
-  DECEASED:    { color: 'error',   label: 'Deceased' },
+  STABLE: { color: 'success', label: 'Stable' },
+  RECOVERING: { color: 'info', label: 'Recovering' },
+  IMPROVING: { color: 'info', label: 'Improving' },
+  CRITICAL: { color: 'error', label: 'Critical' },
+  DECEASED: { color: 'error', label: 'Deceased' },
 };
 
 const DOSE_OPTIONS = ['1 tab', '2 tabs', '1 cap', '5 ml', '10 ml', '100 ml IV', '500 ml IV Infusion', '1 vial IV', '1 ampoule IM', 'Apply locally'];
@@ -520,10 +524,22 @@ const SmartFormattedTextArea = ({
 };
 
 const IPD = () => {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const { enqueueSnackbar } = useSnackbar();
   const { wardSlug } = useParams<{ wardSlug?: string }>();
   const currentWardSlug = (wardSlug || 'all').toLowerCase();
+
+  // Only Doctors, Admin, and Super Admin can declare a patient deceased — excluded for Nursing roles
+  const canDeclareDeceased = (() => {
+    const role = String(user?.role || '').toUpperCase();
+    const roles: string[] = Array.isArray(user?.roles) ? user.roles.map((r: any) => String(r).toUpperCase()) : [];
+    const desig = String(user?.designation || '').toLowerCase();
+    const isAdmin = role === 'SUPER_ADMIN' || role === 'ADMIN' || roles.includes('SUPER_ADMIN') || roles.includes('ADMIN') || desig.includes('admin');
+    const isDoctor = role === 'DOCTOR' || roles.includes('DOCTOR') || desig.includes('doctor') || desig.includes('physician') || desig.includes('consultant') || desig.includes('surgeon') || desig.includes('medical officer');
+    const isNurse = !isAdmin && !isDoctor && (role === 'NURSE' || roles.includes('NURSE') || desig.includes('nurse') || desig.includes('matron') || desig.includes('midwife'));
+    return !isNurse;
+  })();
 
   // ── Data State ─────────────────────────────────────────────────────────────
   const [admissions, setAdmissions] = useState<any[]>([]);
@@ -560,8 +576,8 @@ const IPD = () => {
   const [voiceSummarizing, setVoiceSummarizing] = useState(false);
   const [voiceAnalysis, setVoiceAnalysis] = useState<any>(null);
   const [recognitionRef, setRecognitionRef] = useState<any>(null);
-  const transcriptBufferRef  = useRef<string>('');
-  const interimBufferRef     = useRef<string>('');
+  const transcriptBufferRef = useRef<string>('');
+  const interimBufferRef = useRef<string>('');
   const isProcessingVoiceRef = useRef<boolean>(false);
 
   // ── SOAP State ────────────────────────────────────────────────────────────
@@ -583,7 +599,7 @@ const IPD = () => {
   const [aiLoadingRisk, setAiLoadingRisk] = useState(false);
   const [lastSavedAssessment, setLastSavedAssessment] = useState<string[]>([]);
   const [lastSavedSubjective, setLastSavedSubjective] = useState<string>('');
-  const [lastSavedDate, setLastSavedDate]             = useState<Date | null>(null);
+  const [lastSavedDate, setLastSavedDate] = useState<Date | null>(null);
 
   const isToday = (dateString?: string | Date) => {
     if (!dateString) return false;
@@ -642,14 +658,14 @@ const IPD = () => {
   const [extResultTarget, setExtResultTarget] = useState<ExternalLabReferralTarget | null>(null);
 
   // ── Radiology Scan State ──────────────────────────────────────────────────
-  const [radOrders, setRadOrders]             = useState<any[]>([]);
-  const [radCatalog, setRadCatalog]           = useState<any[]>([]);
-  const [radCart, setRadCart]                 = useState<any[]>([]);
+  const [radOrders, setRadOrders] = useState<any[]>([]);
+  const [radCatalog, setRadCatalog] = useState<any[]>([]);
+  const [radCart, setRadCart] = useState<any[]>([]);
   const [selectedRadCatalogId, setSelectedRadCatalogId] = useState('');
-  const [radPriority, setRadPriority]         = useState('ROUTINE');
-  const [radHistory, setRadHistory]           = useState('');
-  const [orderingRad, setOrderingRad]         = useState(false);
-  const [radViewerOpen, setRadViewerOpen]     = useState(false);
+  const [radPriority, setRadPriority] = useState('ROUTINE');
+  const [radHistory, setRadHistory] = useState('');
+  const [orderingRad, setOrderingRad] = useState(false);
+  const [radViewerOpen, setRadViewerOpen] = useState(false);
   const [selectedRadViewerOrder, setSelectedRadViewerOrder] = useState<any>(null);
 
   // ── Transfer State ────────────────────────────────────────────────────────
@@ -680,10 +696,226 @@ const IPD = () => {
   // ── Physiotherapy Electronic Referral State ───────────────────────────────
   const [physioReferralOpen, setPhysioReferralOpen] = useState(false);
   const [physioReferralPatient, setPhysioReferralPatient] = useState<any | null>(null);
+  const [nursingProcOrderOpen, setNursingProcOrderOpen] = useState(false);
 
   // ── Clinical Death & Mortuary Transfer State ──────────────────────────────
   const [deceasedModalOpen, setDeceasedModalOpen] = useState(false);
   const [deceasedTargetAdm, setDeceasedTargetAdm] = useState<any | null>(null);
+
+  // ── Inpatient Discharge State ─────────────────────────────────────────────
+  const [dischargeModalOpen, setDischargeModalOpen] = useState(false);
+  const [dischargeType, setDischargeType] = useState<string>('RECOVERED_HOME');
+  const [dischargeSummary, setDischargeSummary] = useState<string>('');
+  const [dischargeFollowUp, setDischargeFollowUp] = useState<string>('');
+  const [damaForm, setDamaForm] = useState({
+    signerName: '',
+    signerAddress: '',
+    relationship: '',
+    witness1Name: '',
+    witness1Rank: '',
+    witness1Address: '',
+    witness2Name: '',
+    witness2Rank: '',
+    witness2Address: '',
+  });
+  const [referralForm, setReferralForm] = useState({
+    receivingFacility: '',
+    presentingComplaints: '',
+    clinicalFindings: '',
+    impression: '',
+    previousMedication: '',
+    reasonForReferral: '',
+  });
+  const [dischargeDraft, setDischargeDraft] = useState<any | null>(null);
+  const [loadingDischargeDraft, setLoadingDischargeDraft] = useState(false);
+  const [submittingDischarge, setSubmittingDischarge] = useState(false);
+
+  const handleOpenDischargeModal = async () => {
+    setDischargeType('RECOVERED_HOME');
+    setDischargeSummary('');
+    setDischargeFollowUp('');
+    setDischargeDraft(null);
+    setDamaForm({
+      signerName: '',
+      signerAddress: '',
+      relationship: '',
+      witness1Name: '',
+      witness1Rank: '',
+      witness1Address: '',
+      witness2Name: '',
+      witness2Rank: '',
+      witness2Address: '',
+    });
+    setReferralForm({
+      receivingFacility: '',
+      presentingComplaints: selectedAdm?.admissionReason || '',
+      clinicalFindings: '',
+      impression: selectedAdm?.diagnosis || '',
+      previousMedication: '',
+      reasonForReferral: '',
+    });
+    setDischargeModalOpen(true);
+
+    if (selectedAdm?.id) {
+      setLoadingDischargeDraft(true);
+      try {
+        const res = await api.get(`/ipd/admissions/${selectedAdm.id}/discharge-summary-draft`);
+        const d = res.data?.data;
+        if (d) {
+          setDischargeDraft(d);
+          setDischargeSummary(d.hospitalCourseDraft || '');
+          setDischargeFollowUp(d.takeHomeInstructionsDraft || '');
+          setReferralForm(prev => ({
+            ...prev,
+            presentingComplaints: d.presentingComplaintsDraft || prev.presentingComplaints,
+            clinicalFindings: d.clinicalFindingsDraft || prev.clinicalFindings,
+            impression: (d.diagnoses || []).slice(0, 6).join('; ') || (prev.impression !== 'Clinical Admission' ? prev.impression : ''),
+            previousMedication: d.previousMedicationDraft || prev.previousMedication,
+            reasonForReferral: d.reasonForReferralDraft || prev.reasonForReferral,
+          }));
+        }
+      } catch {
+        // Fallback to manual entry silently
+      } finally {
+        setLoadingDischargeDraft(false);
+      }
+    }
+  };
+
+  const triggerIpdDischargeSummaryPrint = () => {
+    if (!selectedAdm) return;
+    const aw = extractPatientAgeAndWeight({
+      birthDate: selectedAdm?.patient?.birthDate || emrSummary?.patient?.birthDate,
+      triageRecords: selectedAdm?.patient?.triageRecords || emrSummary?.triageRecords,
+      vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+    });
+    const dispLabel =
+      dischargeType === 'IMPROVED_FOLLOWUP'
+        ? 'Improved — Discharged for Outpatient Follow-Up'
+        : dischargeType === 'DAMA'
+          ? 'Discharged Against Medical Advice (DAMA)'
+          : dischargeType === 'REFERRED_OUT'
+            ? 'Referred to External Facility'
+            : 'Recovered — Discharged Home';
+    const ok = printOfficialDischargeSummary({
+      patientName: `${selectedAdm.patient?.firstName || ''} ${selectedAdm.patient?.lastName || ''}`.trim() || 'Inpatient',
+      patientNumber: selectedAdm.patient?.patientNumber,
+      sex: selectedAdm.patient?.gender || dischargeDraft?.patient?.gender || '',
+      age: aw.ageLabel,
+      bloodGroup: dischargeDraft?.patient?.bloodGroup || selectedAdm.patient?.bloodGroup,
+      genotype: dischargeDraft?.patient?.genotype || selectedAdm.patient?.genotype,
+      wardName: dischargeDraft?.wardName || selectedAdm.bed?.ward?.name || 'Inpatient Ward',
+      bedNumber: dischargeDraft?.bedNumber || selectedAdm.bed?.number,
+      admittedAt: dischargeDraft?.admittedAt || selectedAdm.admittedAt,
+      dischargedAt: dischargeDraft?.dischargedAt || new Date().toISOString(),
+      lengthOfStayDays: dischargeDraft?.lengthOfStayDays || 1,
+      dispositionLabel: dispLabel,
+      allergies: dischargeDraft?.allergies || [],
+      diagnoses: dischargeDraft?.diagnoses || (selectedAdm.diagnosis ? [selectedAdm.diagnosis] : []),
+      presentingComplaints: dischargeDraft?.presentingComplaintsDraft || selectedAdm.admissionReason || '',
+      hospitalCourse: dischargeSummary.trim() || dischargeDraft?.hospitalCourseDraft || '',
+      takeHomeInstructions: dischargeFollowUp.trim() || dischargeDraft?.takeHomeInstructionsDraft || '',
+      admissionVitals: dischargeDraft?.admissionVitals || null,
+      dischargeVitals: dischargeDraft?.dischargeVitals || null,
+      administeredMedications: dischargeDraft?.administeredMedications || [],
+      labResultsSummary: dischargeDraft?.labResultsSummary || [],
+      radiologySummary: dischargeDraft?.radiologySummary || [],
+      proceduresSummary: dischargeDraft?.proceduresSummary || [],
+      wardTransfers: dischargeDraft?.wardTransfers || [],
+      doctorName: currentUserFullName || 'Medical Officer',
+      townOfOrigin: dischargeDraft?.townOfOrigin || '',
+      patientAddress: dischargeDraft?.patientAddress || '',
+      billCleared: typeof dischargeDraft?.billCleared === 'boolean' ? dischargeDraft.billCleared : undefined,
+      unpaidBalance: dischargeDraft?.unpaidBalance,
+    });
+    if (!ok) {
+      enqueueSnackbar('Pop-up blocked — please allow pop-ups to print the Discharge Summary.', { variant: 'warning' });
+    }
+  };
+
+  const triggerIpdReferralPrint = () => {
+    if (!selectedAdm) return;
+    const aw = extractPatientAgeAndWeight({
+      birthDate: selectedAdm?.patient?.birthDate || emrSummary?.patient?.birthDate,
+      triageRecords: selectedAdm?.patient?.triageRecords || emrSummary?.triageRecords,
+      vitals: emrSummary?.vitals || emrSummary?.triageRecords,
+    });
+    const ok = printOfficialReferralLetter({
+      patientName: `${selectedAdm.patient?.firstName || ''} ${selectedAdm.patient?.lastName || ''}`.trim() || 'Inpatient',
+      patientNumber: selectedAdm.patient?.patientNumber,
+      sex: selectedAdm.patient?.gender || '',
+      age: aw.ageLabel,
+      receivingFacility: referralForm.receivingFacility,
+      presentingComplaints: referralForm.presentingComplaints,
+      clinicalFindings: referralForm.clinicalFindings || dischargeSummary.trim(),
+      impression: referralForm.impression,
+      previousMedication: referralForm.previousMedication,
+      reasonForReferral: referralForm.reasonForReferral || dischargeFollowUp.trim(),
+      doctorName: currentUserFullName || 'Medical Officer',
+    });
+    if (!ok) {
+      enqueueSnackbar('Pop-up blocked — please allow pop-ups to print the official Letter of Referral.', { variant: 'warning' });
+    }
+  };
+
+  const triggerIpdDamaPrint = () => {
+    if (!selectedAdm) return;
+    const ok = printOfficialDamaForm({
+      patientName: `${selectedAdm.patient?.firstName || ''} ${selectedAdm.patient?.lastName || ''}`.trim() || 'Inpatient',
+      patientNumber: selectedAdm.patient?.patientNumber,
+      wardName: selectedAdm.bed?.ward?.name || 'Inpatient',
+      bedNumber: selectedAdm.bed?.number,
+      ...damaForm,
+      doctorNotes: dischargeSummary.trim() || undefined,
+      followUpInstructions: dischargeFollowUp.trim() || undefined,
+      doctorName: currentUserFullName || 'Medical Officer',
+    });
+    if (!ok) {
+      enqueueSnackbar('Pop-up blocked — please allow pop-ups to print the official DAMA form.', { variant: 'warning' });
+    }
+  };
+
+  const handleConfirmDischarge = async () => {
+    if (!selectedAdm?.id) return;
+    setSubmittingDischarge(true);
+    try {
+      const isDama = dischargeType === 'DAMA';
+      const isReferral = dischargeType === 'REFERRED_OUT';
+      const res = await api.post(`/ipd/admissions/${selectedAdm.id}/discharge`, {
+        dischargeType,
+        dischargeSummary: dischargeSummary.trim() || undefined,
+        followUpInstructions: dischargeFollowUp.trim() || undefined,
+        ...(isDama ? { damaDetails: damaForm } : {}),
+        ...(isReferral ? { referralDetails: referralForm } : {}),
+      });
+      enqueueSnackbar(
+        isDama
+          ? '⚠️ DAMA recorded in patient EMR & ward bed released. Opening official DAMA form for signatures...'
+          : isReferral
+            ? '📤 External Referral archived in patient EMR & ward bed released. Opening official Letter of Referral...'
+            : (res.data?.message || `Patient discharged and ward bed released.`),
+        { variant: isDama ? 'warning' : 'success' }
+      );
+      if (isDama) {
+        triggerIpdDamaPrint();
+      } else if (isReferral) {
+        triggerIpdReferralPrint();
+      } else {
+        triggerIpdDischargeSummaryPrint();
+      }
+      setDischargeModalOpen(false);
+      setDrawerOpen(false);
+      setSelectedAdm(null);
+      await loadAll();
+    } catch (err: any) {
+      enqueueSnackbar(
+        err?.response?.data?.message || 'Failed to discharge patient',
+        { variant: 'error' }
+      );
+    } finally {
+      setSubmittingDischarge(false);
+    }
+  };
   const [cliniciansList, setCliniciansList] = useState<Array<{
     id: string;
     employeeId?: string;
@@ -777,7 +1009,7 @@ const IPD = () => {
           setCliniciansList(res.data.data);
           return;
         }
-      } catch {}
+      } catch { }
       try {
         const staffRes = await api.get('/nursing/staff');
         const list = (staffRes.data || []).filter((s: any) => {
@@ -797,7 +1029,7 @@ const IPD = () => {
           };
         });
         if (list.length > 0) setCliniciansList(list);
-      } catch {}
+      } catch { }
     };
     fetchClinicians();
   }, []);
@@ -815,7 +1047,7 @@ const IPD = () => {
 
     const initialCause = clinical.suggestions[0] || `Cardiorespiratory Arrest 2° to ${clinical.primaryDiag}`;
     const bedStr = adm.bed ? `${adm.bed.ward?.name || 'Inpatient Ward'} (Bed ${adm.bed.number})` : 'Inpatient Ward';
-    
+
     // Priority: pull from patient bio-data fields (nokName, nokRelationship, nokPhone, emergencyName, emergencyRelationship, emergencyPhone)
     let nokName = pat.nokName || pat.emergencyName || pat.emergencyContactName || adm.emergencyContact?.name || adm.nextOfKin?.name || '';
     let nokRel = pat.nokRelationship || pat.emergencyRelationship || pat.emergencyContactRelationship || adm.emergencyContact?.relationship || adm.nextOfKin?.relationship || 'Next of Kin';
@@ -877,7 +1109,7 @@ const IPD = () => {
             return prev;
           });
         }
-      } catch {}
+      } catch { }
     }
   };
 
@@ -929,7 +1161,7 @@ const IPD = () => {
         try {
           const resQ = await api.post('/mortuary/deceased-queue', queuePayload);
           if (resQ.data?.data) queuedItem = resQ.data.data;
-        } catch {}
+        } catch { }
 
         try {
           const stored: any[] = JSON.parse(localStorage.getItem('smart_hospital_deceased_queue_v1') || '[]');
@@ -942,13 +1174,13 @@ const IPD = () => {
           const itemToSave = queuedItem || { ...queuePayload, id: `DEC-${Date.now().toString().slice(-4)}`, status: 'PENDING_MORTUARY_INTAKE' };
           filtered.unshift(itemToSave);
           localStorage.setItem('smart_hospital_deceased_queue_v1', JSON.stringify(filtered));
-        } catch {}
+        } catch { }
       } else {
         // Explicitly purge from Mortician's queue on backend and localStorage
         if (patId) {
           try {
             await api.delete(`/mortuary/deceased-queue/${patId}`);
-          } catch {}
+          } catch { }
         }
         try {
           const raw = localStorage.getItem('smart_hospital_deceased_queue_v1');
@@ -963,7 +1195,7 @@ const IPD = () => {
             });
             localStorage.setItem('smart_hospital_deceased_queue_v1', JSON.stringify(filtered));
           }
-        } catch {}
+        } catch { }
       }
 
       // 4. Autopsy direct referral (to Pathology unit)
@@ -1002,12 +1234,15 @@ const IPD = () => {
         }
       }
 
-      setAdmissions(prev => prev.map(a => a.id === deceasedTargetAdm.id ? { ...a, clinicalCondition: 'DECEASED' } : a));
+      // Immediately remove deceased patient from active ward census & close workspace drawer
+      setAdmissions(prev => prev.filter(a => a.id !== deceasedTargetAdm.id));
       if (selectedAdm && selectedAdm.id === deceasedTargetAdm.id) {
-        setSelectedAdm((prev: any) => ({ ...prev, clinicalCondition: 'DECEASED' }));
+        setDrawerOpen(false);
+        setSelectedAdm(null);
       }
+      loadAll();
 
-      let successMsg = 'Patient marked DECEASED & patient master record synchronized.';
+      let successMsg = 'Patient marked DECEASED, ward bed freed & patient master record synchronized.';
       if (deceasedForm.requestAutopsy && deceasedForm.transferToMortuary) {
         successMsg = 'Patient marked DECEASED, post-mortem autopsy requested with Pathology, and queued for Mortuary Cold Vault admission.';
       } else if (deceasedForm.requestAutopsy) {
@@ -1227,6 +1462,8 @@ const IPD = () => {
   // ── Manual Admit Dialog ────────────────────────────────────────────────────
   const [openAdmit, setOpenAdmit] = useState(false);
   const [openApptModal, setOpenApptModal] = useState(false);
+  const [specialistReferralOpen, setSpecialistReferralOpen] = useState(false);
+  const [specialistReferralPatient, setSpecialistReferralPatient] = useState<SpecialistReferralPatient | null>(null);
 
   // ── Due Pregnant Patient Admission State ─────────────────────────────────
   const [openMaternityAdmit, setOpenMaternityAdmit] = useState(false);
@@ -1248,7 +1485,7 @@ const IPD = () => {
     if (openMaternityAdmit) {
       api.get('/patients').then(r => {
         setPatientOptions(r.data?.data || r.data || []);
-      }).catch(() => {});
+      }).catch(() => { });
     }
   }, [openMaternityAdmit]);
 
@@ -1295,7 +1532,7 @@ const IPD = () => {
 
       const currentWard = resWards.data?.find((w: any) => w.wardCategory === (currentWardSlug || 'medical').toUpperCase() || w.name.toLowerCase().includes(currentWardSlug || 'medical'));
       if (currentWard) {
-        api.get(`/ipd/wards/${currentWard.id}/equipment`).then(r => setWardEquipment(r.data?.equipment || [])).catch(() => {});
+        api.get(`/ipd/wards/${currentWard.id}/equipment`).then(r => setWardEquipment(r.data?.equipment || [])).catch(() => { });
       }
     } catch (err) {
       console.error('Failed to load IPD data:', err);
@@ -1305,13 +1542,13 @@ const IPD = () => {
   useEffect(() => {
     loadAll();
     // Load catalogs for pharmacy & lab stock checks
-    api.get('/lims/catalog').then(r => setLabCatalog(r.data || [])).catch(() => {});
+    api.get('/lims/catalog').then(r => setLabCatalog(r.data || [])).catch(() => { });
     const wardParam = (currentWardSlug || 'medical').toLowerCase();
     api.get(`/pharmacy/ward-medications?ward=${wardParam}`).then(r => {
       const list = r.data?.data || r.data || [];
       setPharmacyCatalog(list);
     }).catch(() => {
-      api.get('/pharmacy/inventory').then(r => setPharmacyCatalog(r.data || [])).catch(() => {});
+      api.get('/pharmacy/inventory').then(r => setPharmacyCatalog(r.data || [])).catch(() => { });
     });
     // Auto refresh every 60s
     const interval = setInterval(loadAll, 60000);
@@ -1321,7 +1558,7 @@ const IPD = () => {
   // Load ward beds when destination ward changes
   useEffect(() => {
     if (!toWardId) { setAvailableBeds([]); setToBedId(''); return; }
-    api.get(`/ipd/wards/${toWardId}/available-beds`).then(r => setAvailableBeds(r.data || [])).catch(() => {});
+    api.get(`/ipd/wards/${toWardId}/available-beds`).then(r => setAvailableBeds(r.data || [])).catch(() => { });
   }, [toWardId]);
 
   // ── Smart AI Recommenders (Medications & Labs with Stock Status) ───────────
@@ -1464,7 +1701,7 @@ const IPD = () => {
       }
     }, 800); // 800ms debounce — fires after typing pauses
     return () => { if (soapSubjDebounceRef.current) clearTimeout(soapSubjDebounceRef.current); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [soapSubj]);
 
   // ── Auto-Derive Ward Assessment & Plan from Symptoms ────────────────────
@@ -1487,7 +1724,7 @@ const IPD = () => {
         // Clinically rewrite the Subjective in professional format
         if (d.subjective) setSoapSubj(d.subjective);
         if (vitalsStr || soapObj) setSoapObj(vitalsStr || soapObj); else if (d.objective) setSoapObj(d.objective || '');
-        
+
         const multiInfer = inferClinicalDetailsFrontend(d.subjective || inputText);
         const finalCodes = (d.assessmentCodes && d.assessmentCodes.length > 0)
           ? d.assessmentCodes
@@ -1676,11 +1913,11 @@ const IPD = () => {
           <Typography variant="caption" fontWeight={800} color="#0369a1" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, letterSpacing: 0.5 }}>
             🧪 LABORATORY RESULTS & CLINICAL FINDINGS
           </Typography>
-          <Chip 
-            label="✅ VERIFIED BY PATHOLOGY" 
-            color="success" 
-            size="small" 
-            sx={{ fontWeight: 800, fontSize: '0.6rem', height: 18, bgcolor: '#dcfce7', color: '#166534' }} 
+          <Chip
+            label="✅ VERIFIED BY PATHOLOGY"
+            color="success"
+            size="small"
+            sx={{ fontWeight: 800, fontSize: '0.6rem', height: 18, bgcolor: '#dcfce7', color: '#166534' }}
           />
         </Box>
 
@@ -2049,7 +2286,7 @@ const IPD = () => {
           spo2: String(latestTriage.spo2),
           news2Score: latestTriage.news2Score ?? 0,
           chiefComplaint: adm.diagnosis || '',
-        }).then(r => setAiRisk(r.data?.data)).catch(() => {}).finally(() => setAiLoadingRisk(false));
+        }).then(r => setAiRisk(r.data?.data)).catch(() => { }).finally(() => setAiLoadingRisk(false));
       }
     } catch (e) {
       console.error('Failed to load EMR:', e);
@@ -2073,7 +2310,7 @@ const IPD = () => {
     setVoiceAnalysis(null);
 
     // Load available wards for transfer
-    api.get('/ipd/wards').then(r => setAvailableWards((r.data || []).filter((w: any) => w.id !== adm.bed?.ward?.id))).catch(() => {});
+    api.get('/ipd/wards').then(r => setAvailableWards((r.data || []).filter((w: any) => w.id !== adm.bed?.ward?.id))).catch(() => { });
 
     loadPatientData(adm);
   };
@@ -2279,7 +2516,7 @@ const IPD = () => {
         isFinalized: true,
       });
       enqueueSnackbar('✅ Ward SOAP note saved — reviewing Prescriptions & Recommended Medications', { variant: 'success' });
-      
+
       const parsedAss = activeDiag.split(/,\s*/).map((s: string) => s.trim()).filter(Boolean);
       setLastSavedAssessment(parsedAss);
       setLastSavedSubjective(activeSubjText);
@@ -2346,7 +2583,18 @@ const IPD = () => {
     return { available: match.isAvailable !== false, item: match };
   };
 
+  const isSelectedPatientDeceased = Boolean(
+    selectedAdm && (
+      String(selectedAdm.clinicalCondition || '').toUpperCase() === 'DECEASED' ||
+      String(selectedAdm.patient?.status || '').toUpperCase() === 'DECEASED'
+    )
+  );
+
   const handleManualAddRad = (item?: any) => {
+    if (isSelectedPatientDeceased) {
+      enqueueSnackbar('Cannot order radiology scans for a DECEASED patient.', { variant: 'error' });
+      return;
+    }
     const targetItem = item || radCatalog.find(c => c.id === selectedRadCatalogId);
     if (!targetItem) {
       enqueueSnackbar('Please select a valid radiology imaging scan procedure', { variant: 'warning' });
@@ -2378,6 +2626,9 @@ const IPD = () => {
         await api.post('/radiology/orders', {
           patientId: patId,
           catalogItemId: item.catalogItemId,
+          procedureName: item.name,
+          modality: item.modality,
+          price: item.price,
           requestedById: selectedAdm.doctorId || 'doc-1',
           clinicalHistory: item.clinicalHistory || radHistory || 'IPD Ward Round Request',
           priority: item.priority || radPriority,
@@ -2386,7 +2637,7 @@ const IPD = () => {
       enqueueSnackbar('⚡ Inpatient Radiology Scan order submitted! Visible in Radiology Queue (http://localhost:5173/radiology) & awaiting Cashier payment settlement.', { variant: 'success' });
       setRadCart([]);
       setRadHistory('');
-      api.get(`/radiology/orders`, { params: { patientId: patId } }).then(r => setRadOrders(r.data || [])).catch(() => {});
+      api.get(`/radiology/orders`, { params: { patientId: patId } }).then(r => setRadOrders(r.data || [])).catch(() => { });
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.error || 'Failed to submit radiology scan request', { variant: 'error' });
     } finally {
@@ -2396,11 +2647,30 @@ const IPD = () => {
 
   // ── Add Medication (with Editable Dosing) ──────────────────────────────────
   const handleAddMedicationToCart = (item: any) => {
+    if (isSelectedPatientDeceased) {
+      enqueueSnackbar('Cannot prescribe medications for a DECEASED patient.', { variant: 'error' });
+      return;
+    }
     const existingIndex = presCart.findIndex(p => p.name.toLowerCase() === item.name.toLowerCase());
     if (existingIndex >= 0) {
       enqueueSnackbar(`${item.name} is already in the prescription cart`, { variant: 'info' });
       return;
     }
+    const normalizeFreq = (raw?: string) => {
+      const f = String(raw || '').trim();
+      if (!f) return medFreq;
+      if (FREQ_OPTIONS.includes(f)) return f;
+      const u = f.toUpperCase();
+      if (u === 'BD' || u === 'BID' || u.startsWith('BD ')) return 'BD (2x daily)';
+      if (u === 'TDS' || u === 'TID' || u.startsWith('TDS ')) return 'TDS (3x daily)';
+      if (u === 'QDS' || u === 'QID' || u.startsWith('QDS ')) return 'QDS (4x daily)';
+      if (u === 'OD' || u === 'DAILY' || u === 'ONCE DAILY') return 'Daily';
+      if (u === 'STAT' || u.includes('STAT')) return 'Stat (Immediately)';
+      if (u === 'PRN' || u.includes('PRN')) return 'PRN (As needed)';
+      if (u.includes('8H') || u.includes('8 H')) return 'Every 8 hours';
+      if (u.includes('12H') || u.includes('12 H')) return 'Every 12 hours';
+      return medFreq;
+    };
     const stockInfo = getStockStatus(item.name);
     setPresCart(prev => [
       ...prev,
@@ -2410,7 +2680,7 @@ const IPD = () => {
         type: item.type || 'FIRST-LINE',
         category: item.category || 'Medication',
         dose: item.dose || medDose,
-        frequency: item.frequency || medFreq,
+        frequency: normalizeFreq(item.frequency),
         duration: item.duration || medDuration,
         route: item.route || medRoute,
         inStock: stockInfo.inStock,
@@ -2940,21 +3210,21 @@ const IPD = () => {
     setTransferReason(`Transferring patient from ${adm?.bed?.ward?.name || 'Current Ward'}`);
     setIsOverflow(false);
     setTransferNotes('');
-    
+
     api.get('/ipd/wards').then(r => {
       const wardsList = r.data || [];
       const nonCurrent = wardsList.filter((w: any) => w.id !== adm?.bed?.wardId);
       setAvailableWards(nonCurrent.length > 0 ? nonCurrent : wardsList);
 
       if (defaultCategory === 'LABOUR') {
-        const labourWard = (nonCurrent.length > 0 ? nonCurrent : wardsList).find((w: any) => 
+        const labourWard = (nonCurrent.length > 0 ? nonCurrent : wardsList).find((w: any) =>
           w.name?.toLowerCase().includes('labour') || w.name?.toLowerCase().includes('delivery') || w.wardCategory === 'LABOUR'
         );
         if (labourWard) {
           setToWardId(labourWard.id);
         }
       }
-    }).catch(() => {});
+    }).catch(() => { });
 
     setTransferModalOpen(true);
   };
@@ -2967,18 +3237,18 @@ const IPD = () => {
     setTransferReason(`${alert.hoursInEmergency || 24}h Emergency Ward length-of-stay alert — transferring patient to Inpatient Ward`);
     setIsOverflow(false);
     setTransferNotes('');
-    
+
     // Load available wards for transfer
     api.get('/ipd/wards').then(r => {
       const wardsList = r.data || [];
       const nonEmergency = wardsList.filter((w: any) => w.wardCategory !== 'EMERGENCY' && w.id !== alert.wardId);
       setAvailableWards(nonEmergency.length > 0 ? nonEmergency : wardsList);
-      
+
       const wardWithBeds = (nonEmergency.length > 0 ? nonEmergency : wardsList).find((w: any) => (w.available > 0 || (w.beds && w.beds.some((b: any) => b.status === 'AVAILABLE'))));
       if (wardWithBeds) {
         setToWardId(wardWithBeds.id);
       }
-    }).catch(() => {});
+    }).catch(() => { });
 
     setTransferModalOpen(true);
   };
@@ -2996,7 +3266,7 @@ const IPD = () => {
     setSubmittingTheatreTransfer(true);
     try {
       const patientId = selectedAlertForTheatre.patientId || selectedAlertForTheatre.admission?.patientId;
-      
+
       if (patientId) {
         await api.post('/theatre/requests', {
           patientId,
@@ -3029,12 +3299,12 @@ const IPD = () => {
     try {
       const destinationWard = availableWards.find(w => w.id === toWardId);
       const isLabourWard = destinationWard && (
-        destinationWard.name?.toLowerCase().includes('labour') || 
-        destinationWard.name?.toLowerCase().includes('delivery') || 
+        destinationWard.name?.toLowerCase().includes('labour') ||
+        destinationWard.name?.toLowerCase().includes('delivery') ||
         destinationWard.wardCategory === 'LABOUR'
       );
 
-      const finalNotes = isLabourWard 
+      const finalNotes = isLabourWard
         ? `${transferNotes ? transferNotes + ' | ' : ''}ACTIVE LABOUR TRIAGE: Dilation ${transferDilation}cm, Contractions ${transferContractions}/10m, FHR ${transferFhr}bpm, Membranes ${transferMembranes}, BP ${transferMaternalBp}, Pulse ${transferMaternalPulse}bpm`
         : transferNotes;
 
@@ -3260,10 +3530,10 @@ const IPD = () => {
             <Button variant="outlined" startIcon={<Refresh />} onClick={loadAll}>
               Refresh Wards
             </Button>
-            <Button 
-              variant="contained" 
-              startIcon={<Add />} 
-              onClick={() => (currentWardSlug as string) === 'maternity' ? setOpenMaternityAdmit(true) : setOpenAdmit(true)} 
+            <Button
+              variant="contained"
+              startIcon={<Add />}
+              onClick={() => (currentWardSlug as string) === 'maternity' ? setOpenMaternityAdmit(true) : setOpenAdmit(true)}
               sx={{ fontWeight: 700, borderRadius: 2 }}
             >
               {(currentWardSlug as string) === 'maternity' ? '⚡ Admit Pregnant Patient' : 'Admit Inpatient'}
@@ -3309,8 +3579,8 @@ const IPD = () => {
           wardStats.map((data) => {
             const color = data.color || CATEGORY_COLORS[data.wardCategory] || '#495057';
             const fillPercent = data.total > 0 ? Math.round((data.used / data.total) * 100) : 0;
-            const matchedSlug = WARD_SUB_CATEGORIES.find(w => 
-              w.categoryKey === data.wardCategory?.toUpperCase() || 
+            const matchedSlug = WARD_SUB_CATEGORIES.find(w =>
+              w.categoryKey === data.wardCategory?.toUpperCase() ||
               data.name?.toUpperCase().includes(w.categoryKey)
             )?.slug || 'all';
 
@@ -3439,15 +3709,15 @@ const IPD = () => {
               >
                 <TableHead>
                   <TableRow sx={{ bgcolor: alpha('#3b5bdb', 0.03) }}>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '9%' }}>Admission No</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '14%' }}>Patient Name</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '8%' }}>Age / Gender</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '13%' }}>Ward &amp; Bed</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '17%' }}>ICD-10</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '13%' }}>Primary Diagnosis</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '8%' }}>Admit Date</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '7%' }}>Condition</TableCell>
-                    <TableCell sx={{ fontWeight: 800, fontSize: '0.73rem', width: '11%' }} align="right">Actions</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '8%' }}>Admission No</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '13%' }}>Patient Name</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '8%' }}>Age / Gender</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '13%' }}>Ward &amp; Bed</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '15%' }}>ICD-10</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '12%' }}>Primary Diagnosis</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '8%' }}>Admit Date</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '7%' }}>Condition</TableCell>
+                    <TableCell sx={{ fontWeight: 800, fontSize: '0.72rem', width: '16%' }} align="right">Actions</TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -3600,58 +3870,84 @@ const IPD = () => {
                         <TableCell>
                           <Chip label={condCfg.label} color={condCfg.color} size="small" sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22 }} />
                         </TableCell>
-                        <TableCell align="right">
-                          <Stack direction="column" spacing={0.5} alignItems="flex-end">
-                            <Tooltip title="Open Complete Patient EMR & Longitudinal Clinical History">
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const patId = adm.patientId || adm.patient?.id;
-                                  if (patId) handleOpenEmrHistory(patId, adm.patient);
-                                }}
-                                startIcon={<HistoryEdu sx={{ fontSize: '14px !important' }} />}
-                                sx={{
-                                  textTransform: 'none',
-                                  borderRadius: 1.5,
-                                  fontWeight: 700,
-                                  fontSize: '0.72rem',
-                                  py: 0.4,
-                                  px: 1,
-                                  borderColor: alpha('#7950f2', 0.4),
-                                  color: '#7950f2',
-                                  '&:hover': { bgcolor: alpha('#7950f2', 0.08), borderColor: '#7950f2' }
-                                }}
-                              >
-                                EMR History
-                              </Button>
-                            </Tooltip>
-                            {adm.clinicalCondition === 'DECEASED' ? (
-                              <Chip label="DECEASED" color="error" size="small" sx={{ fontWeight: 800, fontSize: '0.7rem' }} />
-                            ) : (
-                              <Tooltip title="Declare Clinical Death & Transfer to Hospital Mortuary">
-                                <Button
-                                  size="small"
-                                  variant="outlined"
-                                  color="error"
-                                  onClick={(e) => { e.stopPropagation(); handleOpenDeceasedModal(adm); }}
-                                  sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 700, fontSize: '0.72rem', py: 0.4, borderColor: alpha('#ef4444', 0.4), '&:hover': { bgcolor: alpha('#ef4444', 0.08) } }}
-                                >
-                                  Mark Deceased
-                                </Button>
-                              </Tooltip>
-                            )}
+                        <TableCell align="right" sx={{ wordBreak: 'normal !important' }}>
+                          <Stack spacing={0.6} alignItems="stretch">
                             <Button
                               size="small"
+                              fullWidth
                               variant="contained"
                               disableElevation
-                              startIcon={<MedicalServices sx={{ fontSize: 14 }} />}
+                              startIcon={<MedicalServices sx={{ fontSize: '14px !important' }} />}
                               onClick={(e) => { e.stopPropagation(); handleRowClick(adm); }}
-                              sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 700, fontSize: '0.75rem', py: 0.5 }}
+                              sx={{
+                                textTransform: 'none',
+                                borderRadius: 1.5,
+                                fontWeight: 800,
+                                fontSize: '0.72rem',
+                                py: 0.45,
+                                px: 1,
+                                whiteSpace: 'nowrap',
+                              }}
                             >
                               Open Workspace
                             </Button>
+                            <Stack direction="row" spacing={0.6} justifyContent="flex-end">
+                              <Tooltip title="Open Complete Patient EMR & Longitudinal Clinical History">
+                                <Button
+                                  size="small"
+                                  fullWidth
+                                  variant="outlined"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const patId = adm.patientId || adm.patient?.id;
+                                    if (patId) handleOpenEmrHistory(patId, adm.patient);
+                                  }}
+                                  startIcon={<HistoryEdu sx={{ fontSize: '13px !important' }} />}
+                                  sx={{
+                                    textTransform: 'none',
+                                    borderRadius: 1.5,
+                                    fontWeight: 700,
+                                    fontSize: '0.68rem',
+                                    py: 0.3,
+                                    px: 0.75,
+                                    minWidth: 0,
+                                    whiteSpace: 'nowrap',
+                                    borderColor: alpha('#7950f2', 0.45),
+                                    color: '#7950f2',
+                                    '&:hover': { bgcolor: alpha('#7950f2', 0.08), borderColor: '#7950f2' },
+                                  }}
+                                >
+                                  EMR
+                                </Button>
+                              </Tooltip>
+                              {adm.clinicalCondition === 'DECEASED' ? (
+                                <Chip label="DECEASED" color="error" size="small" sx={{ fontWeight: 800, fontSize: '0.66rem', height: 24 }} />
+                              ) : canDeclareDeceased ? (
+                                <Tooltip title="Declare Clinical Death & Transfer to Hospital Mortuary">
+                                  <Button
+                                    size="small"
+                                    fullWidth
+                                    variant="outlined"
+                                    color="error"
+                                    onClick={(e) => { e.stopPropagation(); handleOpenDeceasedModal(adm); }}
+                                    sx={{
+                                      textTransform: 'none',
+                                      borderRadius: 1.5,
+                                      fontWeight: 700,
+                                      fontSize: '0.68rem',
+                                      py: 0.3,
+                                      px: 0.75,
+                                      minWidth: 0,
+                                      whiteSpace: 'nowrap',
+                                      borderColor: alpha('#ef4444', 0.45),
+                                      '&:hover': { bgcolor: alpha('#ef4444', 0.08) },
+                                    }}
+                                  >
+                                    Deceased
+                                  </Button>
+                                </Tooltip>
+                              ) : null}
+                            </Stack>
                           </Stack>
                         </TableCell>
                       </TableRow>
@@ -3904,73 +4200,160 @@ const IPD = () => {
                 </Box>
               )}
 
-              {/* Patient Profile Bar & Condition Switcher */}
-              <Box sx={{ p: 2, bgcolor: alpha('#3b5bdb', 0.03), borderBottom: '1px solid', borderColor: 'divider' }}>
-                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Stack direction="row" spacing={1} alignItems="center">
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      color="primary"
-                      startIcon={<CalendarMonth sx={{ fontSize: 14 }} />}
-                      sx={{ textTransform: 'none', py: 0.3, px: 1.2, fontSize: '0.725rem', borderRadius: 1.5, fontWeight: 700 }}
-                      onClick={() => setOpenApptModal(true)}
-                    >
-                      Book Next Appointment
-                    </Button>
+              {/* Patient Profile Bar & Condition Switcher (Clean 2-Row Responsive Toolbar) */}
+              <Box sx={{ px: 2, py: 1.5, bgcolor: alpha('#3b5bdb', 0.03), borderBottom: '1px solid', borderColor: 'divider' }}>
+                <Stack spacing={1.25}>
+                  {/* Row 1: Clinical Condition + Primary Disposition Actions */}
+                  <Stack direction="row" spacing={1} justifyContent="space-between" alignItems="center" flexWrap="wrap" useFlexGap>
+                    <FormControl size="small" sx={{ minWidth: 135 }}>
+                      <Select
+                        value={selectedAdm.clinicalCondition || 'STABLE'}
+                        onChange={e => handleUpdateCondition(e.target.value)}
+                        disabled={updatingCondition}
+                        sx={{ borderRadius: 2, bgcolor: 'background.paper', fontSize: '0.75rem', fontWeight: 700, '& .MuiSelect-select': { py: 0.65 } }}
+                        renderValue={(v) => (
+                          <Chip label={CONDITION_CONFIG[v]?.label || v} color={CONDITION_CONFIG[v]?.color || 'default'} size="small" sx={{ fontWeight: 800, height: 22 }} />
+                        )}
+                      >
+                        {Object.entries(CONDITION_CONFIG).map(([k, v]) => (
+                          <MenuItem key={k} value={k}><Chip label={v.label} color={v.color} size="small" sx={{ fontWeight: 800 }} /></MenuItem>
+                        ))}
+                      </Select>
+                    </FormControl>
 
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      color="secondary"
-                      startIcon={<History sx={{ fontSize: 14 }} />}
-                      onClick={handleImportPreviousHistory}
-                      sx={{ textTransform: 'none', py: 0.3, px: 1.2, fontSize: '0.725rem', borderRadius: 1.5, fontWeight: 700 }}
-                    >
-                      Import Previous History
-                    </Button>
+                    {selectedAdm.clinicalCondition !== 'DECEASED' && (
+                      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          color="success"
+                          startIcon={<CheckCircle sx={{ fontSize: 15 }} />}
+                          onClick={handleOpenDischargeModal}
+                          sx={{
+                            borderRadius: 2,
+                            fontWeight: 800,
+                            textTransform: 'none',
+                            fontSize: '0.76rem',
+                            py: 0.55,
+                            px: 1.75,
+                            whiteSpace: 'nowrap',
+                            bgcolor: '#059669',
+                            '&:hover': { bgcolor: '#047857' },
+                          }}
+                        >
+                          Discharge
+                        </Button>
+                        {canDeclareDeceased && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="error"
+                            onClick={() => handleOpenDeceasedModal(selectedAdm)}
+                            sx={{
+                              borderRadius: 2,
+                              fontWeight: 800,
+                              textTransform: 'none',
+                              fontSize: '0.76rem',
+                              py: 0.55,
+                              px: 1.5,
+                              whiteSpace: 'nowrap',
+                              bgcolor: '#fff',
+                              borderColor: alpha('#ef4444', 0.5),
+                              '&:hover': { bgcolor: alpha('#ef4444', 0.08) },
+                            }}
+                          >
+                            Declare Deceased
+                          </Button>
+                        )}
+                      </Stack>
+                    )}
                   </Stack>
 
-                  {/* Clinical Condition Switcher */}
-                  <FormControl size="small" sx={{ minWidth: 130 }}>
-                    <Select
-                      value={selectedAdm.clinicalCondition || 'STABLE'}
-                      onChange={e => handleUpdateCondition(e.target.value)}
-                      disabled={updatingCondition}
-                      sx={{ borderRadius: 2, bgcolor: 'background.paper', fontSize: '0.75rem', fontWeight: 700 }}
-                      renderValue={(v) => (
-                        <Chip label={CONDITION_CONFIG[v]?.label || v} color={CONDITION_CONFIG[v]?.color || 'default'} size="small" sx={{ fontWeight: 800 }} />
-                      )}
-                    >
-                      {Object.entries(CONDITION_CONFIG).map(([k, v]) => (
-                        <MenuItem key={k} value={k}><Chip label={v.label} color={v.color} size="small" sx={{ fontWeight: 800 }} /></MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
-
-                  {selectedAdm.clinicalCondition !== 'DECEASED' && (
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      color="error"
-                      onClick={() => handleOpenDeceasedModal(selectedAdm)}
-                      sx={{ borderRadius: 2, fontWeight: 800, textTransform: 'none', fontSize: '0.75rem', py: 0.5, borderColor: alpha('#ef4444', 0.5), '&:hover': { bgcolor: alpha('#ef4444', 0.08) } }}
-                    >
-                      Declare Deceased
-                    </Button>
-                  )}
-                </Box>
+                  {/* Row 2: Appointments, Specialist Clinic Referral & History Import */}
+                  <Grid container spacing={1}>
+                    <Grid item xs={12} sm={4}>
+                      <Button
+                        fullWidth
+                        size="small"
+                        variant="outlined"
+                        color="primary"
+                        startIcon={<CalendarMonth sx={{ fontSize: 15 }} />}
+                        sx={{ textTransform: 'none', py: 0.55, px: 1, fontSize: '0.74rem', borderRadius: 2, fontWeight: 700, whiteSpace: 'nowrap', bgcolor: '#fff' }}
+                        onClick={() => setOpenApptModal(true)}
+                        disabled={isSelectedPatientDeceased}
+                      >
+                        Book Appointment
+                      </Button>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <Button
+                        fullWidth
+                        size="small"
+                        variant="contained"
+                        startIcon={<CalendarMonth sx={{ fontSize: 15 }} />}
+                        disabled={isSelectedPatientDeceased}
+                        sx={{ textTransform: 'none', py: 0.55, px: 1, fontSize: '0.74rem', borderRadius: 2, fontWeight: 800, whiteSpace: 'nowrap', bgcolor: '#1e3a8a', '&:hover': { bgcolor: '#1e40af' } }}
+                        onClick={() => {
+                          setSpecialistReferralPatient({
+                            id: selectedAdm.patient?.id || selectedAdm.patientId || '',
+                            mrn: selectedAdm.patient?.patientNumber || '',
+                            name: `${selectedAdm.patient?.firstName || ''} ${selectedAdm.patient?.lastName || ''}`.trim() || 'Inpatient',
+                            diagnosis: selectedAdm.diagnosis || soapAssessments?.join(', ') || '',
+                            soapSummary: [soapSubj, soapObj, soapPlan].filter(Boolean).join('\n'),
+                            sourceUnit: selectedAdm.bed?.ward?.name || 'Inpatient Ward',
+                          });
+                          setSpecialistReferralOpen(true);
+                        }}
+                      >
+                        Specialist Clinic
+                      </Button>
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <Button
+                        fullWidth
+                        size="small"
+                        variant="outlined"
+                        color="secondary"
+                        startIcon={<History sx={{ fontSize: 15 }} />}
+                        onClick={handleImportPreviousHistory}
+                        sx={{ textTransform: 'none', py: 0.55, px: 1, fontSize: '0.74rem', borderRadius: 2, fontWeight: 700, whiteSpace: 'nowrap', bgcolor: '#fff' }}
+                      >
+                        Import History
+                      </Button>
+                    </Grid>
+                  </Grid>
+                </Stack>
               </Box>
 
               {/* Workspace Navigation Tabs */}
               <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
-                <Tabs value={activeTab} onChange={(_, v) => setActiveTab(v)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 46 }}>
+                {isSelectedPatientDeceased && (
+                  <Alert
+                    severity="error"
+                    sx={{ mx: 2, my: 1.5, borderRadius: 2, fontWeight: 700 }}
+                    action={
+                      <Button
+                        size="small"
+                        color="inherit"
+                        variant="outlined"
+                        onClick={() => navigate('/death-certificates')}
+                        sx={{ fontWeight: 800, textTransform: 'none', whiteSpace: 'nowrap' }}
+                      >
+                        Death Certificate (MCCD) →
+                      </Button>
+                    }
+                  >
+                    ⛔ PATIENT DECLARED DECEASED — Prescriptions, Lab Orders, Radiology Scans, Appointments &amp; Ward Transfers are permanently locked.
+                  </Alert>
+                )}
+
+                <Tabs value={isSelectedPatientDeceased ? 0 : activeTab} onChange={(_, v) => { if (!isSelectedPatientDeceased) setActiveTab(v); }} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 46 }}>
                   <Tab icon={<MonitorHeart sx={{ fontSize: 18 }} />} label="Overview" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
-                  <Tab icon={<Notes sx={{ fontSize: 18 }} />} label="Ward SOAP Note" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
-                  <Tab icon={<LocalPharmacy sx={{ fontSize: 18 }} />} label="Prescriptions & Stock" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
-                  <Tab icon={<Science sx={{ fontSize: 18 }} />} label="Lab Orders & Availability" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
-                  <Tab icon={<PersonalVideo sx={{ fontSize: 18 }} />} label="Radiology & PACS Scans" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
-                  <Tab icon={<TransferWithinAStation sx={{ fontSize: 18 }} />} label="Ward Transfer" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
+                  <Tab disabled={isSelectedPatientDeceased} icon={<Notes sx={{ fontSize: 18 }} />} label="Ward SOAP Note" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
+                  <Tab disabled={isSelectedPatientDeceased} icon={<LocalPharmacy sx={{ fontSize: 18 }} />} label="Prescriptions & Stock" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
+                  <Tab disabled={isSelectedPatientDeceased} icon={<Science sx={{ fontSize: 18 }} />} label="Lab Orders & Availability" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
+                  <Tab disabled={isSelectedPatientDeceased} icon={<PersonalVideo sx={{ fontSize: 18 }} />} label="Radiology & PACS Scans" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
+                  <Tab disabled={isSelectedPatientDeceased} icon={<TransferWithinAStation sx={{ fontSize: 18 }} />} label="Ward Transfer" iconPosition="start" sx={{ minHeight: 46, fontWeight: 700, fontSize: '0.8rem' }} />
                 </Tabs>
               </Box>
 
@@ -4509,6 +4892,24 @@ const IPD = () => {
                           <Button
                             size="small"
                             variant="contained"
+                            color="success"
+                            onClick={handleOpenDischargeModal}
+                            startIcon={<CheckCircle />}
+                            sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 800, py: 0.4, bgcolor: '#059669', '&:hover': { bgcolor: '#047857' } }}
+                          >
+                            Discharge Patient
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            onClick={() => setNursingProcOrderOpen(true)}
+                            sx={{ textTransform: 'none', borderRadius: 1.5, fontWeight: 800, py: 0.4, bgcolor: '#0f766e', '&:hover': { bgcolor: '#0d9488' } }}
+                          >
+                            🫁 Order Oxygen / Procedure
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="contained"
                             color="secondary"
                             onClick={() => handleOpenTransferModal(selectedAdm)}
                             startIcon={<SwapHoriz />}
@@ -4950,422 +5351,422 @@ const IPD = () => {
                             {' — Click "Add & Edit Dosing" to prescribe.'}
                           </Typography>
 
-                      {aiLoadingMeds ? (
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 2, justifyContent: 'center' }}>
-                          <CircularProgress size={20} />
-                          <Typography variant="caption" color="text.secondary">Fetching medication recommendations...</Typography>
-                        </Box>
-                      ) : aiMedRecs.length > 0 ? (
-                        <Grid container spacing={1.5}>
-                          {aiMedRecs.filter((rec: any) => rec?.name).map((rec: any, idx: number) => {
-                            const stockInfo = getStockStatus(rec.name);
-                            return (
-                              <Grid item xs={12} key={idx}>
-                                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.paper', border: stockInfo.dispQty > 0 ? '1px solid' : '1px dashed', borderColor: stockInfo.dispQty > 0 ? 'success.light' : 'error.light' }}>
-                                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 0.8 }}>
-                                    <Box>
-                                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, flexWrap: 'wrap' }}>
-                                        <Typography variant="subtitle2" fontWeight={800} color="text.primary">
-                                          {rec.name}
-                                        </Typography>
-                                        {rec.brandName && (
-                                          <Chip label={rec.brandName} size="small" variant="outlined" sx={{ fontSize: '0.6rem', height: 16, color: 'text.secondary' }} />
-                                        )}
-                                        {rec.priority && (
+                          {aiLoadingMeds ? (
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 2, justifyContent: 'center' }}>
+                              <CircularProgress size={20} />
+                              <Typography variant="caption" color="text.secondary">Fetching medication recommendations...</Typography>
+                            </Box>
+                          ) : aiMedRecs.length > 0 ? (
+                            <Grid container spacing={1.5}>
+                              {aiMedRecs.filter((rec: any) => rec?.name).map((rec: any, idx: number) => {
+                                const stockInfo = getStockStatus(rec.name);
+                                return (
+                                  <Grid item xs={12} key={idx}>
+                                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.paper', border: stockInfo.dispQty > 0 ? '1px solid' : '1px dashed', borderColor: stockInfo.dispQty > 0 ? 'success.light' : 'error.light' }}>
+                                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 0.8 }}>
+                                        <Box>
+                                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8, flexWrap: 'wrap' }}>
+                                            <Typography variant="subtitle2" fontWeight={800} color="text.primary">
+                                              {rec.name}
+                                            </Typography>
+                                            {rec.brandName && (
+                                              <Chip label={rec.brandName} size="small" variant="outlined" sx={{ fontSize: '0.6rem', height: 16, color: 'text.secondary' }} />
+                                            )}
+                                            {rec.priority && (
+                                              <Chip
+                                                label={rec.priority}
+                                                size="small"
+                                                color={rec.priority === 'FIRST-LINE' ? 'primary' : rec.priority === 'ADJUNCT' ? 'info' : 'default'}
+                                                sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
+                                              />
+                                            )}
+                                            {rec.dosingBasis && (
+                                              <Chip
+                                                label={rec.dosingBasis}
+                                                size="small"
+                                                color="secondary"
+                                                variant="outlined"
+                                                sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
+                                              />
+                                            )}
+                                          </Box>
+                                          <Typography variant="caption" color="text.secondary">
+                                            Suggested: {rec.dose || '1 tab'} · {rec.frequency || 'TDS'} · {rec.duration || '5 Days'} · {rec.route || 'Oral'}
+                                            {rec.quantityPrescribed ? ` (Qty: ${rec.quantityPrescribed})` : ''}
+                                          </Typography>
+                                        </Box>
+
+                                        {/* Real-time Stock Check Badge */}
+                                        {stockInfo.dispQty > 0 ? (
                                           <Chip
-                                            label={rec.priority}
+                                            icon={<Check sx={{ fontSize: '12px !important' }} />}
+                                            label={`DISPENSARY: ${stockInfo.dispQty} left | STORE: ${stockInfo.storeQty}`}
+                                            color="success"
                                             size="small"
-                                            color={rec.priority === 'FIRST-LINE' ? 'primary' : rec.priority === 'ADJUNCT' ? 'info' : 'default'}
-                                            sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
+                                            sx={{ fontWeight: 800, fontSize: '0.65rem' }}
                                           />
-                                        )}
-                                        {rec.dosingBasis && (
+                                        ) : stockInfo.storeQty > 0 ? (
                                           <Chip
-                                            label={rec.dosingBasis}
+                                            icon={<Warning sx={{ fontSize: '12px !important' }} />}
+                                            label={`OUT OF STOCK IN DISPENSARY (Central Store: ${stockInfo.storeQty})`}
+                                            color="warning"
                                             size="small"
-                                            color="secondary"
-                                            variant="outlined"
-                                            sx={{ fontSize: '0.6rem', height: 16, fontWeight: 700 }}
+                                            sx={{ fontWeight: 800, fontSize: '0.65rem' }}
+                                          />
+                                        ) : (
+                                          <Chip
+                                            icon={<Warning sx={{ fontSize: '12px !important' }} />}
+                                            label="OUT OF STOCK (External Purchase)"
+                                            color="error"
+                                            size="small"
+                                            sx={{ fontWeight: 800, fontSize: '0.65rem' }}
                                           />
                                         )}
                                       </Box>
-                                      <Typography variant="caption" color="text.secondary">
-                                        Suggested: {rec.dose || '1 tab'} · {rec.frequency || 'TDS'} · {rec.duration || '5 Days'} · {rec.route || 'Oral'}
-                                        {rec.quantityPrescribed ? ` (Qty: ${rec.quantityPrescribed})` : ''}
+
+                                      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1, fontStyle: 'italic' }}>
+                                        Rationale: {rec.rationale || rec.rational || 'First-line protocol for diagnosis'}
                                       </Typography>
-                                    </Box>
 
-                                    {/* Real-time Stock Check Badge */}
-                                    {stockInfo.dispQty > 0 ? (
-                                      <Chip
-                                        icon={<Check sx={{ fontSize: '12px !important' }} />}
-                                        label={`DISPENSARY: ${stockInfo.dispQty} left | STORE: ${stockInfo.storeQty}`}
-                                        color="success"
+                                      <Button
                                         size="small"
-                                        sx={{ fontWeight: 800, fontSize: '0.65rem' }}
-                                      />
-                                    ) : stockInfo.storeQty > 0 ? (
-                                      <Chip
-                                        icon={<Warning sx={{ fontSize: '12px !important' }} />}
-                                        label={`OUT OF STOCK IN DISPENSARY (Central Store: ${stockInfo.storeQty})`}
-                                        color="warning"
-                                        size="small"
-                                        sx={{ fontWeight: 800, fontSize: '0.65rem' }}
-                                      />
-                                    ) : (
-                                      <Chip
-                                        icon={<Warning sx={{ fontSize: '12px !important' }} />}
-                                        label="OUT OF STOCK (External Purchase)"
-                                        color="error"
-                                        size="small"
-                                        sx={{ fontWeight: 800, fontSize: '0.65rem' }}
-                                      />
-                                    )}
-                                  </Box>
-
-                                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1, fontStyle: 'italic' }}>
-                                    Rationale: {rec.rationale || rec.rational || 'First-line protocol for diagnosis'}
-                                  </Typography>
-
-                                  <Button
-                                    size="small"
-                                    variant={stockInfo.inStock ? "contained" : "outlined"}
-                                    color={stockInfo.inStock ? "primary" : "warning"}
-                                    startIcon={<Add />}
-                                    onClick={() => handleAddMedicationToCart(rec)}
-                                    sx={{ textTransform: 'none', py: 0.2, px: 1.5, fontSize: '0.725rem', borderRadius: 1.5, fontWeight: 700 }}
-                                  >
-                                    {stockInfo.inStock ? "Add & Edit Dosing" : "Add (Outside Purchase)"}
-                                  </Button>
-                                </Paper>
-                              </Grid>
-                            );
-                          })}
-                        </Grid>
-                      ) : (
-                        <Box sx={{ textAlign: 'center', py: 2 }}>
-                          <Typography variant="body2" color="text.secondary">No medication recommendations for this ICD-10 code.</Typography>
-                          <Button
-                            size="small"
-                            startIcon={<Refresh />}
-                            onClick={() => runSmartRecommenders(soapAssessment || selectedAdm?.icd10 || 'B50.9', selectedAdm?.diagnosis || '')}
-                            sx={{ mt: 1, textTransform: 'none', fontWeight: 600 }}
-                          >
-                            Retry Recommendations
-                          </Button>
-                        </Box>
-                      )}
-                    </Box>}
-
-                    {/* Manual Inpatient Prescription Form */}
-                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <Typography variant="subtitle2" fontWeight={800}>Manual Inpatient Medication Entry</Typography>
-                      <Chip label={`${pharmacyCatalog.length} Medications Available`} size="small" variant="outlined" sx={{ fontSize: '0.65rem' }} />
-                    </Box>
-                    <Autocomplete
-                      fullWidth
-                      size="small"
-                      options={pharmacyCatalog}
-                      getOptionLabel={(option: any) => typeof option === 'string' ? option : `${option.name || option.genericName} (${option.category || 'Ward Stock'})`}
-                      value={pharmacyCatalog.find((m: any) => m.id === selectedMedId) || null}
-                      onChange={(_, newValue: any) => {
-                        if (!newValue) {
-                          setSelectedMedId('');
-                          return;
-                        }
-                        setSelectedMedId(newValue.id || newValue.name);
-                        handleAutoSelectMedicationDefaults(newValue);
-                      }}
-                      renderInput={(params) => (
-                        <TextField
-                          {...params}
-                          label="Select Medication / Fluid from Pharmacy Stock & Data Dictionary"
-                          placeholder="Search IV fluids, antibiotics, analgesics, etc..."
-                          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                        />
-                      )}
-                      renderOption={(props, option: any) => {
-                        const batches = option.batches || [];
-                        const dispStock = option.dispensaryStock !== undefined ? Number(option.dispensaryStock) : batches
-                          .filter((b: any) => b.warehouse?.code === 'DISP-MAIN' || b.warehouse?.name?.toLowerCase().includes('dispensary'))
-                          .reduce((sum: number, b: any) => sum + (b.currentQuantity || 0), 0);
-
-                        const storeStock = option.centralStoreStock !== undefined ? Number(option.centralStoreStock) : batches
-                          .filter((b: any) => b.warehouse?.code === 'WH-MAIN' || b.warehouse?.name?.toLowerCase().includes('central') || b.warehouse?.name?.toLowerCase().includes('warehouse') || b.warehouse?.name?.toLowerCase().includes('store'))
-                          .reduce((sum: number, b: any) => sum + (b.currentQuantity || 0), 0);
-
-                        return (
-                          <Box component="li" {...props} key={option.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 1, px: 1.5, borderBottom: '1px dotted rgba(0,0,0,0.06)' }}>
-                            <Box sx={{ pr: 1 }}>
-                              <Typography variant="body2" fontWeight={700}>{option.name}</Typography>
-                              <Typography variant="caption" color="text.secondary">
-                                {option.genericName ? `Generic: ${option.genericName} · ` : ''}{option.category || 'Ward Drug'} · Route: {option.route || 'Oral'}
-                              </Typography>
+                                        variant={stockInfo.inStock ? "contained" : "outlined"}
+                                        color={stockInfo.inStock ? "primary" : "warning"}
+                                        startIcon={<Add />}
+                                        onClick={() => handleAddMedicationToCart(rec)}
+                                        sx={{ textTransform: 'none', py: 0.2, px: 1.5, fontSize: '0.725rem', borderRadius: 1.5, fontWeight: 700 }}
+                                      >
+                                        {stockInfo.inStock ? "Add & Edit Dosing" : "Add (Outside Purchase)"}
+                                      </Button>
+                                    </Paper>
+                                  </Grid>
+                                );
+                              })}
+                            </Grid>
+                          ) : (
+                            <Box sx={{ textAlign: 'center', py: 2 }}>
+                              <Typography variant="body2" color="text.secondary">No medication recommendations for this ICD-10 code.</Typography>
+                              <Button
+                                size="small"
+                                startIcon={<Refresh />}
+                                onClick={() => runSmartRecommenders(soapAssessment || selectedAdm?.icd10 || 'B50.9', selectedAdm?.diagnosis || '')}
+                                sx={{ mt: 1, textTransform: 'none', fontWeight: 600 }}
+                              >
+                                Retry Recommendations
+                              </Button>
                             </Box>
-                            {dispStock > 0 ? (
-                              <Chip
-                                label={`DISPENSARY: ${dispStock} left | STORE: ${storeStock}`}
-                                color="success"
-                                size="small"
-                                sx={{ fontSize: '0.6rem', height: 20, fontWeight: 800 }}
-                              />
-                            ) : storeStock > 0 ? (
-                              <Chip
-                                label={`OUT OF STOCK IN DISPENSARY (Central Store: ${storeStock})`}
-                                color="warning"
-                                size="small"
-                                sx={{ fontSize: '0.6rem', height: 20, fontWeight: 800 }}
-                              />
-                            ) : (
-                              <Chip
-                                label={option.isPharmacyItem ? 'OUT OF STOCK (External)' : 'EXTERNAL PURCHASE'}
-                                color={option.isPharmacyItem ? 'error' : 'warning'}
-                                size="small"
-                                variant="outlined"
-                                sx={{ fontSize: '0.6rem', height: 20, fontWeight: 800 }}
-                              />
-                            )}
-                          </Box>
-                        );
-                      }}
-                    />
+                          )}
+                        </Box>}
 
-                    {/* Editable Dosage Parameters for Manual Entry */}
-                    <Grid container spacing={1.5}>
-                      <Grid item xs={6} sm={3}>
-                        <TextField label="Dose" select fullWidth size="small" value={medDose} onChange={e => setMedDose(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
-                          {DOSE_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
-                        </TextField>
-                      </Grid>
-                      <Grid item xs={6} sm={3}>
-                        <TextField label="Frequency" select fullWidth size="small" value={medFreq} onChange={e => setMedFreq(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
-                          {FREQ_OPTIONS.map(f => <MenuItem key={f} value={f}>{f}</MenuItem>)}
-                        </TextField>
-                      </Grid>
-                      <Grid item xs={6} sm={3}>
-                        <TextField label="Duration" select fullWidth size="small" value={medDuration} onChange={e => setMedDuration(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
-                          {DURATION_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
-                        </TextField>
-                      </Grid>
-                      <Grid item xs={6} sm={3}>
-                        <TextField label="Route" select fullWidth size="small" value={medRoute} onChange={e => setMedRoute(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
-                          {ROUTE_OPTIONS.map(r => <MenuItem key={r} value={r}>{r}</MenuItem>)}
-                        </TextField>
-                      </Grid>
-                      <Grid item xs={12}>
-                        <TextField
-                          label="Brand Name (Optional — Display alongside Canonical Generic Name)"
-                          placeholder="e.g. Rocephin, Augmentin, Emzor Paracetamol (Data Dictionary generic name is still saved for FHIR interoperability)"
+                        {/* Manual Inpatient Prescription Form */}
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <Typography variant="subtitle2" fontWeight={800}>Manual Inpatient Medication Entry</Typography>
+                          <Chip label={`${pharmacyCatalog.length} Medications Available`} size="small" variant="outlined" sx={{ fontSize: '0.65rem' }} />
+                        </Box>
+                        <Autocomplete
                           fullWidth
                           size="small"
-                          value={medBrandName}
-                          onChange={e => setMedBrandName(e.target.value)}
-                          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                        />
-                      </Grid>
-                    </Grid>
+                          options={pharmacyCatalog}
+                          getOptionLabel={(option: any) => typeof option === 'string' ? option : `${option.name || option.genericName} (${option.category || 'Ward Stock'})`}
+                          value={pharmacyCatalog.find((m: any) => m.id === selectedMedId) || null}
+                          onChange={(_, newValue: any) => {
+                            if (!newValue) {
+                              setSelectedMedId('');
+                              return;
+                            }
+                            setSelectedMedId(newValue.id || newValue.name);
+                            handleAutoSelectMedicationDefaults(newValue);
+                          }}
+                          renderInput={(params) => (
+                            <TextField
+                              {...params}
+                              label="Select Medication / Fluid from Pharmacy Stock & Data Dictionary"
+                              placeholder="Search IV fluids, antibiotics, analgesics, etc..."
+                              sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                            />
+                          )}
+                          renderOption={(props, option: any) => {
+                            const batches = option.batches || [];
+                            const dispStock = option.dispensaryStock !== undefined ? Number(option.dispensaryStock) : batches
+                              .filter((b: any) => b.warehouse?.code === 'DISP-MAIN' || b.warehouse?.name?.toLowerCase().includes('dispensary'))
+                              .reduce((sum: number, b: any) => sum + (b.currentQuantity || 0), 0);
 
-                    <Button
-                      variant="outlined"
-                      onClick={handleManualAddMed}
-                      disabled={!selectedMedId}
-                      startIcon={<Add />}
-                      sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
-                    >
-                      Add Custom Medication to Order
-                    </Button>
+                            const storeStock = option.centralStoreStock !== undefined ? Number(option.centralStoreStock) : batches
+                              .filter((b: any) => b.warehouse?.code === 'WH-MAIN' || b.warehouse?.name?.toLowerCase().includes('central') || b.warehouse?.name?.toLowerCase().includes('warehouse') || b.warehouse?.name?.toLowerCase().includes('store'))
+                              .reduce((sum: number, b: any) => sum + (b.currentQuantity || 0), 0);
 
-                    {/* Inpatient Prescription Cart with Inline Dosing Edit */}
-                    {presCart.length > 0 && (
-                      <Card variant="outlined" sx={{ borderRadius: 2.5, borderColor: 'primary.main', bgcolor: alpha('#3b5bdb', 0.02) }}>
-                        <CardContent sx={{ p: 2 }}>
-                          <Typography variant="subtitle2" fontWeight={800} mb={1.5} color="primary">
-                            Selected Ward Prescription Cart ({presCart.length} Items)
-                          </Typography>
-                          {presCart.map((item, i) => (
-                            <Paper key={i} variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2, bgcolor: 'background.paper' }}>
-                              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
-                                <Box>
-                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                                    <Typography variant="subtitle2" fontWeight={800}>{item.name}</Typography>
-                                    {item.inStock ? (
-                                      <Chip label="In Stock" color="success" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
-                                    ) : (
-                                      <Chip label="Out of Stock" color="error" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
-                                    )}
-                                    {item.type && <Chip label={item.type} variant="outlined" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />}
-                                  </Box>
+                            return (
+                              <Box component="li" {...props} key={option.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 1, px: 1.5, borderBottom: '1px dotted rgba(0,0,0,0.06)' }}>
+                                <Box sx={{ pr: 1 }}>
+                                  <Typography variant="body2" fontWeight={700}>{option.name}</Typography>
+                                  <Typography variant="caption" color="text.secondary">
+                                    {option.genericName ? `Generic: ${option.genericName} · ` : ''}{option.category || 'Ward Drug'} · Route: {option.route || 'Oral'}
+                                  </Typography>
                                 </Box>
-                                <IconButton size="small" color="error" onClick={() => setPresCart(prev => prev.filter((_, idx) => idx !== i))}>
-                                  <Delete fontSize="small" />
-                                </IconButton>
-                              </Box>
-                              {/* Inline Dosing Editors */}
-                              <Grid container spacing={1}>
-                                <Grid item xs={6} sm={3}>
-                                  <TextField
-                                    label="Dose" select fullWidth size="small" value={item.dose}
-                                    onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, dose: e.target.value } : p))}
-                                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
-                                  >
-                                    {DOSE_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
-                                  </TextField>
-                                </Grid>
-                                <Grid item xs={6} sm={3}>
-                                  <TextField
-                                    label="Frequency" select fullWidth size="small" value={item.frequency}
-                                    onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, frequency: e.target.value } : p))}
-                                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
-                                  >
-                                    {FREQ_OPTIONS.map(f => <MenuItem key={f} value={f}>{f}</MenuItem>)}
-                                  </TextField>
-                                </Grid>
-                                <Grid item xs={6} sm={3}>
-                                  <TextField
-                                    label="Duration" select fullWidth size="small" value={item.duration}
-                                    onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, duration: e.target.value } : p))}
-                                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
-                                  >
-                                    {DURATION_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
-                                  </TextField>
-                                </Grid>
-                                <Grid item xs={6} sm={3}>
-                                  <TextField
-                                    label="Route" select fullWidth size="small" value={item.route}
-                                    onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, route: e.target.value } : p))}
-                                    sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
-                                  >
-                                    {ROUTE_OPTIONS.map(r => <MenuItem key={r} value={r}>{r}</MenuItem>)}
-                                  </TextField>
-                                </Grid>
-                              </Grid>
-                              {item.rational && (
-                                <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block', fontStyle: 'italic' }}>
-                                  Rationale: {item.rational}
-                                </Typography>
-                              )}
-                            </Paper>
-                          ))}
-
-                          <Button
-                            fullWidth
-                            variant="contained"
-                            color="primary"
-                            onClick={handleSubmitPrescription}
-                            disabled={prescribing}
-                            startIcon={prescribing ? <CircularProgress size={18} /> : <LocalPharmacy />}
-                            sx={{ mt: 1.5, py: 1.2, fontWeight: 800, borderRadius: 2 }}
-                          >
-                            Submit Prescription Order to Pharmacy Dispensary
-                          </Button>
-                        </CardContent>
-                      </Card>
-                    )}
-                    {/* ── Saved & Active Prescribed Medications List for Patient ── */}
-                    <Card variant="outlined" sx={{ borderRadius: 2.5, mt: 1 }}>
-                      <CardContent sx={{ p: 2 }}>
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <LocalPharmacy color="primary" fontSize="small" />
-                            <Typography variant="subtitle2" fontWeight={800} color="primary.main">
-                              Prescribed Inpatient Medications ({patientPrescriptions.flatMap((rx: any) => rx.items || []).length} Active Orders)
-                            </Typography>
-                          </Box>
-                          <Button
-                            size="small"
-                            variant="text"
-                            startIcon={<Refresh fontSize="small" />}
-                            onClick={() => selectedAdm && loadPatientData(selectedAdm)}
-                            sx={{ textTransform: 'none', py: 0, fontSize: '0.75rem' }}
-                          >
-                            Refresh Orders
-                          </Button>
-                        </Box>
-
-                        {patientPrescriptions.length === 0 || patientPrescriptions.flatMap((rx: any) => rx.items || []).length === 0 ? (
-                          <Alert severity="info" sx={{ borderRadius: 2 }}>
-                            No active prescription orders on file for this inpatient. Use the form above to prescribe medications.
-                          </Alert>
-                        ) : (
-                          <Stack spacing={1.5}>
-                            {patientPrescriptions.flatMap((rx: any) =>
-                              (rx.items || []).map((it: any, idx: number) => {
-                                const isExtAdmin = it.status === 'DISPENSED_EXTERNAL';
-                                const isExt = Boolean(it.isExternalPurchase === true || it.isExternal === true || it.status === 'OUT_OF_STOCK_EXTERNAL' || it.medication?.itemCode === 'EXT-PURCHASE-MED' || it.medication?.genericName === 'External Purchase Medication' || it.clinicalIndication?.toLowerCase().startsWith('external purchase:'));
-                                // Resolve the real medication name for any item type
-                                const rawName = (() => {
-                                  if (it.clinicalIndication?.toLowerCase().startsWith('external purchase:')) {
-                                    return it.clinicalIndication.replace(/^external purchase:\s*/i, '').trim();
-                                  }
-                                  if (it.medication && it.medication.genericName !== 'External Purchase Medication') {
-                                    return it.medication.brandName
-                                      ? `${it.medication.genericName} (${it.medication.brandName})`
-                                      : it.medication.genericName;
-                                  }
-                                  return (it.name || 'Prescribed Drug').trim();
-                                })();
-                                const medName = isExt ? `${rawName} (External Purchase - Out of Stock)` : rawName;
-                                return (
-                                  <Paper
-                                    key={`${rx.id}-${idx}`}
+                                {dispStock > 0 ? (
+                                  <Chip
+                                    label={`DISPENSARY: ${dispStock} left | STORE: ${storeStock}`}
+                                    color="success"
+                                    size="small"
+                                    sx={{ fontSize: '0.6rem', height: 20, fontWeight: 800 }}
+                                  />
+                                ) : storeStock > 0 ? (
+                                  <Chip
+                                    label={`OUT OF STOCK IN DISPENSARY (Central Store: ${storeStock})`}
+                                    color="warning"
+                                    size="small"
+                                    sx={{ fontSize: '0.6rem', height: 20, fontWeight: 800 }}
+                                  />
+                                ) : (
+                                  <Chip
+                                    label={option.isPharmacyItem ? 'OUT OF STOCK (External)' : 'EXTERNAL PURCHASE'}
+                                    color={option.isPharmacyItem ? 'error' : 'warning'}
+                                    size="small"
                                     variant="outlined"
-                                    sx={{
-                                      p: 1.5,
-                                      borderRadius: 2,
-                                      bgcolor: isExtAdmin ? '#f0fdf4' : (isExt ? '#fffdf5' : '#f8fafc'),
-                                      border: '1px solid',
-                                      borderColor: isExtAdmin ? '#86efac' : (isExt ? '#fde047' : '#cbd5e1'),
-                                    }}
-                                  >
-                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 0.8 }}>
-                                      <Box>
-                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                                          <Typography variant="subtitle2" fontWeight={800} color="text.primary">
-                                            {medName}
-                                          </Typography>
-                                          {(() => {
-                                            const statusInfo = getMedicationStatusInfo(it, rx, emarLogs);
-                                            return (
-                                              <Chip
-                                                label={statusInfo.label}
-                                                size="small"
-                                                sx={{
-                                                  fontWeight: 800,
-                                                  fontSize: '0.65rem',
-                                                  height: 20,
-                                                  bgcolor: statusInfo.chipBg,
-                                                  color: statusInfo.chipColor,
-                                                  border: '1px solid',
-                                                  borderColor: alpha(statusInfo.chipColor, 0.4),
-                                                }}
-                                              />
-                                            );
-                                          })()}
-                                        </Box>
-                                        <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.3 }}>
-                                          Dose: <strong>{it.dose || '1 tab'}</strong> · Frequency: <strong>{it.frequency || 'TDS'}</strong> · Duration: <strong>{it.duration || '7 Days'}</strong> · Route: <strong>{it.route || 'Oral'}</strong>
-                                        </Typography>
+                                    sx={{ fontSize: '0.6rem', height: 20, fontWeight: 800 }}
+                                  />
+                                )}
+                              </Box>
+                            );
+                          }}
+                        />
+
+                        {/* Editable Dosage Parameters for Manual Entry */}
+                        <Grid container spacing={1.5}>
+                          <Grid item xs={6} sm={3}>
+                            <TextField label="Dose" select fullWidth size="small" value={medDose} onChange={e => setMedDose(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
+                              {DOSE_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
+                            </TextField>
+                          </Grid>
+                          <Grid item xs={6} sm={3}>
+                            <TextField label="Frequency" select fullWidth size="small" value={medFreq} onChange={e => setMedFreq(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
+                              {FREQ_OPTIONS.map(f => <MenuItem key={f} value={f}>{f}</MenuItem>)}
+                            </TextField>
+                          </Grid>
+                          <Grid item xs={6} sm={3}>
+                            <TextField label="Duration" select fullWidth size="small" value={medDuration} onChange={e => setMedDuration(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
+                              {DURATION_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
+                            </TextField>
+                          </Grid>
+                          <Grid item xs={6} sm={3}>
+                            <TextField label="Route" select fullWidth size="small" value={medRoute} onChange={e => setMedRoute(e.target.value)} sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}>
+                              {ROUTE_OPTIONS.map(r => <MenuItem key={r} value={r}>{r}</MenuItem>)}
+                            </TextField>
+                          </Grid>
+                          <Grid item xs={12}>
+                            <TextField
+                              label="Brand Name (Optional — Display alongside Canonical Generic Name)"
+                              placeholder="e.g. Rocephin, Augmentin, Emzor Paracetamol (Data Dictionary generic name is still saved for FHIR interoperability)"
+                              fullWidth
+                              size="small"
+                              value={medBrandName}
+                              onChange={e => setMedBrandName(e.target.value)}
+                              sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                            />
+                          </Grid>
+                        </Grid>
+
+                        <Button
+                          variant="outlined"
+                          onClick={handleManualAddMed}
+                          disabled={!selectedMedId}
+                          startIcon={<Add />}
+                          sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
+                        >
+                          Add Custom Medication to Order
+                        </Button>
+
+                        {/* Inpatient Prescription Cart with Inline Dosing Edit */}
+                        {presCart.length > 0 && (
+                          <Card variant="outlined" sx={{ borderRadius: 2.5, borderColor: 'primary.main', bgcolor: alpha('#3b5bdb', 0.02) }}>
+                            <CardContent sx={{ p: 2 }}>
+                              <Typography variant="subtitle2" fontWeight={800} mb={1.5} color="primary">
+                                Selected Ward Prescription Cart ({presCart.length} Items)
+                              </Typography>
+                              {presCart.map((item, i) => (
+                                <Paper key={i} variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2, bgcolor: 'background.paper' }}>
+                                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 1 }}>
+                                    <Box>
+                                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                        <Typography variant="subtitle2" fontWeight={800}>{item.name}</Typography>
+                                        {item.inStock ? (
+                                          <Chip label="In Stock" color="success" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
+                                        ) : (
+                                          <Chip label="Out of Stock" color="error" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
+                                        )}
+                                        {item.type && <Chip label={item.type} variant="outlined" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />}
                                       </Box>
-                                      <Typography variant="caption" color="primary" fontWeight={700}>
-                                        👨‍⚕️ Prescribed by: {getDoctorAttribution(rx)} · {new Date(rx.orderedAt || rx.createdAt || Date.now()).toLocaleDateString()}
-                                      </Typography>
                                     </Box>
-                                    <Typography variant="caption" color={isExt ? 'warning.dark' : 'text.secondary'} display="block" sx={{ fontStyle: 'italic' }}>
-                                      {isExt
-                                        ? '⚠️ Saved to Patient Clinical Record & eMAR (Patient/Sponsor to purchase from external commercial pharmacy)'
-                                        : `Hospital Invoice Ref: RX-INV-${rx.prescriptionNumber}`}
+                                    <IconButton size="small" color="error" onClick={() => setPresCart(prev => prev.filter((_, idx) => idx !== i))}>
+                                      <Delete fontSize="small" />
+                                    </IconButton>
+                                  </Box>
+                                  {/* Inline Dosing Editors */}
+                                  <Grid container spacing={1}>
+                                    <Grid item xs={6} sm={3}>
+                                      <TextField
+                                        label="Dose" select fullWidth size="small" value={item.dose}
+                                        onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, dose: e.target.value } : p))}
+                                        sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
+                                      >
+                                        {DOSE_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
+                                      </TextField>
+                                    </Grid>
+                                    <Grid item xs={6} sm={3}>
+                                      <TextField
+                                        label="Frequency" select fullWidth size="small" value={item.frequency}
+                                        onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, frequency: e.target.value } : p))}
+                                        sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
+                                      >
+                                        {FREQ_OPTIONS.map(f => <MenuItem key={f} value={f}>{f}</MenuItem>)}
+                                      </TextField>
+                                    </Grid>
+                                    <Grid item xs={6} sm={3}>
+                                      <TextField
+                                        label="Duration" select fullWidth size="small" value={item.duration}
+                                        onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, duration: e.target.value } : p))}
+                                        sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
+                                      >
+                                        {DURATION_OPTIONS.map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
+                                      </TextField>
+                                    </Grid>
+                                    <Grid item xs={6} sm={3}>
+                                      <TextField
+                                        label="Route" select fullWidth size="small" value={item.route}
+                                        onChange={e => setPresCart(prev => prev.map((p, idx) => idx === i ? { ...p, route: e.target.value } : p))}
+                                        sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
+                                      >
+                                        {ROUTE_OPTIONS.map(r => <MenuItem key={r} value={r}>{r}</MenuItem>)}
+                                      </TextField>
+                                    </Grid>
+                                  </Grid>
+                                  {item.rational && (
+                                    <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block', fontStyle: 'italic' }}>
+                                      Rationale: {item.rational}
                                     </Typography>
-                                  </Paper>
-                                );
-                              })
-                            )}
-                          </Stack>
+                                  )}
+                                </Paper>
+                              ))}
+
+                              <Button
+                                fullWidth
+                                variant="contained"
+                                color="primary"
+                                onClick={handleSubmitPrescription}
+                                disabled={prescribing}
+                                startIcon={prescribing ? <CircularProgress size={18} /> : <LocalPharmacy />}
+                                sx={{ mt: 1.5, py: 1.2, fontWeight: 800, borderRadius: 2 }}
+                              >
+                                Submit Prescription Order to Pharmacy Dispensary
+                              </Button>
+                            </CardContent>
+                          </Card>
                         )}
-                      </CardContent>
-                    </Card>
-                  </Stack>
-                  );
-                })()}
+                        {/* ── Saved & Active Prescribed Medications List for Patient ── */}
+                        <Card variant="outlined" sx={{ borderRadius: 2.5, mt: 1 }}>
+                          <CardContent sx={{ p: 2 }}>
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1.5 }}>
+                              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                <LocalPharmacy color="primary" fontSize="small" />
+                                <Typography variant="subtitle2" fontWeight={800} color="primary.main">
+                                  Prescribed Inpatient Medications ({patientPrescriptions.flatMap((rx: any) => rx.items || []).length} Active Orders)
+                                </Typography>
+                              </Box>
+                              <Button
+                                size="small"
+                                variant="text"
+                                startIcon={<Refresh fontSize="small" />}
+                                onClick={() => selectedAdm && loadPatientData(selectedAdm)}
+                                sx={{ textTransform: 'none', py: 0, fontSize: '0.75rem' }}
+                              >
+                                Refresh Orders
+                              </Button>
+                            </Box>
+
+                            {patientPrescriptions.length === 0 || patientPrescriptions.flatMap((rx: any) => rx.items || []).length === 0 ? (
+                              <Alert severity="info" sx={{ borderRadius: 2 }}>
+                                No active prescription orders on file for this inpatient. Use the form above to prescribe medications.
+                              </Alert>
+                            ) : (
+                              <Stack spacing={1.5}>
+                                {patientPrescriptions.flatMap((rx: any) =>
+                                  (rx.items || []).map((it: any, idx: number) => {
+                                    const isExtAdmin = it.status === 'DISPENSED_EXTERNAL';
+                                    const isExt = Boolean(it.isExternalPurchase === true || it.isExternal === true || it.status === 'OUT_OF_STOCK_EXTERNAL' || it.medication?.itemCode === 'EXT-PURCHASE-MED' || it.medication?.genericName === 'External Purchase Medication' || it.clinicalIndication?.toLowerCase().startsWith('external purchase:'));
+                                    // Resolve the real medication name for any item type
+                                    const rawName = (() => {
+                                      if (it.clinicalIndication?.toLowerCase().startsWith('external purchase:')) {
+                                        return it.clinicalIndication.replace(/^external purchase:\s*/i, '').trim();
+                                      }
+                                      if (it.medication && it.medication.genericName !== 'External Purchase Medication') {
+                                        return it.medication.brandName
+                                          ? `${it.medication.genericName} (${it.medication.brandName})`
+                                          : it.medication.genericName;
+                                      }
+                                      return (it.name || 'Prescribed Drug').trim();
+                                    })();
+                                    const medName = isExt ? `${rawName} (External Purchase - Out of Stock)` : rawName;
+                                    return (
+                                      <Paper
+                                        key={`${rx.id}-${idx}`}
+                                        variant="outlined"
+                                        sx={{
+                                          p: 1.5,
+                                          borderRadius: 2,
+                                          bgcolor: isExtAdmin ? '#f0fdf4' : (isExt ? '#fffdf5' : '#f8fafc'),
+                                          border: '1px solid',
+                                          borderColor: isExtAdmin ? '#86efac' : (isExt ? '#fde047' : '#cbd5e1'),
+                                        }}
+                                      >
+                                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 0.8 }}>
+                                          <Box>
+                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                              <Typography variant="subtitle2" fontWeight={800} color="text.primary">
+                                                {medName}
+                                              </Typography>
+                                              {(() => {
+                                                const statusInfo = getMedicationStatusInfo(it, rx, emarLogs);
+                                                return (
+                                                  <Chip
+                                                    label={statusInfo.label}
+                                                    size="small"
+                                                    sx={{
+                                                      fontWeight: 800,
+                                                      fontSize: '0.65rem',
+                                                      height: 20,
+                                                      bgcolor: statusInfo.chipBg,
+                                                      color: statusInfo.chipColor,
+                                                      border: '1px solid',
+                                                      borderColor: alpha(statusInfo.chipColor, 0.4),
+                                                    }}
+                                                  />
+                                                );
+                                              })()}
+                                            </Box>
+                                            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.3 }}>
+                                              Dose: <strong>{it.dose || '1 tab'}</strong> · Frequency: <strong>{it.frequency || 'TDS'}</strong> · Duration: <strong>{it.duration || '7 Days'}</strong> · Route: <strong>{it.route || 'Oral'}</strong>
+                                            </Typography>
+                                          </Box>
+                                          <Typography variant="caption" color="primary" fontWeight={700}>
+                                            👨‍⚕️ Prescribed by: {getDoctorAttribution(rx)} · {new Date(rx.orderedAt || rx.createdAt || Date.now()).toLocaleDateString()}
+                                          </Typography>
+                                        </Box>
+                                        <Typography variant="caption" color={isExt ? 'warning.dark' : 'text.secondary'} display="block" sx={{ fontStyle: 'italic' }}>
+                                          {isExt
+                                            ? '⚠️ Saved to Patient Clinical Record & eMAR (Patient/Sponsor to purchase from external commercial pharmacy)'
+                                            : `Hospital Invoice Ref: RX-INV-${rx.prescriptionNumber}`}
+                                        </Typography>
+                                      </Paper>
+                                    );
+                                  })
+                                )}
+                              </Stack>
+                            )}
+                          </CardContent>
+                        </Card>
+                      </Stack>
+                    );
+                  })()}
                 </TabPanel>
 
                 <TabPanel value={activeTab} index={3}>
@@ -5409,190 +5810,190 @@ const IPD = () => {
                             Recommended for ICD-10: <strong>{effectiveAssessments.join(', ')}</strong>. Checks real-time lab capability.
                           </Typography>
 
-                      {aiLoadingLabs ? (
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 2, justifyContent: 'center' }}>
-                          <CircularProgress size={20} />
-                          <Typography variant="caption" color="text.secondary">Fetching lab recommendations...</Typography>
-                        </Box>
-                      ) : aiLabRecs.length > 0 ? (
-                        <Grid container spacing={1.5}>
-                          {aiLabRecs.filter((testRec: any) => testRec?.name).map((testRec: any, idx: number) => {
-                            const labInfo = getLabStatus(testRec.name);
-                            return (
-                              <Grid item xs={12} key={idx}>
-                                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.paper' }}>
-                                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 0.8 }}>
-                                    <Box>
-                                      <Typography variant="subtitle2" fontWeight={800} color="text.primary">
-                                        {testRec.name}
+                          {aiLoadingLabs ? (
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 2, justifyContent: 'center' }}>
+                              <CircularProgress size={20} />
+                              <Typography variant="caption" color="text.secondary">Fetching lab recommendations...</Typography>
+                            </Box>
+                          ) : aiLabRecs.length > 0 ? (
+                            <Grid container spacing={1.5}>
+                              {aiLabRecs.filter((testRec: any) => testRec?.name).map((testRec: any, idx: number) => {
+                                const labInfo = getLabStatus(testRec.name);
+                                return (
+                                  <Grid item xs={12} key={idx}>
+                                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'background.paper' }}>
+                                      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 0.8 }}>
+                                        <Box>
+                                          <Typography variant="subtitle2" fontWeight={800} color="text.primary">
+                                            {testRec.name}
+                                          </Typography>
+                                          <Typography variant="caption" color="text.secondary">
+                                            Category: {testRec.category || 'Pathology'} · Priority: {testRec.priority || 'ROUTINE'}
+                                          </Typography>
+                                        </Box>
+
+                                        {/* Real-time Lab Availability Badge */}
+                                        {labInfo.available ? (
+                                          <Chip
+                                            icon={<Check sx={{ fontSize: '12px !important' }} />}
+                                            label="AVAILABLE IN LAB"
+                                            color="success"
+                                            size="small"
+                                            sx={{ fontWeight: 800, fontSize: '0.65rem' }}
+                                          />
+                                        ) : (
+                                          <Chip
+                                            icon={<Warning sx={{ fontSize: '12px !important' }} />}
+                                            label="UNAVAILABLE — Advise to Test Outside"
+                                            color="warning"
+                                            size="small"
+                                            sx={{ fontWeight: 800, fontSize: '0.65rem' }}
+                                          />
+                                        )}
+                                      </Box>
+
+                                      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1, fontStyle: 'italic' }}>
+                                        Rationale: {testRec.rationale || testRec.reason || 'Diagnostic workup for inpatient management'}
+                                      </Typography>
+
+                                      <Button
+                                        size="small"
+                                        variant={labInfo.available ? "contained" : "outlined"}
+                                        color={labInfo.available ? "success" : "warning"}
+                                        startIcon={<Add />}
+                                        onClick={() => handleAddLabToCart(testRec)}
+                                        sx={{ textTransform: 'none', py: 0.2, px: 1.5, fontSize: '0.725rem', borderRadius: 1.5, fontWeight: 700 }}
+                                      >
+                                        {labInfo.available ? "Add to Lab Order" : "Add (Unavailable — External Lab Request)"}
+                                      </Button>
+                                    </Paper>
+                                  </Grid>
+                                );
+                              })}
+                            </Grid>
+                          ) : (
+                            <Typography variant="body2" color="text.secondary">No automatic lab recommendations available for this diagnosis.</Typography>
+                          )}
+                        </Box>}
+
+                        {/* Manual Lab Investigation Request Form */}
+                        <Typography variant="subtitle2" fontWeight={800}>Manual Laboratory Test Selection</Typography>
+                        <FormControl fullWidth size="small">
+                          <InputLabel>Select Test Item</InputLabel>
+                          <Select
+                            value={selectedTestId}
+                            label="Select Test Item"
+                            onChange={e => setSelectedTestId(e.target.value)}
+                            sx={{ borderRadius: 2 }}
+                          >
+                            {labCatalog.map((t: any) => {
+                              const testTitle = t.testName || t.name || t.testCode || 'Lab Test';
+                              const isAvail = t.isActive !== false && t.isAvailable !== false;
+                              return (
+                                <MenuItem key={t.id} value={t.id}>
+                                  <Box sx={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+                                    <Box sx={{ py: 0.2 }}>
+                                      <Typography variant="body2" fontWeight={700} color="text.primary">
+                                        {testTitle}
                                       </Typography>
                                       <Typography variant="caption" color="text.secondary">
-                                        Category: {testRec.category || 'Pathology'} · Priority: {testRec.priority || 'ROUTINE'}
+                                        {t.testCode ? `${t.testCode} · ` : ''}{t.category || 'General Lab'}{t.price ? ` · ₦${Number(t.price).toLocaleString()}` : ''}
                                       </Typography>
                                     </Box>
-
-                                    {/* Real-time Lab Availability Badge */}
-                                    {labInfo.available ? (
-                                      <Chip
-                                        icon={<Check sx={{ fontSize: '12px !important' }} />}
-                                        label="AVAILABLE IN LAB"
-                                        color="success"
-                                        size="small"
-                                        sx={{ fontWeight: 800, fontSize: '0.65rem' }}
-                                      />
-                                    ) : (
-                                      <Chip
-                                        icon={<Warning sx={{ fontSize: '12px !important' }} />}
-                                        label="UNAVAILABLE — Advise to Test Outside"
-                                        color="warning"
-                                        size="small"
-                                        sx={{ fontWeight: 800, fontSize: '0.65rem' }}
-                                      />
-                                    )}
+                                    <Chip
+                                      label={isAvail ? 'Available' : 'Unavailable'}
+                                      color={isAvail ? 'success' : 'warning'}
+                                      size="small"
+                                      variant="outlined"
+                                      sx={{ fontSize: '0.625rem', height: 18, ml: 1, fontWeight: 700 }}
+                                    />
                                   </Box>
+                                </MenuItem>
+                              );
+                            })}
+                          </Select>
+                        </FormControl>
 
-                                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1, fontStyle: 'italic' }}>
-                                    Rationale: {testRec.rationale || testRec.reason || 'Diagnostic workup for inpatient management'}
-                                  </Typography>
+                        <TextField
+                          label="Lab Priority"
+                          select
+                          fullWidth
+                          size="small"
+                          value={labPriority}
+                          onChange={e => setLabPriority(e.target.value)}
+                          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
+                        >
+                          {['ROUTINE', 'URGENT', 'STAT (Emergency Immediate)'].map(p => <MenuItem key={p} value={p.split(' ')[0]}>{p}</MenuItem>)}
+                        </TextField>
 
-                                  <Button
-                                    size="small"
-                                    variant={labInfo.available ? "contained" : "outlined"}
-                                    color={labInfo.available ? "success" : "warning"}
-                                    startIcon={<Add />}
-                                    onClick={() => handleAddLabToCart(testRec)}
-                                    sx={{ textTransform: 'none', py: 0.2, px: 1.5, fontSize: '0.725rem', borderRadius: 1.5, fontWeight: 700 }}
-                                  >
-                                    {labInfo.available ? "Add to Lab Order" : "Add (Unavailable — External Lab Request)"}
-                                  </Button>
+                        <Button
+                          variant="outlined"
+                          color="success"
+                          onClick={handleManualAddLab}
+                          disabled={!selectedTestId}
+                          startIcon={<Add />}
+                          sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
+                        >
+                          Add Lab Test to Order
+                        </Button>
+
+                        {/* Lab Order Cart */}
+                        {labCart.length > 0 && (
+                          <Card variant="outlined" sx={{ borderRadius: 2.5, borderColor: '#0ca678', bgcolor: alpha('#0ca678', 0.02) }}>
+                            <CardContent sx={{ p: 2 }}>
+                              <Typography variant="subtitle2" fontWeight={800} mb={1.5} color="#0ca678">
+                                Selected Inpatient Lab Orders ({labCart.length} Tests)
+                              </Typography>
+                              {labCart.map((item, i) => (
+                                <Paper key={i} variant="outlined" sx={{ p: 1.5, mb: 1, borderRadius: 2, bgcolor: 'background.paper' }}>
+                                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <Box>
+                                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                        <Typography variant="subtitle2" fontWeight={800}>{item.name}</Typography>
+                                        <Chip label={item.priority} color={item.priority === 'STAT' ? 'error' : 'info'} size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
+                                        {item.available ? (
+                                          <Chip label="In-House Lab" color="success" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
+                                        ) : (
+                                          <Chip label="External Test Required" color="warning" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
+                                        )}
+                                      </Box>
+                                    </Box>
+                                    <IconButton size="small" color="error" onClick={() => setLabCart(prev => prev.filter((_, idx) => idx !== i))}>
+                                      <Delete fontSize="small" />
+                                    </IconButton>
+                                  </Box>
                                 </Paper>
-                              </Grid>
-                            );
-                          })}
-                        </Grid>
-                      ) : (
-                        <Typography variant="body2" color="text.secondary">No automatic lab recommendations available for this diagnosis.</Typography>
-                      )}
-                    </Box>}
+                              ))}
 
-                    {/* Manual Lab Investigation Request Form */}
-                    <Typography variant="subtitle2" fontWeight={800}>Manual Laboratory Test Selection</Typography>
-                    <FormControl fullWidth size="small">
-                      <InputLabel>Select Test Item</InputLabel>
-                      <Select
-                        value={selectedTestId}
-                        label="Select Test Item"
-                        onChange={e => setSelectedTestId(e.target.value)}
-                        sx={{ borderRadius: 2 }}
-                      >
-                        {labCatalog.map((t: any) => {
-                          const testTitle = t.testName || t.name || t.testCode || 'Lab Test';
-                          const isAvail = t.isActive !== false && t.isAvailable !== false;
-                          return (
-                            <MenuItem key={t.id} value={t.id}>
-                              <Box sx={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
-                                <Box sx={{ py: 0.2 }}>
-                                  <Typography variant="body2" fontWeight={700} color="text.primary">
-                                    {testTitle}
-                                  </Typography>
-                                  <Typography variant="caption" color="text.secondary">
-                                    {t.testCode ? `${t.testCode} · ` : ''}{t.category || 'General Lab'}{t.price ? ` · ₦${Number(t.price).toLocaleString()}` : ''}
-                                  </Typography>
-                                </Box>
-                                <Chip
-                                  label={isAvail ? 'Available' : 'Unavailable'}
-                                  color={isAvail ? 'success' : 'warning'}
-                                  size="small"
-                                  variant="outlined"
-                                  sx={{ fontSize: '0.625rem', height: 18, ml: 1, fontWeight: 700 }}
-                                />
-                              </Box>
-                            </MenuItem>
-                          );
-                        })}
-                      </Select>
-                    </FormControl>
+                              <Button
+                                fullWidth
+                                variant="contained"
+                                color="success"
+                                onClick={handleSubmitLabOrder}
+                                disabled={orderingLab}
+                                startIcon={orderingLab ? <CircularProgress size={18} /> : <Biotech />}
+                                sx={{ mt: 1.5, py: 1.2, fontWeight: 800, borderRadius: 2 }}
+                              >
+                                Submit Orders to LIMS Laboratory
+                              </Button>
+                            </CardContent>
+                          </Card>
+                        )}
 
-                    <TextField
-                      label="Lab Priority"
-                      select
-                      fullWidth
-                      size="small"
-                      value={labPriority}
-                      onChange={e => setLabPriority(e.target.value)}
-                      sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
-                    >
-                      {['ROUTINE', 'URGENT', 'STAT (Emergency Immediate)'].map(p => <MenuItem key={p} value={p.split(' ')[0]}>{p}</MenuItem>)}
-                    </TextField>
-
-                    <Button
-                      variant="outlined"
-                      color="success"
-                      onClick={handleManualAddLab}
-                      disabled={!selectedTestId}
-                      startIcon={<Add />}
-                      sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700 }}
-                    >
-                      Add Lab Test to Order
-                    </Button>
-
-                    {/* Lab Order Cart */}
-                    {labCart.length > 0 && (
-                      <Card variant="outlined" sx={{ borderRadius: 2.5, borderColor: '#0ca678', bgcolor: alpha('#0ca678', 0.02) }}>
-                        <CardContent sx={{ p: 2 }}>
-                          <Typography variant="subtitle2" fontWeight={800} mb={1.5} color="#0ca678">
-                            Selected Inpatient Lab Orders ({labCart.length} Tests)
-                          </Typography>
-                          {labCart.map((item, i) => (
-                            <Paper key={i} variant="outlined" sx={{ p: 1.5, mb: 1, borderRadius: 2, bgcolor: 'background.paper' }}>
-                              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <Box>
-                                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                    <Typography variant="subtitle2" fontWeight={800}>{item.name}</Typography>
-                                    <Chip label={item.priority} color={item.priority === 'STAT' ? 'error' : 'info'} size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
-                                    {item.available ? (
-                                      <Chip label="In-House Lab" color="success" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
-                                    ) : (
-                                      <Chip label="External Test Required" color="warning" size="small" sx={{ fontSize: '0.6rem', height: 18 }} />
-                                    )}
-                                  </Box>
-                                </Box>
-                                <IconButton size="small" color="error" onClick={() => setLabCart(prev => prev.filter((_, idx) => idx !== i))}>
-                                  <Delete fontSize="small" />
-                                </IconButton>
-                              </Box>
-                            </Paper>
-                          ))}
-
-                          <Button
-                            fullWidth
-                            variant="contained"
-                            color="success"
-                            onClick={handleSubmitLabOrder}
-                            disabled={orderingLab}
-                            startIcon={orderingLab ? <CircularProgress size={18} /> : <Biotech />}
-                            sx={{ mt: 1.5, py: 1.2, fontWeight: 800, borderRadius: 2 }}
-                          >
-                            Submit Orders to LIMS Laboratory
-                          </Button>
-                        </CardContent>
-                      </Card>
-                    )}
-
-                    {/* Patient's Lab Results History */}
-                    {patientLabOrders.length > 0 && (
-                      <Box sx={{ mt: 2 }}>
-                        <Typography variant="subtitle2" fontWeight={800} mb={1} color="text.secondary">
-                          Patient's Lab Order History & Diagnostic Results
-                        </Typography>
-                        <Stack spacing={2}>
-                          {patientLabOrders.slice(0, 10).map((o: any) => renderLabOrderCard(o))}
-                        </Stack>
-                      </Box>
-                    )}
-                  </Stack>
-                  );
-                })()}
+                        {/* Patient's Lab Results History */}
+                        {patientLabOrders.length > 0 && (
+                          <Box sx={{ mt: 2 }}>
+                            <Typography variant="subtitle2" fontWeight={800} mb={1} color="text.secondary">
+                              Patient's Lab Order History & Diagnostic Results
+                            </Typography>
+                            <Stack spacing={2}>
+                              {patientLabOrders.slice(0, 10).map((o: any) => renderLabOrderCard(o))}
+                            </Stack>
+                          </Box>
+                        )}
+                      </Stack>
+                    );
+                  })()}
                 </TabPanel>
 
                 {/* ── TAB 4: RADIOLOGY & PACS SCANS ──────────────────────────── */}
@@ -5734,7 +6135,7 @@ const IPD = () => {
                         <Button
                           variant="outlined"
                           color="primary"
-                          onClick={() => handleManualAddRad()}
+                          onClick={() => handleManualAddRad(catalogItems.find(c => c.id === selectedRadCatalogId))}
                           disabled={!selectedRadCatalogId}
                           startIcon={<Add />}
                           sx={{ borderRadius: 2, textTransform: 'none', fontWeight: 700, alignSelf: 'flex-start' }}
@@ -6020,10 +6421,10 @@ const IPD = () => {
               value={maternityAdmitPatient}
               onChange={(_, newVal) => setMaternityAdmitPatient(newVal)}
               renderInput={(params) => (
-                <TextField 
-                  {...params} 
-                  label="Select Expectant Mother / Pregnant Patient *" 
-                  placeholder="Search by Patient Name or MRN..." 
+                <TextField
+                  {...params}
+                  label="Select Expectant Mother / Pregnant Patient *"
+                  placeholder="Search by Patient Name or MRN..."
                   size="small"
                 />
               )}
@@ -6242,8 +6643,8 @@ const IPD = () => {
             {toWardId && (() => {
               const destWard = availableWards.find(w => w.id === toWardId);
               const isLabour = destWard && (
-                destWard.name?.toLowerCase().includes('labour') || 
-                destWard.name?.toLowerCase().includes('delivery') || 
+                destWard.name?.toLowerCase().includes('labour') ||
+                destWard.name?.toLowerCase().includes('delivery') ||
                 destWard.wardCategory === 'LABOUR'
               );
               if (!isLabour) return null;
@@ -7501,6 +7902,11 @@ const IPD = () => {
         onClose={() => setPhysioReferralOpen(false)}
         patient={physioReferralPatient}
       />
+      <SpecialistReferralModal
+        open={specialistReferralOpen}
+        onClose={() => setSpecialistReferralOpen(false)}
+        patient={specialistReferralPatient}
+      />
 
       {/* ── Longitudinal Patient EMR History Workspace Dialog ── */}
       <EMRHistoryDialog
@@ -7519,6 +7925,358 @@ const IPD = () => {
             loadPatientLabOrders(selectedAdm).then((compiled) => setPatientLabOrders(compiled || []));
           }
         }}
+      />
+
+      {/* ── Formal Inpatient Discharge Dialog (Auto-Populated from Admission to Discharge) ── */}
+      <Dialog
+        open={dischargeModalOpen}
+        onClose={() => !submittingDischarge && setDischargeModalOpen(false)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800, bgcolor: '#ecfdf5', color: '#065f46', borderBottom: '1px solid #a7f3d0' }}>
+          Discharge Inpatient &amp; Auto-Populated Clinical Summary
+        </DialogTitle>
+        <DialogContent sx={{ pt: 2.5 }}>
+          {selectedAdm && (
+            <Stack spacing={2} sx={{ mt: 1 }}>
+              <Alert severity="info" sx={{ borderRadius: 2 }}>
+                <Typography variant="body2" fontWeight={800}>
+                  {selectedAdm.patient?.firstName} {selectedAdm.patient?.lastName} ({selectedAdm.patient?.patientNumber || 'IPD'})
+                </Typography>
+                <Typography variant="caption" display="block">
+                  Ward: <strong>{selectedAdm.bed?.ward?.name || 'Inpatient Ward'}</strong> • Bed: <strong>{selectedAdm.bed?.number || 'TBD'}</strong>
+                  {dischargeDraft ? ` • Admitted: ${new Date(dischargeDraft.admittedAt).toLocaleDateString('en-GB')} (${dischargeDraft.lengthOfStayDays} day${dischargeDraft.lengthOfStayDays > 1 ? 's' : ''})` : ''}. Confirming discharge frees this bed and archives the full summary into EMR.
+                </Typography>
+              </Alert>
+
+              {/* Auto-Compiled Clinical Stay Snapshot */}
+              {loadingDischargeDraft ? (
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, display: 'flex', alignItems: 'center', gap: 1.5, bgcolor: '#f8fafc' }}>
+                  <CircularProgress size={18} />
+                  <Typography variant="caption" fontWeight={700} color="text.secondary">
+                    Compiling all ward rounds, diagnoses, eMAR medications administered, vitals, lab &amp; radiology results since admission...
+                  </Typography>
+                </Paper>
+              ) : dischargeDraft && (
+                <Paper variant="outlined" sx={{ p: 1.75, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}>
+                  <Typography variant="caption" fontWeight={900} color="primary.dark" display="block" sx={{ mb: 1 }}>
+                    ✨ AUTO-COMPILED ADMISSION-TO-DISCHARGE CLINICAL RECORD
+                  </Typography>
+                  <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap sx={{ mb: 1 }}>
+                    <Chip size="small" label={`Diagnoses: ${dischargeDraft.diagnoses?.length || 0}`} color="primary" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                    <Chip size="small" label={`SOAP Rounds: ${dischargeDraft.soapNotesCount || 0}`} variant="outlined" sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                    <Chip size="small" label={`eMAR Meds Given: ${dischargeDraft.administeredMedications?.length || 0}`} color="success" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                    <Chip size="small" label={`Lab Results: ${dischargeDraft.labResultsSummary?.length || 0}`} color="info" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                    <Chip size="small" label={`Radiology: ${dischargeDraft.radiologySummary?.length || 0}`} variant="outlined" sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                    {(dischargeDraft.proceduresSummary?.length || 0) > 0 && (
+                      <Chip size="small" label={`Procedures: ${dischargeDraft.proceduresSummary.length}`} color="secondary" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                    )}
+                  </Stack>
+                  {dischargeDraft.diagnoses?.length > 0 && (
+                    <Typography variant="caption" display="block" color="text.primary" sx={{ mb: 0.4 }}>
+                      <strong>Diagnoses:</strong> {dischargeDraft.diagnoses.slice(0, 5).join(' · ')}
+                    </Typography>
+                  )}
+                  {dischargeDraft.administeredMedications?.length > 0 && (
+                    <Typography variant="caption" display="block" color="text.secondary" sx={{ mb: 0.4 }}>
+                      <strong>In-Hospital eMAR Administered:</strong>{' '}
+                      {dischargeDraft.administeredMedications.slice(0, 6).map((m: any) => `${m.medicationName} ${m.dosage} (×${m.dosesGiven})`).join('; ')}
+                    </Typography>
+                  )}
+                  {dischargeDraft.labResultsSummary?.length > 0 && (
+                    <Typography variant="caption" display="block" color="text.secondary">
+                      <strong>Lab Results:</strong>{' '}
+                      {dischargeDraft.labResultsSummary.slice(0, 4).map((l: any) => `${l.testName}: ${l.result} ${l.unit || ''}`.trim()).join('; ')}
+                    </Typography>
+                  )}
+                </Paper>
+              )}
+
+              <FormControl fullWidth size="small">
+                <InputLabel>Discharge Disposition</InputLabel>
+                <Select
+                  label="Discharge Disposition"
+                  value={dischargeType}
+                  onChange={e => setDischargeType(e.target.value)}
+                >
+                  <MenuItem value="RECOVERED_HOME">Recovered — Discharged Home</MenuItem>
+                  <MenuItem value="IMPROVED_FOLLOWUP">Improved — Outpatient Follow-Up</MenuItem>
+                  <MenuItem value="DAMA">Discharged Against Medical Advice (DAMA)</MenuItem>
+                  <MenuItem value="REFERRED_OUT">Referred to External Facility</MenuItem>
+                </Select>
+              </FormControl>
+
+              <TextField
+                fullWidth
+                multiline
+                rows={5}
+                size="small"
+                label="Discharge Summary / Hospital Course & Clinical Interventions (Auto-Populated, Editable)"
+                placeholder="e.g. Afebrile x48h, tolerating oral intake, vitals stable..."
+                value={dischargeSummary}
+                onChange={e => setDischargeSummary(e.target.value)}
+              />
+
+              <TextField
+                fullWidth
+                multiline
+                rows={3}
+                size="small"
+                label="Take-Home Medications, Follow-Up Plan & Warning Signs (Auto-Populated, Editable)"
+                placeholder="e.g. Complete oral antibiotics, return to GOPD in 7 days for review..."
+                value={dischargeFollowUp}
+                onChange={e => setDischargeFollowUp(e.target.value)}
+              />
+
+              {/* Formal Faith Foundation DAMA Medico-Legal Form Section */}
+              {dischargeType === 'DAMA' && (
+                <Paper
+                  variant="outlined"
+                  sx={{ p: 2, borderRadius: 2, bgcolor: '#fffbeb', borderColor: '#f59e0b' }}
+                >
+                  <Stack spacing={1.5}>
+                    <Box>
+                      <Typography variant="subtitle2" fontWeight={800} sx={{ color: '#92400e' }}>
+                        ⚖️ Official Faith Foundation DAMA Form Details (Optional Pre-Fill)
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        Leave any field blank to print a dotted line for handwritten entry &amp; physical signatures. The full DAMA record + doctor&apos;s notes are permanently appended to the patient&apos;s Electronic Medical Record.
+                      </Typography>
+                    </Box>
+                    <Grid container spacing={1.2}>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Declarant Name (Mr/Mrs/Miss)"
+                          placeholder="Patient or relation signing DAMA"
+                          value={damaForm.signerName}
+                          onChange={e => setDamaForm(p => ({ ...p, signerName: e.target.value }))}
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Relationship to Patient"
+                          placeholder="e.g. Self, Spouse, Son, Brother"
+                          value={damaForm.relationship}
+                          onChange={e => setDamaForm(p => ({ ...p, relationship: e.target.value }))}
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      </Grid>
+                      <Grid item xs={12}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Declarant Address"
+                          placeholder="Residential address of signer"
+                          value={damaForm.signerAddress}
+                          onChange={e => setDamaForm(p => ({ ...p, signerAddress: e.target.value }))}
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Witness (1) Name in Full"
+                          value={damaForm.witness1Name}
+                          onChange={e => setDamaForm(p => ({ ...p, witness1Name: e.target.value }))}
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Witness (1) Rank / Designation"
+                          value={damaForm.witness1Rank}
+                          onChange={e => setDamaForm(p => ({ ...p, witness1Rank: e.target.value }))}
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Witness (2) Name in Full"
+                          value={damaForm.witness2Name}
+                          onChange={e => setDamaForm(p => ({ ...p, witness2Name: e.target.value }))}
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          fullWidth
+                          size="small"
+                          label="Witness (2) Rank / Designation"
+                          value={damaForm.witness2Rank}
+                          onChange={e => setDamaForm(p => ({ ...p, witness2Rank: e.target.value }))}
+                          sx={{ bgcolor: '#fff' }}
+                        />
+                      </Grid>
+                    </Grid>
+                  </Stack>
+                </Paper>
+              )}
+              {/* Official Faith Foundation Letter of Referral Section */}
+              {dischargeType === 'REFERRED_OUT' && (
+                <Paper
+                  variant="outlined"
+                  sx={{ p: 2, borderRadius: 2, bgcolor: '#eff6ff', borderColor: '#3b82f6' }}
+                >
+                  <Stack spacing={1.3}>
+                    <Box>
+                      <Typography variant="subtitle2" fontWeight={800} sx={{ color: '#1e3a8a' }}>
+                        📤 Official Faith Foundation Letter of Referral Details
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        Prints on the official Faith Foundation Mission Hospital Letter of Referral template and archives permanently into the patient&apos;s Electronic Medical Record.
+                      </Typography>
+                    </Box>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      multiline
+                      rows={2}
+                      label="Receiving Facility / Consultant & Address"
+                      placeholder="e.g. The Medical Director, UNTH Ituku-Ozalla, Enugu"
+                      value={referralForm.receivingFacility}
+                      onChange={e => setReferralForm(p => ({ ...p, receivingFacility: e.target.value }))}
+                      sx={{ bgcolor: '#fff' }}
+                    />
+                    <TextField
+                      fullWidth
+                      size="small"
+                      multiline
+                      rows={2}
+                      label="Presenting Complaints"
+                      value={referralForm.presentingComplaints}
+                      onChange={e => setReferralForm(p => ({ ...p, presentingComplaints: e.target.value }))}
+                      sx={{ bgcolor: '#fff' }}
+                    />
+                    <TextField
+                      fullWidth
+                      size="small"
+                      multiline
+                      rows={2}
+                      label="Clinical Findings"
+                      value={referralForm.clinicalFindings}
+                      onChange={e => setReferralForm(p => ({ ...p, clinicalFindings: e.target.value }))}
+                      sx={{ bgcolor: '#fff' }}
+                    />
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Impression / Diagnosis"
+                      value={referralForm.impression}
+                      onChange={e => setReferralForm(p => ({ ...p, impression: e.target.value }))}
+                      sx={{ bgcolor: '#fff' }}
+                    />
+                    <TextField
+                      fullWidth
+                      size="small"
+                      multiline
+                      rows={2}
+                      label="Previous Medication"
+                      value={referralForm.previousMedication}
+                      onChange={e => setReferralForm(p => ({ ...p, previousMedication: e.target.value }))}
+                      sx={{ bgcolor: '#fff' }}
+                    />
+                    <TextField
+                      fullWidth
+                      size="small"
+                      multiline
+                      rows={2}
+                      label="Reason for Referral"
+                      value={referralForm.reasonForReferral}
+                      onChange={e => setReferralForm(p => ({ ...p, reasonForReferral: e.target.value }))}
+                      sx={{ bgcolor: '#fff' }}
+                    />
+                  </Stack>
+                </Paper>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2, borderTop: '1px solid #e2e8f0', flexWrap: 'wrap', gap: 1 }}>
+          <Button onClick={() => setDischargeModalOpen(false)} disabled={submittingDischarge}>
+            Cancel
+          </Button>
+          {dischargeType === 'DAMA' && (
+            <Button
+              variant="outlined"
+              color="warning"
+              onClick={triggerIpdDamaPrint}
+              disabled={submittingDischarge}
+              sx={{ fontWeight: 800, textTransform: 'none' }}
+            >
+              🖨️ Preview / Print DAMA Form
+            </Button>
+          )}
+          {dischargeType === 'REFERRED_OUT' && (
+            <Button
+              variant="outlined"
+              color="primary"
+              onClick={triggerIpdReferralPrint}
+              disabled={submittingDischarge}
+              sx={{ fontWeight: 800, textTransform: 'none' }}
+            >
+              🖨️ Preview / Print Referral Letter
+            </Button>
+          )}
+          {dischargeType !== 'DAMA' && dischargeType !== 'REFERRED_OUT' && (
+            <Button
+              variant="outlined"
+              color="success"
+              onClick={triggerIpdDischargeSummaryPrint}
+              disabled={submittingDischarge}
+              sx={{ fontWeight: 800, textTransform: 'none' }}
+            >
+              🖨️ Preview / Print Discharge Summary
+            </Button>
+          )}
+          <Button
+            variant="contained"
+            color={dischargeType === 'DAMA' ? 'warning' : dischargeType === 'REFERRED_OUT' ? 'primary' : 'success'}
+            onClick={handleConfirmDischarge}
+            disabled={submittingDischarge}
+            startIcon={submittingDischarge ? <CircularProgress size={16} color="inherit" /> : <CheckCircle />}
+            sx={{
+              fontWeight: 800,
+              bgcolor: dischargeType === 'DAMA' ? '#d97706' : dischargeType === 'REFERRED_OUT' ? '#1d4ed8' : '#059669',
+              '&:hover': { bgcolor: dischargeType === 'DAMA' ? '#b45309' : dischargeType === 'REFERRED_OUT' ? '#1e40af' : '#047857' },
+            }}
+          >
+            {submittingDischarge
+              ? 'Processing...'
+              : dischargeType === 'DAMA'
+                ? 'Confirm DAMA, Save to EMR & Print'
+                : dischargeType === 'REFERRED_OUT'
+                  ? 'Confirm Referral, Save to EMR & Print'
+                  : 'Confirm Discharge, Save to EMR & Print'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Doctor Quick-Order Oxygen / Nebulizer / Suction / Nursing Procedure Dialog */}
+      <OrderNursingProcedureDialog
+        open={nursingProcOrderOpen}
+        onClose={() => setNursingProcOrderOpen(false)}
+        mode="DOCTOR_ORDER"
+        patient={
+          selectedAdm
+            ? {
+              id: selectedAdm.patientId || selectedAdm.patient?.id,
+              name: `${selectedAdm.patient?.firstName || ''} ${selectedAdm.patient?.lastName || ''}`.trim(),
+              mrn: selectedAdm.patient?.patientNumber,
+              wardName: `${selectedAdm.bed?.ward?.name || 'Inpatient Ward'} • Bed ${selectedAdm.bed?.number || 'TBD'}`,
+            }
+            : null
+        }
       />
 
       {/* Unified Patient Clinical Charts & Referral Suite Dialog */}

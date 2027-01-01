@@ -110,6 +110,10 @@ import {
   saveScannedPagesDraft,
   loadScannedPagesDraft,
   clearScannedPagesDraft,
+  saveExtractionCheckpoint,
+  loadExtractionCheckpoint,
+  clearExtractionCheckpoint,
+  ExtractionCheckpoint,
 } from '../utils/scannedFolderStorage';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -652,6 +656,10 @@ export default function RecordMigration({
   const [extractionStep, setExtractionStep] = useState<string>('');
   const [extractionError, setExtractionError] = useState<string | null>(null);
   const [extractionErrorDialogOpen, setExtractionErrorDialogOpen] = useState<boolean>(false);
+  const [extractionCheckpoint, setExtractionCheckpoint] = useState<ExtractionCheckpoint | null>(null);
+  const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
+  const wakeLockRef = useRef<any>(null);
+  const isExtractingRef = useRef<boolean>(false);
   const [activeTab, setActiveTab] = useState<number>(0);
 
   // Extracted Data State
@@ -706,32 +714,181 @@ export default function RecordMigration({
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [recentMigrations, setRecentMigrations] = useState<any[]>([]);
 
+  // Helper to hydrate all React state fields from a merged extraction snapshot (used after every batch & on checkpoint restore)
+  const applyExtractedSnapshot = (snap: {
+    mergedPatient: any;
+    merged: Record<string, any[]>;
+    firstExistingMatch: any;
+    firstExistingFamily: any;
+    lastConfidence: number;
+    aiNotesParts: string[];
+  }) => {
+    const m = snap.merged || {};
+    if (snap.mergedPatient) setPatientData(snap.mergedPatient);
+    setVitalsList(m.vitals || []);
+    setEncountersList(m.encounters || []);
+    setDischargeList(m.dischargeSummaries || []);
+    setBillingList(m.billingRecords || []);
+    setDiagnosesList(m.diagnoses || []);
+    setPrescriptionsList(m.prescriptions || []);
+    setLabList(m.labInvestigations || []);
+    setAllergiesList(m.allergies || []);
+    setAncList(m.ancRecords || []);
+    setRadiologyList(m.radiologyReports || []);
+    setMortuaryList(m.mortuaryRecords || []);
+    setPathologyList(m.pathologyReports || []);
+    setPhysioList(m.physiotherapyRecords || []);
+    setDentalList(m.dentalRecords || []);
+    setEyeList(m.eyeClinicRecords || []);
+    setInsuranceList(m.insuranceRecords || []);
+    setFinanceList(m.financeRecords || []);
+    setJournalList(m.journalVouchers || []);
+    setAuditList(m.auditRecords || []);
+    setOperationNotesList(m.operationNotes || []);
+    setSurgicalConsentsList(m.surgicalConsents || []);
+    setFluidChartsList(m.fluidCharts || []);
+    setSugarChartsList(m.sugarCharts || []);
+    setInsulinChartsList(m.insulinCharts || []);
+    setOxygenChartsList(m.oxygenCharts || []);
+    setTreatmentChartsList(m.treatmentCharts || []);
+    setReferralLettersList(m.referralLetters || []);
+    setPageAuditList(m.pageClassificationAudit || []);
+    setConfidenceScore(snap.lastConfidence || 95);
+    setAiNotes((snap.aiNotesParts || []).join('\n'));
+    setExistingMatch(snap.firstExistingMatch || null);
+    setExistingFamilyAccount(snap.firstExistingFamily || null);
+    if (snap.firstExistingMatch) {
+      setMergeOption('MERGE_APPEND');
+    }
+  };
+
+  const acquireScreenWakeLock = async () => {
+    try {
+      const nav: any = typeof navigator !== 'undefined' ? navigator : null;
+      if (nav?.wakeLock?.request) {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+        setWakeLockActive(true);
+        wakeLockRef.current.addEventListener?.('release', () => {
+          setWakeLockActive(false);
+        });
+      }
+    } catch {
+      setWakeLockActive(false);
+    }
+  };
+
+  const releaseScreenWakeLock = async () => {
+    try {
+      if (wakeLockRef.current) {
+        await wakeLockRef.current.release();
+        wakeLockRef.current = null;
+      }
+    } catch {
+      // ignore
+    } finally {
+      setWakeLockActive(false);
+    }
+  };
+
+  const handleResetExtractionProgress = async () => {
+    await clearExtractionCheckpoint();
+    setExtractionCheckpoint(null);
+    setPatientData(null);
+    setVitalsList([]);
+    setEncountersList([]);
+    setDischargeList([]);
+    setBillingList([]);
+    setDiagnosesList([]);
+    setPrescriptionsList([]);
+    setLabList([]);
+    setAllergiesList([]);
+    setAncList([]);
+    setRadiologyList([]);
+    setMortuaryList([]);
+    setPathologyList([]);
+    setPhysioList([]);
+    setDentalList([]);
+    setEyeList([]);
+    setInsuranceList([]);
+    setFinanceList([]);
+    setJournalList([]);
+    setAuditList([]);
+    setOperationNotesList([]);
+    setSurgicalConsentsList([]);
+    setFluidChartsList([]);
+    setSugarChartsList([]);
+    setInsulinChartsList([]);
+    setOxygenChartsList([]);
+    setTreatmentChartsList([]);
+    setReferralLettersList([]);
+    setPageAuditList([]);
+    setAiNotes('');
+    setExtractionError(null);
+    enqueueSnackbar('Extraction progress reset. Ready to extract all pages from Batch 1.', { variant: 'info' });
+  };
+
   useEffect(() => {
     fetchStatsAndHistory();
     refreshCameraDevices();
 
-    // Restore any previously snapped pages saved in IndexedDB (e.g. if extraction failed or browser closed)
-    loadScannedPagesDraft<ScannedPage>().then(({ pages: savedPages }) => {
-      if (savedPages.length > 0) {
-        setPages(savedPages);
-        setSelectedPageIndex(0);
-        enqueueSnackbar(
-          `💾 Restored ${savedPages.length} scanned page(s) from local browser storage.`,
-          { variant: 'info' }
-        );
+    // Restore any previously snapped pages & per-batch extraction checkpoint from IndexedDB
+    Promise.all([loadScannedPagesDraft<ScannedPage>(), loadExtractionCheckpoint()]).then(
+      ([{ pages: savedPages }, savedCheckpoint]) => {
+        if (savedPages.length > 0) {
+          setPages(savedPages);
+          setSelectedPageIndex(0);
+
+          if (savedCheckpoint && savedCheckpoint.completedPageIds.length > 0) {
+            const pageIdSet = new Set(savedPages.map(p => p.id));
+            const matchedCompleted = savedCheckpoint.completedPageIds.filter(id => pageIdSet.has(id));
+            if (matchedCompleted.length > 0) {
+              const normalizedCheckpoint: ExtractionCheckpoint = {
+                ...savedCheckpoint,
+                completedPageIds: matchedCompleted,
+              };
+              setExtractionCheckpoint(normalizedCheckpoint);
+              applyExtractedSnapshot(normalizedCheckpoint);
+              const remaining = savedPages.length - matchedCompleted.length;
+              enqueueSnackbar(
+                remaining > 0
+                  ? `💾 Restored ${savedPages.length} pages + ${matchedCompleted.length} already-extracted page(s)! Tap "Resume Extraction" to continue the remaining ${remaining} page(s).`
+                  : `💾 Restored ${savedPages.length} extracted page(s) from local checkpoint.`,
+                { variant: 'success' }
+              );
+            } else {
+              enqueueSnackbar(
+                `💾 Restored ${savedPages.length} scanned page(s) from local browser storage.`,
+                { variant: 'info' }
+              );
+            }
+          } else {
+            enqueueSnackbar(
+              `💾 Restored ${savedPages.length} scanned page(s) from local browser storage.`,
+              { variant: 'info' }
+            );
+          }
+        }
+        setDraftHydrated(true);
       }
-      setDraftHydrated(true);
-    });
+    );
 
     const handleOrientationResize = () => {
       setIsPortraitView(window.innerHeight >= window.innerWidth);
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && isExtractingRef.current) {
+        acquireScreenWakeLock();
+      }
+    };
     window.addEventListener('resize', handleOrientationResize);
     window.addEventListener('orientationchange', handleOrientationResize);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       window.removeEventListener('resize', handleOrientationResize);
       window.removeEventListener('orientationchange', handleOrientationResize);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      releaseScreenWakeLock();
       stopCamera();
     };
   }, []);
@@ -744,6 +901,8 @@ export default function RecordMigration({
         saveScannedPagesDraft(pages);
       } else {
         clearScannedPagesDraft();
+        clearExtractionCheckpoint();
+        setExtractionCheckpoint(null);
       }
     }, 1200);
     return () => window.clearTimeout(timer);
@@ -1183,26 +1342,31 @@ export default function RecordMigration({
     setSelectedPageIndex(targetIdx);
   };
 
-  // ── Run Multimodal Full Folder AI OCR Extraction ───────────────────────────
-  const handleExtractFolder = async () => {
+  // ── Run Multimodal Full Folder AI OCR Extraction (Resumable Per-Batch Checkpointing) ──
+  const handleExtractFolder = async (options?: { fresh?: boolean }) => {
     if (pages.length === 0) {
       enqueueSnackbar('Please scan or upload at least one folder page image first.', { variant: 'warning' });
       return;
     }
 
+    const freshStart = Boolean(options?.fresh);
+    const activeCheckpoint = !freshStart ? extractionCheckpoint : null;
+
+    // Immediately save the latest pages draft before starting so even a sudden mobile sleep/reload never loses pages
+    await saveScannedPagesDraft(pages);
+
     setIsExtracting(true);
+    isExtractingRef.current = true;
     setExtractionError(null);
-    setExtractionStep(`Optimizing & transcribing ${pages.length} mapped folder page(s) with Medical Vision AI...`);
+    await acquireScreenWakeLock();
 
     try {
-      // Smart Chunked Extraction: split large folders (e.g. 52 pages) into 6-page batches
-      // so mobile/tablet RAM, Express payload limits, and Gemini Vision limits are never exceeded.
+      // Smart Chunked Resumable Extraction: split large folders (e.g. 52 pages) into 6-page batches
+      // and save a persistent IndexedDB checkpoint after EVERY completed batch so phone sleep / reload resumes seamlessly!
       const BATCH_SIZE = 6;
-      const totalBatches = Math.ceil(pages.length / BATCH_SIZE);
-      const batchErrors: string[] = [];
+      const totalFolderBatches = Math.ceil(pages.length / BATCH_SIZE);
 
-      let mergedPatient: any = null;
-      const merged: Record<string, any[]> = {
+      const emptyMerged = (): Record<string, any[]> => ({
         vitals: [], encounters: [], dischargeSummaries: [], billingRecords: [],
         diagnoses: [], prescriptions: [], labInvestigations: [], allergies: [],
         ancRecords: [], radiologyReports: [], mortuaryRecords: [], pathologyReports: [],
@@ -1211,20 +1375,74 @@ export default function RecordMigration({
         operationNotes: [], surgicalConsents: [],
         fluidCharts: [], sugarCharts: [], insulinCharts: [], oxygenCharts: [],
         treatmentCharts: [], referralLetters: [], pageClassificationAudit: [],
-      };
-      let firstExistingMatch: any = null;
-      let firstExistingFamily: any = null;
-      let lastConfidence = 95;
-      const aiNotesParts: string[] = [];
+      });
 
-      for (let b = 0; b < totalBatches; b++) {
-        const startIdx = b * BATCH_SIZE;
-        const endIdx = Math.min(startIdx + BATCH_SIZE, pages.length);
-        const batchPages = pages.slice(startIdx, endIdx);
+      const completedPageIds = new Set<string>(
+        activeCheckpoint ? activeCheckpoint.completedPageIds : []
+      );
+
+      let mergedPatient: any = activeCheckpoint?.mergedPatient
+        ? { ...activeCheckpoint.mergedPatient }
+        : null;
+      const merged: Record<string, any[]> = emptyMerged();
+      if (activeCheckpoint?.merged) {
+        for (const key of Object.keys(merged)) {
+          if (Array.isArray(activeCheckpoint.merged[key])) {
+            merged[key] = [...activeCheckpoint.merged[key]];
+          }
+        }
+      }
+      let firstExistingMatch: any = activeCheckpoint?.firstExistingMatch ?? null;
+      let firstExistingFamily: any = activeCheckpoint?.firstExistingFamily ?? null;
+      let lastConfidence: number = activeCheckpoint?.lastConfidence ?? 95;
+      const aiNotesParts: string[] = activeCheckpoint?.aiNotesParts
+        ? [...activeCheckpoint.aiNotesParts]
+        : [];
+
+      // Filter out pages that were already successfully extracted in prior batches
+      const remainingEntries = pages
+        .map((page, origIdx) => ({ page, origIdx }))
+        .filter(entry => !completedPageIds.has(entry.page.id));
+
+      if (remainingEntries.length === 0) {
+        applyExtractedSnapshot({
+          mergedPatient,
+          merged,
+          firstExistingMatch,
+          firstExistingFamily,
+          lastConfidence,
+          aiNotesParts,
+        });
+        await clearScannedPagesDraft();
+        await clearExtractionCheckpoint();
+        setExtractionCheckpoint(null);
+        setActiveTab(0);
+        enqueueSnackbar(`✨ All ${pages.length} page(s) were already extracted and restored!`, { variant: 'success' });
+        return;
+      }
+
+      const previouslyCompletedCount = pages.length - remainingEntries.length;
+      const previouslyCompletedBatches = Math.floor(previouslyCompletedCount / BATCH_SIZE);
+      const remainingBatches = Math.ceil(remainingEntries.length / BATCH_SIZE);
+      const batchErrors: string[] = [];
+
+      setExtractionStep(
+        previouslyCompletedCount > 0
+          ? `Resuming extraction: ${previouslyCompletedCount} page(s) already saved, extracting ${remainingEntries.length} remaining page(s)…`
+          : `Optimizing & transcribing ${pages.length} mapped folder page(s) with Medical Vision AI...`
+      );
+
+      for (let b = 0; b < remainingBatches; b++) {
+        const chunkStart = b * BATCH_SIZE;
+        const chunkEntries = remainingEntries.slice(chunkStart, chunkStart + BATCH_SIZE);
+        const batchPages = chunkEntries.map(e => e.page);
+        const displayBatchNum = previouslyCompletedBatches + b + 1;
+        const firstOrigPageNum = chunkEntries[0].origIdx + 1;
+        const lastOrigPageNum = chunkEntries[chunkEntries.length - 1].origIdx + 1;
 
         setExtractionStep(
-          totalBatches > 1
-            ? `AI Vision extracting Batch ${b + 1} of ${totalBatches} (Pages ${startIdx + 1}–${endIdx} of ${pages.length})…`
+          totalFolderBatches > 1
+            ? `AI Vision extracting Batch ${displayBatchNum} of ${totalFolderBatches} (Pages ${firstOrigPageNum}–${lastOrigPageNum} of ${pages.length}) • ${completedPageIds.size}/${pages.length} saved…`
             : `AI Vision extracting ${pages.length} page(s)…`
         );
 
@@ -1260,7 +1478,7 @@ export default function RecordMigration({
           );
 
           if (!res.data?.success) {
-            throw new Error(res.data?.message || `Batch ${b + 1} failed to extract.`);
+            throw new Error(res.data?.message || `Batch ${displayBatchNum} failed to extract.`);
           }
 
           const extracted = res.data.data;
@@ -1284,88 +1502,90 @@ export default function RecordMigration({
             if (key === 'pageClassificationAudit') {
               const audits = Array.isArray(extracted.pageClassificationAudit) ? extracted.pageClassificationAudit : [];
               merged.pageClassificationAudit.push(
-                ...audits.map((a: any) => ({ ...a, pageIndex: (a.pageIndex ?? 0) + startIdx }))
+                ...audits.map((a: any) => {
+                  const localIdx = a.pageIndex ?? 0;
+                  const mappedOrigIdx = chunkEntries[localIdx]?.origIdx ?? localIdx;
+                  return { ...a, pageIndex: mappedOrigIdx };
+                })
               );
             } else if (Array.isArray(extracted[key])) {
               merged[key].push(...extracted[key]);
             }
           }
+
+          // Mark every page in this completed batch as done
+          for (const entry of chunkEntries) {
+            completedPageIds.add(entry.page.id);
+          }
+
+          // Build & IMMEDIATELY persist per-batch checkpoint to IndexedDB so a phone sleep/reload resumes right here!
+          const nextCheckpoint: ExtractionCheckpoint = {
+            completedPageIds: Array.from(completedPageIds),
+            mergedPatient,
+            merged: Object.fromEntries(Object.entries(merged).map(([k, arr]) => [k, [...arr]])),
+            firstExistingMatch,
+            firstExistingFamily,
+            lastConfidence,
+            aiNotesParts: [...aiNotesParts],
+            completedBatches: Math.ceil(completedPageIds.size / BATCH_SIZE),
+            totalBatches: totalFolderBatches,
+            savedAt: new Date().toISOString(),
+          };
+          await saveExtractionCheckpoint(nextCheckpoint);
+          setExtractionCheckpoint(nextCheckpoint);
+
+          // Live-hydrate extracted data immediately after each batch
+          applyExtractedSnapshot(nextCheckpoint);
+
+          // Auto-update AI-detected form types incrementally
+          if (merged.pageClassificationAudit.length > 0) {
+            setPages(prevPages =>
+              prevPages.map((p, idx) => {
+                const audit = merged.pageClassificationAudit.find((a: any) => a.pageIndex === idx);
+                if (audit && audit.aiDetectedForm && audit.aiDetectedForm !== 'AUTO_DETECT') {
+                  const detectedForm = audit.aiDetectedForm as FormTypeOption;
+                  const formConfig = ALL_FOLDER_FORMS.find(f => f.id === detectedForm);
+                  return {
+                    ...p,
+                    formType: detectedForm,
+                    label: formConfig ? formConfig.label : p.label
+                  };
+                }
+                return p;
+              })
+            );
+          }
         } catch (batchErr: any) {
           const reason = batchErr?.response?.data?.message || batchErr?.message || 'Network or AI timeout';
-          batchErrors.push(`Batch ${b + 1} (Pages ${startIdx + 1}–${endIdx}): ${reason}`);
+          batchErrors.push(`Batch ${displayBatchNum} (Pages ${firstOrigPageNum}–${lastOrigPageNum}): ${reason}`);
         }
       }
 
-      if (batchErrors.length === totalBatches) {
+      if (batchErrors.length === remainingBatches && previouslyCompletedCount === 0) {
         throw new Error(batchErrors.join('\n'));
       }
 
-      setPatientData(mergedPatient);
-      setVitalsList(merged.vitals);
-      setEncountersList(merged.encounters);
-      setDischargeList(merged.dischargeSummaries);
-      setBillingList(merged.billingRecords);
-      setDiagnosesList(merged.diagnoses);
-      setPrescriptionsList(merged.prescriptions);
-      setLabList(merged.labInvestigations);
-      setAllergiesList(merged.allergies);
-      setAncList(merged.ancRecords);
-      setRadiologyList(merged.radiologyReports);
-      setMortuaryList(merged.mortuaryRecords);
-      setPathologyList(merged.pathologyReports);
-      setPhysioList(merged.physiotherapyRecords);
-      setDentalList(merged.dentalRecords);
-      setEyeList(merged.eyeClinicRecords);
-      setInsuranceList(merged.insuranceRecords);
-      setFinanceList(merged.financeRecords);
-      setJournalList(merged.journalVouchers);
-      setAuditList(merged.auditRecords);
-      setOperationNotesList(merged.operationNotes);
-      setSurgicalConsentsList(merged.surgicalConsents);
-      setFluidChartsList(merged.fluidCharts);
-      setSugarChartsList(merged.sugarCharts);
-      setInsulinChartsList(merged.insulinCharts);
-      setOxygenChartsList(merged.oxygenCharts);
-      setTreatmentChartsList(merged.treatmentCharts);
-      setReferralLettersList(merged.referralLetters);
-      setPageAuditList(merged.pageClassificationAudit);
-      setConfidenceScore(lastConfidence);
-      setAiNotes(aiNotesParts.join('\n'));
-
-      // Auto-update pages and filmstrip with AI-detected forms
-      if (merged.pageClassificationAudit.length > 0) {
-        setPages(prevPages => {
-          return prevPages.map((p, idx) => {
-            const audit = merged.pageClassificationAudit.find((a: any) => a.pageIndex === idx);
-            if (audit && audit.aiDetectedForm && audit.aiDetectedForm !== 'AUTO_DETECT') {
-              const detectedForm = audit.aiDetectedForm as FormTypeOption;
-              const formConfig = ALL_FOLDER_FORMS.find(f => f.id === detectedForm);
-              return {
-                ...p,
-                formType: detectedForm,
-                label: formConfig ? formConfig.label : p.label
-              };
-            }
-            return p;
-          });
-        });
-      }
-
-      setExistingMatch(firstExistingMatch);
-      setExistingFamilyAccount(firstExistingFamily);
-      if (firstExistingMatch) {
-        setMergeOption('MERGE_APPEND');
-      }
-
       if (batchErrors.length > 0) {
-        setExtractionError(`Extracted ${totalBatches - batchErrors.length}/${totalBatches} batches. Some batches failed (your scanned pages remain safely saved in browser storage):\n${batchErrors.join('\n')}`);
+        const savedCount = completedPageIds.size;
+        const leftCount = Math.max(0, pages.length - savedCount);
+        setExtractionError(
+          `Saved ${savedCount} of ${pages.length} page(s) safely in local checkpoint (${leftCount} remaining). Tap "Retry / Resume" to continue ONLY the remaining failed batches:\n${batchErrors.join('\n')}`
+        );
         setExtractionErrorDialogOpen(true);
-        enqueueSnackbar(`Extracted ${totalBatches - batchErrors.length}/${totalBatches} batches — tap report to view failed pages.`, { variant: 'warning' });
+        enqueueSnackbar(
+          `${savedCount}/${pages.length} pages saved! Tap Resume to retry the remaining ${leftCount} page(s).`,
+          { variant: 'warning' }
+        );
       } else {
-        // Clear local IndexedDB draft once extraction succeeds cleanly
-        clearScannedPagesDraft();
+        // All pages extracted cleanly — now safe to clear IndexedDB draft & checkpoint
+        await clearScannedPagesDraft();
+        await clearExtractionCheckpoint();
+        setExtractionCheckpoint(null);
         setActiveTab(0);
-        enqueueSnackbar(`✨ Successfully extracted all ${pages.length} pages across ${totalBatches} batch(es) with ${lastConfidence}% confidence! Local draft cleared.`, { variant: 'success' });
+        enqueueSnackbar(
+          `✨ Successfully extracted all ${pages.length} pages across ${totalFolderBatches} batch(es) with ${lastConfidence}% confidence! Local draft cleared.`,
+          { variant: 'success' }
+        );
       }
     } catch (err: any) {
       console.error('Extraction error:', err);
@@ -1374,8 +1594,10 @@ export default function RecordMigration({
       setExtractionErrorDialogOpen(true);
       enqueueSnackbar('AI extraction failed — error report opened on screen.', { variant: 'error' });
     } finally {
+      isExtractingRef.current = false;
       setIsExtracting(false);
       setExtractionStep('');
+      await releaseScreenWakeLock();
     }
   };
 
@@ -2644,14 +2866,18 @@ export default function RecordMigration({
                                     bottom: 0,
                                     left: 0,
                                     right: 0,
-                                    bgcolor: 'rgba(0,0,0,0.6)',
+                                    bgcolor: extractionCheckpoint?.completedPageIds?.includes(page.id)
+                                      ? 'rgba(5, 150, 105, 0.88)'
+                                      : 'rgba(0,0,0,0.6)',
                                     color: '#fff',
-                                    fontSize: '0.65rem',
+                                    fontSize: '0.62rem',
                                     textAlign: 'center',
                                     fontWeight: 700
                                   }}
                                 >
-                                  P.{idx + 1}
+                                  {extractionCheckpoint?.completedPageIds?.includes(page.id)
+                                    ? `✓ P.${idx + 1}`
+                                    : `P.${idx + 1}`}
                                 </Box>
                               </Box>
 
@@ -2735,26 +2961,77 @@ export default function RecordMigration({
                 )}
               </Box>
 
+              {/* Resumable Checkpoint Status Banner */}
+              {(() => {
+                const doneCount = extractionCheckpoint
+                  ? pages.filter(p => extractionCheckpoint.completedPageIds.includes(p.id)).length
+                  : 0;
+                const leftCount = Math.max(0, pages.length - doneCount);
+                if (doneCount === 0 || leftCount === 0 || isExtracting) return null;
+                return (
+                  <Alert
+                    severity="info"
+                    sx={{ mb: 1.5, borderRadius: 2, '& .MuiAlert-message': { width: '100%' } }}
+                  >
+                    <Typography variant="caption" fontWeight={800} display="block" sx={{ color: '#0f172a' }}>
+                      ✓ Checkpoint Saved: {doneCount} of {pages.length} page(s) already extracted ({leftCount} left)
+                    </Typography>
+                    <Stack direction="row" spacing={1} sx={{ mt: 0.75 }}>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        onClick={() => handleExtractFolder()}
+                        sx={{ textTransform: 'none', fontWeight: 700, bgcolor: '#0f766e', '&:hover': { bgcolor: '#0d9488' } }}
+                      >
+                        Resume Next Batch
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="inherit"
+                        onClick={handleResetExtractionProgress}
+                        sx={{ textTransform: 'none', fontWeight: 700 }}
+                      >
+                        Reset Progress
+                      </Button>
+                    </Stack>
+                  </Alert>
+                );
+              })()}
+
               {/* Trigger Vision AI OCR Button */}
-              <Button
-                fullWidth
-                variant="contained"
-                size="large"
-                disabled={pages.length === 0 || isExtracting}
-                onClick={handleExtractFolder}
-                startIcon={isExtracting ? <CircularProgress size={20} color="inherit" /> : <AutoAwesome />}
-                sx={{
-                  py: 1.4,
-                  bgcolor: '#0f766e',
-                  '&:hover': { bgcolor: '#0d9488' },
-                  borderRadius: 2.5,
-                  fontWeight: 800,
-                  fontSize: '1rem',
-                  boxShadow: '0 4px 12px rgba(15, 118, 110, 0.2)'
-                }}
-              >
-                {isExtracting ? extractionStep || 'Extracting Mapped Folder...' : `Extract ${pages.length} Mapped Page(s) with AI`}
-              </Button>
+              {(() => {
+                const doneCount = extractionCheckpoint
+                  ? pages.filter(p => extractionCheckpoint.completedPageIds.includes(p.id)).length
+                  : 0;
+                const leftCount = Math.max(0, pages.length - doneCount);
+                const isResuming = doneCount > 0 && leftCount > 0;
+                return (
+                  <Button
+                    fullWidth
+                    variant="contained"
+                    size="large"
+                    disabled={pages.length === 0 || isExtracting}
+                    onClick={() => handleExtractFolder()}
+                    startIcon={isExtracting ? <CircularProgress size={20} color="inherit" /> : <AutoAwesome />}
+                    sx={{
+                      py: 1.4,
+                      bgcolor: isResuming ? '#0284c7' : '#0f766e',
+                      '&:hover': { bgcolor: isResuming ? '#0369a1' : '#0d9488' },
+                      borderRadius: 2.5,
+                      fontWeight: 800,
+                      fontSize: '1rem',
+                      boxShadow: '0 4px 12px rgba(15, 118, 110, 0.2)'
+                    }}
+                  >
+                    {isExtracting
+                      ? extractionStep || 'Extracting Mapped Folder...'
+                      : isResuming
+                      ? `▶ Resume Extraction (${leftCount} of ${pages.length} Pages Left)`
+                      : `Extract ${pages.length} Mapped Page(s) with AI`}
+                  </Button>
+                );
+              })()}
             </CardContent>
           </Card>
         </Grid>
@@ -3227,25 +3504,36 @@ export default function RecordMigration({
                         </Box>
                       </Stack>
 
-                      <Button
-                        variant="contained"
-                        size="large"
-                        disabled={pages.length === 0 || isExtracting}
-                        onClick={handleExtractFolder}
-                        startIcon={isExtracting ? <CircularProgress size={20} color="inherit" /> : <AutoAwesome />}
-                        sx={{
-                          py: 1.4,
-                          px: 4,
-                          bgcolor: '#0f766e',
-                          '&:hover': { bgcolor: '#0d9488' },
-                          borderRadius: 2.5,
-                          fontWeight: 800,
-                          fontSize: '1rem',
-                          boxShadow: '0 4px 14px rgba(15, 118, 110, 0.25)'
-                        }}
-                      >
-                        Extract {pages.length} Mapped Page(s) with AI OCR
-                      </Button>
+                      {(() => {
+                        const doneCount = extractionCheckpoint
+                          ? pages.filter(p => extractionCheckpoint.completedPageIds.includes(p.id)).length
+                          : 0;
+                        const leftCount = Math.max(0, pages.length - doneCount);
+                        const isResuming = doneCount > 0 && leftCount > 0;
+                        return (
+                          <Button
+                            variant="contained"
+                            size="large"
+                            disabled={pages.length === 0 || isExtracting}
+                            onClick={() => handleExtractFolder()}
+                            startIcon={isExtracting ? <CircularProgress size={20} color="inherit" /> : <AutoAwesome />}
+                            sx={{
+                              py: 1.4,
+                              px: 4,
+                              bgcolor: isResuming ? '#0284c7' : '#0f766e',
+                              '&:hover': { bgcolor: isResuming ? '#0369a1' : '#0d9488' },
+                              borderRadius: 2.5,
+                              fontWeight: 800,
+                              fontSize: '1rem',
+                              boxShadow: '0 4px 14px rgba(15, 118, 110, 0.25)'
+                            }}
+                          >
+                            {isResuming
+                              ? `▶ Resume Extraction (${leftCount} of ${pages.length} Pages Left)`
+                              : `Extract ${pages.length} Mapped Page(s) with AI OCR`}
+                          </Button>
+                        );
+                      })()}
                     </Stack>
                   </Box>
                 </CardContent>
@@ -3276,12 +3564,69 @@ export default function RecordMigration({
               <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 480 }}>
                 {extractionStep || 'Reading handwritten cover, family number, vitals charts, multi-page SOAP progress notes in date sequence, discharge summaries, and bills with Medical Vision AI...'}
               </Typography>
+              <Chip
+                size="small"
+                label={
+                  wakeLockActive
+                    ? '🔒 Screen Wake Lock Active — auto-saving every 6-page batch'
+                    : '💾 Auto-saving checkpoint after every 6-page batch (safe to resume)'
+                }
+                sx={{
+                  mt: 2.5,
+                  bgcolor: wakeLockActive ? '#ecfdf5' : '#f1f5f9',
+                  color: wakeLockActive ? '#065f46' : '#334155',
+                  fontWeight: 700
+                }}
+              />
             </Paper>
           )}
 
           {patientData && !isExtracting && (
             <Card elevation={0} sx={{ borderRadius: 3, border: '1px solid #e2e8f0', bgcolor: '#fff' }}>
               <CardContent sx={{ p: 2.5 }}>
+                {/* Resumable Partial-Folder Banner when phone slept or reloaded mid-extraction */}
+                {(() => {
+                  const doneCount = extractionCheckpoint
+                    ? pages.filter(p => extractionCheckpoint.completedPageIds.includes(p.id)).length
+                    : 0;
+                  const leftCount = Math.max(0, pages.length - doneCount);
+                  if (doneCount === 0 || leftCount === 0) return null;
+                  return (
+                    <Alert
+                      severity="warning"
+                      sx={{ mb: 2.5, borderRadius: 2 }}
+                      action={
+                        <Stack direction="row" spacing={1}>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            onClick={() => handleExtractFolder()}
+                            sx={{ textTransform: 'none', fontWeight: 700, bgcolor: '#0284c7', '&:hover': { bgcolor: '#0369a1' } }}
+                          >
+                            ▶ Resume ({leftCount} Left)
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="inherit"
+                            onClick={handleResetExtractionProgress}
+                            sx={{ textTransform: 'none', fontWeight: 700 }}
+                          >
+                            Reset
+                          </Button>
+                        </Stack>
+                      }
+                    >
+                      <Typography variant="body2" fontWeight={700}>
+                        Partial Extraction Checkpoint Restored ({doneCount} of {pages.length} pages extracted)
+                      </Typography>
+                      <Typography variant="caption">
+                        Your completed batches are safely saved below. Tap <strong>Resume ({leftCount} Left)</strong> to continue from the next batch without re-extracting finished pages.
+                      </Typography>
+                    </Alert>
+                  );
+                })()}
+
                 {/* Status Banners */}
                 {existingMatch && (
                   <Alert

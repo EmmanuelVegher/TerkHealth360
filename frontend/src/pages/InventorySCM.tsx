@@ -25,6 +25,7 @@ import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { BulkImportExport } from '../components/BulkImportExport';
 import { compressImage } from '../utils/imageCompressor';
+import { useLiveDataRefresh, emitLiveDataUpdate } from '../utils/liveDataEvents';
 
 // ─── Design Tokens & Theme Formatting ────────────────────────────────────────
 const PRIMARY = '#1e3a8a';
@@ -47,27 +48,74 @@ const CATEGORY_OPTIONS = [
 ];
 
 const UOM_OPTIONS = [
-  'Pack of 100',
-  'Pack of 50',
+  'Pack',
   'Pack of 10',
+  'Pack of 14',
+  'Pack of 20',
+  'Pack of 24',
+  'Pack of 28',
+  'Pack of 30',
+  'Pack of 50',
+  'Pack of 100',
+  'Card / Blister (10)',
+  'Bottle',
+  'Bottle 100ml',
+  'Bottle 200ml',
+  'Bottle 500ml',
   '1000ml Infusion Bottle',
   '500ml Infusion Bag',
   '250ml Infusion Bag',
-  'Box of 100',
-  'Box of 50',
   'Box of 10',
-  'Vial 10ml',
-  'Vial 5ml',
+  'Box of 50',
+  'Box of 100',
   'Vial',
-  'Ampoule 2ml',
-  'Ampoule 1ml',
+  'Vial 5ml',
+  'Vial 10ml',
   'Ampoule',
+  'Ampoule 1ml',
+  'Ampoule 2ml',
+  'Tube',
   'Sachet',
+  'Dropper Bottle',
+  'Inhaler',
   'Tablet',
+  'Caplet',
   'Capsule',
+  'Prefilled Syringe',
   'Roll',
-  'Bottle 500ml',
   'Piece / Unit',
+];
+
+const DOSAGE_FORM_OPTIONS = [
+  'Tablet',
+  'Caplet',
+  'Capsule',
+  'Syrup / Suspension',
+  'Injection',
+  'IV Infusion',
+  'Cream / Ointment',
+  'Eye / Ear Drops',
+  'Inhaler',
+  'Suppository',
+  'Powder / Sachet',
+  'Medical Consumable',
+];
+
+const DISPENSING_UNIT_OPTIONS = [
+  'Tablet',
+  'Caplet',
+  'Capsule',
+  'mL',
+  'Vial',
+  'Ampoule',
+  'Prefilled Syringe',
+  'Bottle',
+  'Sachet',
+  'Tube',
+  'Drop',
+  'Puff',
+  'Suppository',
+  'Unit',
 ];
 
 const TEMP_RANGE_OPTIONS = [
@@ -244,12 +292,33 @@ const InventorySCM = () => {
   const [activeTab, setActiveTab] = useState(0);
   const [loading, setLoading] = useState(false);
 
+  const isAdminOrSuperAdmin = useMemo(() => {
+    const role = String(user?.role || '').toUpperCase();
+    const roles: string[] = Array.isArray(user?.roles) ? user.roles.map((r: any) => String(r).toUpperCase()) : [];
+    const designation = String(user?.designation || '').toLowerCase();
+    return (
+      role === 'SUPER_ADMIN' ||
+      role === 'ADMIN' ||
+      roles.includes('SUPER_ADMIN') ||
+      roles.includes('ADMIN') ||
+      designation.includes('admin')
+    );
+  }, [user]);
+
   useEffect(() => {
     const path = location.pathname.replace(/\/$/, '');
 
     if (path.startsWith('/inventory/master')) {
       setActiveTab(0);
-      if (path === '/inventory/master/locations') setSubTab0(1);
+      if (path === '/inventory/master/locations') {
+        if (!isAdminOrSuperAdmin) {
+          enqueueSnackbar('Warehouse Locations configuration is restricted to Admin and Super Admin.', { variant: 'warning' });
+          navigate('/inventory/master/catalogue', { replace: true });
+          setSubTab0(0);
+        } else {
+          setSubTab0(1);
+        }
+      }
       else if (path === '/inventory/master/stock-balance') setSubTab0(2);
       else if (path === '/inventory/master/expiry-tracker') setSubTab0(3);
       else setSubTab0(0);
@@ -389,9 +458,11 @@ const InventorySCM = () => {
     code: '',
     name: '',
     genericName: '',
+    dosageForm: 'Tablet',
+    strength: '',
     category: 'Pharmaceuticals',
-    uom: 'Pack of 100',
-    unitsPerPack: '100',
+    uom: 'Pack of 10',
+    unitsPerPack: '10',
     baseDispensingUnit: 'Tablet',
     allowSplitDispensing: true,
     valuationPrice: '1000',
@@ -411,8 +482,10 @@ const InventorySCM = () => {
           code: editingItem.itemCode || editingItem.code || '',
           name: editingItem.name || editingItem.brandName || '',
           genericName: editingItem.genericName || '',
+          dosageForm: editingItem.dosageForm || 'Tablet',
+          strength: editingItem.strength || '',
           category: editingItem.category || editingItem.classification || 'Pharmaceuticals',
-          uom: editingItem.uom || editingItem.unitOfMeasure || 'Pack of 100',
+          uom: editingItem.uom || editingItem.unitOfMeasure || 'Pack of 10',
           unitsPerPack: String(existingPack),
           baseDispensingUnit: editingItem.baseDispensingUnit || (existingPack > 1 ? 'Tablet' : 'Unit'),
           allowSplitDispensing: Boolean(editingItem.allowSplitDispensing),
@@ -430,6 +503,8 @@ const InventorySCM = () => {
           code: randomCode,
           name: '',
           genericName: '',
+          dosageForm: 'Tablet',
+          strength: '',
           category: 'Pharmaceuticals',
           uom: 'Pack of 10',
           unitsPerPack: '10',
@@ -476,6 +551,7 @@ const InventorySCM = () => {
   };
   const [whDialogOpen, setWhDialogOpen] = useState(false);
   const [editingWarehouse, setEditingWarehouse] = useState<any>(null);
+  const [departments, setDepartments] = useState<any[]>([]);
   const [batchDialogOpen, setBatchDialogOpen] = useState(false);
   const [editingBatch, setEditingBatch] = useState<any>(null);
   const [adjDialogOpen, setAdjDialogOpen] = useState(false);
@@ -484,6 +560,7 @@ const InventorySCM = () => {
   const [reqDialogOpen, setReqDialogOpen] = useState(false);
   const [poDialogOpen, setPoDialogOpen] = useState(false);
   const [grnDialogOpen, setGrnDialogOpen] = useState(false);
+  const [grnRequisition, setGrnRequisition] = useState<any | null>(null);
   const [selectedPoSupplierId, setSelectedPoSupplierId] = useState<string>('');
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const [selectedTransferItem, setSelectedTransferItem] = useState<string>('');
@@ -548,10 +625,10 @@ const InventorySCM = () => {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [itRes, whRes, baRes, adRes, suRes, reRes, poRes, grRes, trRes, ccRes, devRes, riRes, frRes, anRes] = await Promise.all([
+      const results = await Promise.allSettled([
         api.get('/inventory/items'),
-        api.get('/inventory/warehouses'),
-        api.get('/inventory/batches'),
+        api.get('/inventory/warehouses', { params: { _t: Date.now() } }),
+        api.get('/inventory/batches', { params: { _t: Date.now() } }),
         api.get('/inventory/adjustments'),
         api.get('/inventory/suppliers'),
         api.get('/inventory/requisitions'),
@@ -560,24 +637,31 @@ const InventorySCM = () => {
         api.get('/inventory/transfers'),
         api.get('/inventory/coldchain'),
         api.get('/inventory/coldchain/devices'),
-        api.get('/inventory/risks'),
+        api.get('/inventory/risks', { params: { _t: Date.now() } }),
         api.get('/inventory/fraud'),
         api.get('/inventory/analytics'),
       ]);
-      setItems(itRes.data.data || []);
-      setWarehouses(whRes.data.data || []);
-      setBatches(baRes.data.data || []);
-      setAdjustments(adRes.data.data || []);
-      setSuppliers(suRes.data.data || []);
-      setRequisitions(reRes.data.data || []);
-      setOrders(poRes.data.data || []);
-      setReceipts(grRes.data.data || []);
-      setTransfers(trRes.data.data || []);
-      setColdchain(ccRes.data.data || []);
-      setThermometerDevices(devRes.data.data || []);
-      setRisks(riRes.data.data || []);
-      setFraud(frRes.data.data || []);
-      setAnalytics(anRes.data.data || {});
+      const pick = (idx: number, fallback: any = []) =>
+        results[idx].status === 'fulfilled' ? ((results[idx] as PromiseFulfilledResult<any>).value?.data?.data ?? fallback) : null;
+
+      const itData = pick(0); if (itData !== null) setItems(itData);
+      const whData = pick(1); if (whData !== null) setWarehouses(whData);
+      const baData = pick(2); if (baData !== null) setBatches(baData);
+      const adData = pick(3); if (adData !== null) setAdjustments(adData);
+      const suData = pick(4); if (suData !== null) setSuppliers(suData);
+      const reData = pick(5); if (reData !== null) setRequisitions(reData);
+      const poData = pick(6); if (poData !== null) setOrders(poData);
+      const grData = pick(7); if (grData !== null) setReceipts(grData);
+      const trData = pick(8); if (trData !== null) setTransfers(trData);
+      const ccData = pick(9); if (ccData !== null) setColdchain(ccData);
+      const devData = pick(10); if (devData !== null) setThermometerDevices(devData);
+      const riData = pick(11); if (riData !== null) setRisks(riData);
+      const frData = pick(12); if (frData !== null) setFraud(frData);
+      const anData = pick(13, {}); if (anData !== null) setAnalytics(anData);
+
+      if (results.every(r => r.status === 'rejected')) {
+        enqueueSnackbar('Failed to load supply chain data', { variant: 'error' });
+      }
 
       // Fetch Banks configured in Settings / System
       api.get('/system/banks').then(res => {
@@ -588,6 +672,14 @@ const InventorySCM = () => {
           }
         }
       }).catch(() => {});
+
+      // Fetch Hospital Departments for Warehouse-to-Department linking
+      api.get('/departments').then(res => {
+        const list = Array.isArray(res.data) ? res.data : (res.data?.data || []);
+        if (Array.isArray(list)) {
+          setDepartments(list.filter((d: any) => d && d.isActive !== false));
+        }
+      }).catch(() => {});
     } catch {
       enqueueSnackbar('Failed to load supply chain data', { variant: 'error' });
     }
@@ -595,6 +687,12 @@ const InventorySCM = () => {
   }, [enqueueSnackbar]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+
+  // Live event listener: automatically refresh Risk Register and all Inventory/SCM views
+  // whenever any mutation occurs (same tab or across browser tabs) without manual refresh.
+  useLiveDataRefresh(() => {
+    fetchData();
+  }, ['pharmacy', 'inventory', 'billing', 'general'], 250);
 
   // ─── Form Handlers ────────────────────────────────────────────────────────
   const handleAddItem = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -604,6 +702,8 @@ const InventorySCM = () => {
       code: itemForm.code || (fd.get('code') as string),
       name: itemForm.name || (fd.get('name') as string),
       genericName: itemForm.genericName || (fd.get('genericName') as string),
+      dosageForm: itemForm.dosageForm || 'Tablet',
+      strength: itemForm.strength || '',
       category: itemForm.category || (fd.get('category') as string),
       uom: itemForm.uom || (fd.get('uom') as string),
       unitsPerPack: Math.max(1, Number(itemForm.unitsPerPack || 1)),
@@ -620,11 +720,13 @@ const InventorySCM = () => {
     try {
       if (editingItem) {
         await api.put(`/inventory/items/${editingItem.id}`, payload);
-        enqueueSnackbar('Catalogue item updated successfully', { variant: 'success' });
+        enqueueSnackbar('Catalogue item updated & synced with Cashier Charge Master', { variant: 'success' });
       } else {
         await api.post('/inventory/items', payload);
-        enqueueSnackbar('Catalogue item registered successfully', { variant: 'success' });
+        enqueueSnackbar('Catalogue item registered & synced with Cashier Charge Master', { variant: 'success' });
       }
+      emitLiveDataUpdate('billing', '/billing/charge-master');
+      emitLiveDataUpdate('pharmacy', '/inventory/items');
       setItemDialogOpen(false);
       setEditingItem(null);
       fetchData();
@@ -852,8 +954,10 @@ const InventorySCM = () => {
       code: extractedDrug.code || `MED-${Math.floor(100000 + Math.random() * 900000)}`,
       name: extractedDrug.name || '',
       genericName: extractedDrug.genericName || '',
+      dosageForm: extractedDrug.dosageForm || 'Tablet',
+      strength: extractedDrug.strength || '',
       category: extractedDrug.category || 'Pharmaceuticals',
-      uom: extractedDrug.uom || 'Pack of 100',
+      uom: extractedDrug.uom || 'Pack of 10',
       unitsPerPack: String(extractedDrug.unitsPerPack || 10),
       baseDispensingUnit: extractedDrug.baseDispensingUnit || 'Tablet',
       allowSplitDispensing: Boolean(extractedDrug.allowSplitDispensing ?? true),
@@ -873,25 +977,40 @@ const InventorySCM = () => {
   const handleAddWarehouse = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
+    const deptId = String(fd.get('departmentId') || '').trim();
+    const matchedDept = departments.find((d: any) => d.id === deptId);
     const payload = {
-      name: fd.get('name'),
-      code: fd.get('code'),
-      location: fd.get('location'),
-      capacity: Number(fd.get('capacity')),
+      name: String(fd.get('name') || '').trim(),
+      code: String(fd.get('code') || '').trim(),
+      location: String(fd.get('location') || '').trim(),
+      capacity: Number(fd.get('capacity') || 0),
+      departmentId: deptId,
+      departmentName: matchedDept?.name || '',
+      departmentCode: matchedDept?.code || '',
     };
     try {
       if (editingWarehouse) {
-        await api.put(`/inventory/warehouses/${editingWarehouse.id}`, payload);
-        enqueueSnackbar('Warehouse structure updated', { variant: 'success' });
+        const res = await api.put(`/inventory/warehouses/${editingWarehouse.id}`, payload);
+        const updated = res.data?.data || { ...editingWarehouse, ...payload };
+        setWarehouses(prev => prev.map(w => (w.id === editingWarehouse.id ? { ...w, ...updated } : w)));
+        enqueueSnackbar('Warehouse structure updated across the system', { variant: 'success' });
       } else {
-        await api.post('/inventory/warehouses', payload);
+        const res = await api.post('/inventory/warehouses', payload);
+        const created = res.data?.data;
+        if (created) {
+          setWarehouses(prev => [...prev, created]);
+        }
         enqueueSnackbar('Warehouse structure configured', { variant: 'success' });
       }
       setWhDialogOpen(false);
       setEditingWarehouse(null);
-      fetchData();
-    } catch {
-      enqueueSnackbar(`Failed to ${editingWarehouse ? 'update' : 'create'} warehouse`, { variant: 'error' });
+      emitLiveDataUpdate('pharmacy', '/inventory/warehouses');
+      await fetchData();
+    } catch (err: any) {
+      enqueueSnackbar(
+        err?.response?.data?.error || `Failed to ${editingWarehouse ? 'update' : 'create'} warehouse`,
+        { variant: 'error' }
+      );
     }
   };
 
@@ -1052,6 +1171,7 @@ const InventorySCM = () => {
     try {
       await api.post('/inventory/receipts', {
         poId,
+        requisitionId: grnRequisition?.id || undefined,
         supplierId,
         itemId,
         itemCode: selectedItem?.code,
@@ -1067,6 +1187,7 @@ const InventorySCM = () => {
       });
       enqueueSnackbar(`Goods Receipt verified & ${quantity} units logged to Warehouse Stock Batch (${batchNo})`, { variant: 'success' });
       setGrnDialogOpen(false);
+      setGrnRequisition(null);
       fetchData();
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.error || 'Failed to verify Goods Receipt', { variant: 'error' });
@@ -1149,19 +1270,28 @@ const InventorySCM = () => {
 
   const handleAddRisk = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const fd = new FormData(e.currentTarget);
+    const formEl = e.currentTarget;
+    const fd = new FormData(formEl);
+    const likelihoodVal = String(fd.get('likelihood') || 'MEDIUM');
     try {
-      await api.post('/inventory/risks', {
+      const res = await api.post('/inventory/risks', {
         category: fd.get('category'),
         title: fd.get('title'),
         description: fd.get('title'),
         impact: fd.get('impact'),
-        likelihood: fd.get('likelihood'),
+        likelihood: likelihoodVal,
         mitigation: fd.get('mitigation'),
       });
+      const created = res.data?.data || res.data;
+      if (created && (created.id || created.riskId)) {
+        const enriched = { ...created, likelihood: created.likelihood || likelihoodVal };
+        setRisks(prev => [enriched, ...prev.filter(r => r.id !== enriched.id)]);
+      }
       enqueueSnackbar('Enterprise SCM Risk registered and mitigation active', { variant: 'success' });
+      formEl.reset();
       setRiskDialogOpen(false);
-      fetchData();
+      emitLiveDataUpdate('pharmacy', '/inventory/risks');
+      await fetchData();
     } catch (err: any) {
       enqueueSnackbar(err.response?.data?.error || 'Failed to log SCM risk', { variant: 'error' });
     }
@@ -1897,7 +2027,7 @@ const InventorySCM = () => {
                           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 0.3 }}>
                             {warehouses.map(w => {
                               const locStock = calculateStockForLoc(w.id || w.code);
-                              const shortName = w.code === 'WH-MAIN' ? 'Central' : w.code === 'DISP-MAIN' ? 'Dispensary' : w.name;
+                              const shortName = w.name || w.code;
                               return (
                                 <Chip
                                   key={w.id || w.code}
@@ -1967,6 +2097,13 @@ const InventorySCM = () => {
 
       {/* ── 17.1.2 Warehouse Locations ── */}
       <TabPanel value={subTab0} index={1}>
+        {!isAdminOrSuperAdmin ? (
+          <Alert severity="warning" sx={{ borderRadius: 2 }}>
+            <AlertTitle sx={{ fontWeight: 800 }}>Access Restricted</AlertTitle>
+            Warehouse Structure & Location configuration is restricted to <strong>Admin</strong> and <strong>Super Admin</strong> accounts only.
+          </Alert>
+        ) : (
+        <>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
           <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>Warehouse Structure & Location Hierarchy (FR-INV-011–015)</Typography>
           <Stack direction="row" spacing={1}>
@@ -1982,7 +2119,7 @@ const InventorySCM = () => {
           <Table size="small">
             <TableHead sx={{ bgcolor: SECONDARY }}>
               <TableRow>
-                {['Code', 'Warehouse Name', 'Location', 'Capacity Limit', 'Utilization (%)', 'Status', 'Actions'].map(h => (
+                {['Code', 'Warehouse Name', 'Linked Department', 'Location', 'Capacity Limit', 'Utilization (%)', 'Status', 'Actions'].map(h => (
                   <TableCell key={h} sx={{ color: '#ffffff !important', fontWeight: 700, fontSize: '0.75rem' }}>{h}</TableCell>
                 ))}
               </TableRow>
@@ -2004,6 +2141,13 @@ const InventorySCM = () => {
                   <TableRow key={w.id} hover>
                     <TableCell sx={{ fontFamily: 'monospace', fontWeight: 700 }}>{w.code}</TableCell>
                     <TableCell sx={{ fontWeight: 600 }}>{w.name}</TableCell>
+                    <TableCell>
+                      {w.departmentName ? (
+                        <Chip label={w.departmentName} size="small" color="primary" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                      ) : (
+                        <Typography variant="caption" color="text.secondary">Unassigned</Typography>
+                      )}
+                    </TableCell>
                     <TableCell>{w.location}</TableCell>
                     <TableCell>{w.capacity.toLocaleString()}</TableCell>
                     <TableCell>
@@ -2022,7 +2166,7 @@ const InventorySCM = () => {
                       </IconButton>
                       <IconButton size="small" color="error" onClick={() => {
                         if (w.code === 'WH-MAIN') {
-                          enqueueSnackbar('Central Pharmacy Warehouse is the core system store and cannot be deleted.', { variant: 'warning' });
+                          enqueueSnackbar(`${w.name || 'Central Pharmacy Warehouse'} is the core system store and cannot be deleted.`, { variant: 'warning' });
                           return;
                         }
                         setDeletingLocation(w);
@@ -2039,6 +2183,8 @@ const InventorySCM = () => {
             </TableBody>
           </Table>
         </TableContainer>
+        </>
+        )}
       </TabPanel>
 
       {/* ── 17.1.3 Stock Balance & Adjustments ── */}
@@ -2547,6 +2693,15 @@ const InventorySCM = () => {
               exportFileName="Requisitions_Template"
               templateData={[{ itemId: 'uuid-1234', quantity: 100 }]}
             />
+            <Button
+              variant="outlined"
+              color="success"
+              startIcon={<CheckCircle />}
+              onClick={() => { setGrnRequisition(null); setGrnDialogOpen(true); }}
+              sx={{ fontWeight: 700, textTransform: 'none' }}
+            >
+              Goods Received
+            </Button>
             <Button variant="contained" startIcon={<RequestPage />} onClick={() => setReqDialogOpen(true)} sx={{ bgcolor: PRIMARY }}>Create Requisition</Button>
           </Stack>
         </Box>
@@ -2583,7 +2738,38 @@ const InventorySCM = () => {
                     <TableCell><StatusChip label={rStatus} /></TableCell>
                     <TableCell>
                       {(rStatus === 'PENDING' || rStatus === 'PENDING_APPROVAL') && (
-                        <Button size="small" variant="contained" color="success" onClick={async () => { await api.patch(`/inventory/requisitions/${req.id}/approve`); enqueueSnackbar('Requisition Approved', { variant: 'success' }); fetchData(); }}>Approve</Button>
+                        <Button size="small" variant="contained" color="success" onClick={async () => { await api.patch(`/inventory/requisitions/${req.id}/approve`); enqueueSnackbar('Requisition Approved — ready for Goods Received!', { variant: 'success' }); fetchData(); }}>
+                          Approve
+                        </Button>
+                      )}
+                      {rStatus === 'APPROVED' && (
+                        <Button
+                          size="small"
+                          variant="contained"
+                          color="primary"
+                          onClick={() => {
+                            // Parse item code & qty from requisition notes if itemId not directly attached
+                            const codeMatch = String(rNotes || '').match(/\(([A-Z0-9-]+)\)/i);
+                            const qtyMatch = String(rNotes || '').match(/Qty:\s*(\d+)/i);
+                            const matchedItem = items.find(
+                              (it: any) =>
+                                it.id === req.itemId ||
+                                (codeMatch?.[1] && String(it.code || '').toLowerCase() === codeMatch[1].toLowerCase())
+                            );
+                            setGrnRequisition({
+                              ...req,
+                              resolvedItemId: matchedItem?.id || items[0]?.id || '',
+                              resolvedQty: qtyMatch ? Number(qtyMatch[1]) : (req.quantity || 1),
+                            });
+                            setGrnDialogOpen(true);
+                          }}
+                          sx={{ textTransform: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
+                        >
+                          Goods Received
+                        </Button>
+                      )}
+                      {rStatus === 'RECEIVED' && (
+                        <Chip label="✓ Goods Received" size="small" color="success" variant="outlined" sx={{ fontWeight: 800, fontSize: '0.68rem' }} />
                       )}
                     </TableCell>
                   </TableRow>
@@ -2890,7 +3076,7 @@ const InventorySCM = () => {
                             itemId: item.id,
                             itemCode,
                             itemName,
-                            dept: 'Central Pharmacy Warehouse',
+                            dept: warehouses.find(w => w.code === 'WH-MAIN')?.name || warehouses[0]?.name || 'Central Pharmacy Store',
                             quantity: reorderQty,
                             fundingSource: 'HOSPITAL_FUNDED'
                           }).then(() => {
@@ -3147,7 +3333,7 @@ const InventorySCM = () => {
                 <TableBody>
                   {coldchain.map(log => {
                     const wh = warehouses.find(w => w.id === log.warehouseId || w.id === log.warehouse?.id || w.code === log.warehouse?.code);
-                    const whName = wh?.name || log.warehouse?.name || 'Central Pharmacy Warehouse';
+                    const whName = wh?.name || log.warehouse?.name || warehouses[0]?.name || 'Central Store';
                     const unitName = log.storageUnit || log.storageUnitName || log.deviceId || 'Pharma Refrigerator 1';
                     const tempVal = Number(log.currentTemp ?? log.temperature ?? 4.2);
                     const statusVal = log.status || (tempVal >= 2 && tempVal <= 8 ? 'NORMAL' : 'EXCURSION');
@@ -3728,96 +3914,183 @@ const InventorySCM = () => {
                   {CATEGORY_OPTIONS.map(c => <MenuItem key={c} value={c}>{c}</MenuItem>)}
                 </TextField>
               </Grid>
-              <Grid item xs={6}>
-                <TextField
-                  select
-                  label="Unit of Measure (Pack / Container)"
-                  name="uom"
-                  size="small"
-                  fullWidth
-                  value={itemForm.uom}
-                  onChange={e => {
-                    const nextUom = e.target.value;
-                    const m = nextUom.match(/pack of (\d+)/i);
-                    const inferredUnits = m ? Number(m[1]) : /card/i.test(nextUom) ? 10 : 1;
-                    setItemForm({
-                      ...itemForm,
-                      uom: nextUom,
-                      unitsPerPack: String(inferredUnits),
-                      allowSplitDispensing: inferredUnits > 1,
-                    });
-                  }}
+
+              {/* Drug Form, Packaging Type & Split-Unit Dispensing (Bidirectional Sync with Prescriptions & Cashier Charge Master) */}
+              <Grid item xs={12}>
+                <Paper
+                  variant="outlined"
+                  sx={{ p: 1.75, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}
                 >
-                  {UOM_OPTIONS.map(u => <MenuItem key={u} value={u}>{u}</MenuItem>)}
-                </TextField>
-              </Grid>
-              <Grid item xs={6}>
-                <TextField
-                  label="Pack / Unit Selling Price (₦) *"
-                  name="valuationPrice"
-                  type="number"
-                  size="small"
-                  fullWidth
-                  required
-                  value={itemForm.valuationPrice}
-                  onChange={e => setItemForm({ ...itemForm, valuationPrice: e.target.value })}
-                />
-              </Grid>
-              <Grid item xs={4}>
-                <TextField
-                  label="Qty Inside Pack/Card"
-                  type="number"
-                  size="small"
-                  fullWidth
-                  inputProps={{ min: 1 }}
-                  value={itemForm.unitsPerPack}
-                  onChange={e => setItemForm({ ...itemForm, unitsPerPack: e.target.value })}
-                  helperText="e.g. 10 tabs/card, 24/pack"
-                />
-              </Grid>
-              <Grid item xs={4}>
-                <TextField
-                  select
-                  label="Inner Dispensing Unit"
-                  size="small"
-                  fullWidth
-                  value={itemForm.baseDispensingUnit}
-                  onChange={e => setItemForm({ ...itemForm, baseDispensingUnit: e.target.value })}
-                >
-                  {['Tablet', 'Capsule', 'Vial', 'Ampoule', 'Bottle', 'Sachet', 'Tube', 'Unit'].map(u => (
-                    <MenuItem key={u} value={u}>{u}</MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-              <Grid item xs={4} sx={{ display: 'flex', alignItems: 'center' }}>
-                <FormControlLabel
-                  control={
-                    <Switch
-                      size="small"
-                      checked={itemForm.allowSplitDispensing && Number(itemForm.unitsPerPack || 1) > 1}
-                      disabled={Number(itemForm.unitsPerPack || 1) <= 1}
-                      onChange={e => setItemForm({ ...itemForm, allowSplitDispensing: e.target.checked })}
-                    />
-                  }
-                  label={<Typography variant="caption" fontWeight={700}>Allow Loose Split</Typography>}
-                />
-              </Grid>
-              {Number(itemForm.unitsPerPack || 1) > 1 && (
-                <Grid item xs={12}>
-                  <Alert severity={itemForm.allowSplitDispensing ? 'success' : 'info'} sx={{ py: 0.3, borderRadius: 2 }}>
-                    {itemForm.allowSplitDispensing ? (
-                      <>
-                        <strong>Loose Dispensing Enabled:</strong> 1 {itemForm.uom} = <strong>{itemForm.unitsPerPack} {itemForm.baseDispensingUnit}s</strong> ·
-                        Auto Unit Price = <strong>₦{Math.round((Number(itemForm.valuationPrice) || 0) / Math.max(1, Number(itemForm.unitsPerPack) || 1)).toLocaleString()} / {itemForm.baseDispensingUnit}</strong> (prorated automatically for OPD/IPD day-based prescriptions).
-                      </>
-                    ) : (
-                      <>
-                        <strong>Whole-Pack Only:</strong> Dispensed & billed as sealed full <strong>{itemForm.uom}</strong> ({itemForm.unitsPerPack} {itemForm.baseDispensingUnit}s inside) at <strong>₦{(Number(itemForm.valuationPrice) || 0).toLocaleString()}</strong>.
-                      </>
+                  <Typography variant="caption" sx={{ fontWeight: 800, color: PRIMARY, textTransform: 'uppercase', letterSpacing: 0.4, display: 'block', mb: 1.25 }}>
+                    Drug Form, Container Packaging & Split-Unit Dispensing (Syncs Bidirectionally with Prescriptions & Cashier Charge Master)
+                  </Typography>
+                  <Grid container spacing={1.5}>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        select
+                        label="Drug Form / Type *"
+                        size="small"
+                        fullWidth
+                        value={DOSAGE_FORM_OPTIONS.includes(itemForm.dosageForm) ? itemForm.dosageForm : 'Tablet'}
+                        onChange={e => {
+                          const nextForm = e.target.value;
+                          const inferredUnit =
+                            nextForm === 'Caplet' ? 'Caplet'
+                            : nextForm === 'Capsule' ? 'Capsule'
+                            : nextForm === 'Syrup / Suspension' ? 'mL'
+                            : nextForm === 'Injection' ? 'Vial'
+                            : nextForm === 'IV Infusion' ? 'Bottle'
+                            : nextForm === 'Cream / Ointment' ? 'Tube'
+                            : nextForm === 'Eye / Ear Drops' ? 'Drop'
+                            : nextForm === 'Inhaler' ? 'Puff'
+                            : nextForm === 'Suppository' ? 'Suppository'
+                            : nextForm === 'Powder / Sachet' ? 'Sachet'
+                            : nextForm === 'Medical Consumable' ? 'Unit'
+                            : 'Tablet';
+                          setItemForm({ ...itemForm, dosageForm: nextForm, baseDispensingUnit: inferredUnit });
+                        }}
+                      >
+                        {DOSAGE_FORM_OPTIONS.map(f => <MenuItem key={f} value={f}>{f}</MenuItem>)}
+                      </TextField>
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        label="Strength / Concentration"
+                        size="small"
+                        fullWidth
+                        placeholder="e.g. 500mg, 100mg/5ml, 1g"
+                        value={itemForm.strength}
+                        onChange={e => setItemForm({ ...itemForm, strength: e.target.value })}
+                      />
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        select
+                        label="Packaging / Container Type (Pack, Bottle, Vial, Card) *"
+                        name="uom"
+                        size="small"
+                        fullWidth
+                        value={UOM_OPTIONS.includes(itemForm.uom) ? itemForm.uom : 'Pack of 10'}
+                        onChange={e => {
+                          const nextUom = e.target.value;
+                          const packMatch = nextUom.match(/(?:pack|box) of (\d+)/i);
+                          const mlMatch = nextUom.match(/(\d+)\s*ml/i);
+                          const inferredUnits = packMatch
+                            ? Number(packMatch[1])
+                            : /card|blister/i.test(nextUom)
+                              ? 10
+                              : /bottle/i.test(nextUom) && mlMatch
+                                ? Number(mlMatch[1])
+                                : 1;
+                          const inferredDispUnit = /bottle/i.test(nextUom) && mlMatch
+                            ? 'mL'
+                            : /bottle/i.test(nextUom)
+                              ? 'Bottle'
+                              : /vial/i.test(nextUom)
+                                ? 'Vial'
+                                : /ampoule/i.test(nextUom)
+                                  ? 'Ampoule'
+                                  : /tube/i.test(nextUom)
+                                    ? 'Tube'
+                                    : /sachet/i.test(nextUom)
+                                      ? 'Sachet'
+                                      : /caplet/i.test(nextUom)
+                                        ? 'Caplet'
+                                        : /capsule/i.test(nextUom)
+                                          ? 'Capsule'
+                                          : /syringe/i.test(nextUom)
+                                            ? 'Prefilled Syringe'
+                                            : itemForm.baseDispensingUnit || 'Tablet';
+                          setItemForm({
+                            ...itemForm,
+                            uom: nextUom,
+                            unitsPerPack: String(inferredUnits),
+                            baseDispensingUnit: inferredDispUnit,
+                            allowSplitDispensing: inferredUnits > 1,
+                          });
+                        }}
+                      >
+                        {UOM_OPTIONS.map(u => <MenuItem key={u} value={u}>{u}</MenuItem>)}
+                      </TextField>
+                    </Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        label="Pack / Container Selling Price (₦) *"
+                        name="valuationPrice"
+                        type="number"
+                        size="small"
+                        fullWidth
+                        required
+                        value={itemForm.valuationPrice}
+                        onChange={e => setItemForm({ ...itemForm, valuationPrice: e.target.value })}
+                      />
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <TextField
+                        label="Split Units Inside Pack / Bottle"
+                        type="number"
+                        size="small"
+                        fullWidth
+                        inputProps={{ min: 1 }}
+                        value={itemForm.unitsPerPack}
+                        onChange={e => {
+                          const qty = e.target.value;
+                          setItemForm({
+                            ...itemForm,
+                            unitsPerPack: qty,
+                            allowSplitDispensing: Number(qty || 1) > 1 ? itemForm.allowSplitDispensing : false,
+                          });
+                        }}
+                        helperText="e.g. 10 tabs/card, 24/pack, 100ml/bottle"
+                      />
+                    </Grid>
+                    <Grid item xs={12} sm={4}>
+                      <TextField
+                        select
+                        label="Prescription Split Unit"
+                        size="small"
+                        fullWidth
+                        value={DISPENSING_UNIT_OPTIONS.includes(itemForm.baseDispensingUnit) ? itemForm.baseDispensingUnit : 'Tablet'}
+                        onChange={e => setItemForm({ ...itemForm, baseDispensingUnit: e.target.value })}
+                        helperText="Unit used on OPD/IPD Prescriptions"
+                      >
+                        {DISPENSING_UNIT_OPTIONS.map(u => (
+                          <MenuItem key={u} value={u}>{u}</MenuItem>
+                        ))}
+                      </TextField>
+                    </Grid>
+                    <Grid item xs={12} sm={4} sx={{ display: 'flex', alignItems: 'center' }}>
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            size="small"
+                            checked={itemForm.allowSplitDispensing && Number(itemForm.unitsPerPack || 1) > 1}
+                            disabled={Number(itemForm.unitsPerPack || 1) <= 1}
+                            onChange={e => setItemForm({ ...itemForm, allowSplitDispensing: e.target.checked })}
+                          />
+                        }
+                        label={<Typography variant="caption" fontWeight={700}>Allow Loose Split Dispensing</Typography>}
+                      />
+                    </Grid>
+                    {Number(itemForm.unitsPerPack || 1) > 1 && (
+                      <Grid item xs={12}>
+                        <Alert severity={itemForm.allowSplitDispensing ? 'success' : 'info'} sx={{ py: 0.3, borderRadius: 2 }}>
+                          {itemForm.allowSplitDispensing ? (
+                            <>
+                              <strong>Loose Split Dispensing Enabled:</strong> 1 {itemForm.uom} = <strong>{itemForm.unitsPerPack} {itemForm.baseDispensingUnit}(s)</strong> ·
+                              Auto Unit Price = <strong>₦{Math.round((Number(itemForm.valuationPrice) || 0) / Math.max(1, Number(itemForm.unitsPerPack) || 1)).toLocaleString()} / {itemForm.baseDispensingUnit}</strong> (prorated automatically on OPD/IPD prescriptions & Cashier Charge Master).
+                            </>
+                          ) : (
+                            <>
+                              <strong>Whole Container Only:</strong> Dispensed & billed as sealed full <strong>{itemForm.uom}</strong> ({itemForm.unitsPerPack} {itemForm.baseDispensingUnit}(s) inside) at <strong>₦{(Number(itemForm.valuationPrice) || 0).toLocaleString()}</strong>.
+                            </>
+                          )}
+                        </Alert>
+                      </Grid>
                     )}
-                  </Alert>
-                </Grid>
-              )}
+                  </Grid>
+                </Paper>
+              </Grid>
               <Grid item xs={6}>
                 <TextField
                   label="Min Stock Alert Level"
@@ -3911,6 +4184,22 @@ const InventorySCM = () => {
             <Stack spacing={2}>
               <TextField label="Location Name" name="name" size="small" fullWidth required defaultValue={editingWarehouse?.name} />
               <TextField label="Short Code" name="code" size="small" fullWidth required defaultValue={editingWarehouse?.code} />
+              <TextField
+                select
+                label="Linked Hospital Department"
+                name="departmentId"
+                size="small"
+                fullWidth
+                defaultValue={editingWarehouse?.departmentId || ''}
+                helperText="Links this dispensary/store directly to a clinical department (e.g. Emergency / A&E, Operating Theatre, Laboratory)"
+              >
+                <MenuItem value=""><em>— None / General Store —</em></MenuItem>
+                {departments.map((d: any) => (
+                  <MenuItem key={d.id} value={d.id}>
+                    {d.name}{d.code ? ` (${d.code})` : ''}
+                  </MenuItem>
+                ))}
+              </TextField>
               <TextField label="Physical Address" name="location" size="small" fullWidth defaultValue={editingWarehouse?.location} />
               <TextField label="Capacity Limit" type="number" name="capacity" size="small" fullWidth defaultValue={editingWarehouse?.capacity} />
             </Stack>
@@ -4015,8 +4304,7 @@ const InventorySCM = () => {
               <Grid item xs={12}><TextField select label="Select Item" name="itemId" size="small" fullWidth required defaultValue="">{items.map(i => <MenuItem key={i.id} value={i.id}>{i.name} ({i.code})</MenuItem>)}</TextField></Grid>
               <Grid item xs={6}><TextField select label="Requesting Department" name="dept" size="small" fullWidth defaultValue="Pharmacy">{['Pharmacy', 'Laboratory', 'Theatre', 'A&E', 'ICU'].map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}</TextField></Grid>
               <Grid item xs={6}><TextField label="Requisition Quantity" type="number" name="quantity" size="small" fullWidth required /></Grid>
-              <Grid item xs={6}><TextField select label="Funding Source" name="fundingSource" size="small" fullWidth defaultValue="HOSPITAL_FUNDED"><MenuItem value="HOSPITAL_FUNDED">Hospital Core Funds</MenuItem><MenuItem value="DONOR_PROGRAMME">Donor Programme</MenuItem></TextField></Grid>
-              <Grid item xs={6}><TextField label="Donor / Grant Reference" name="donorProgramme" size="small" fullWidth placeholder="e.g. CDC/CARITAS" /></Grid>
+              <Grid item xs={12}><TextField select label="Funding Source" name="fundingSource" size="small" fullWidth defaultValue="HOSPITAL_FUNDED"><MenuItem value="HOSPITAL_FUNDED">Hospital Core Funds</MenuItem></TextField></Grid>
             </Grid>
           </DialogContent>
           <DialogActions><Button onClick={() => setReqDialogOpen(false)}>Cancel</Button><Button type="submit" variant="contained">Submit Requisition</Button></DialogActions>
@@ -4031,8 +4319,7 @@ const InventorySCM = () => {
             <Stack spacing={2}>
               <TextField select label="Select qualified Supplier" name="supplierId" size="small" fullWidth required defaultValue="">{suppliers.map(s => <MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>)}</TextField>
               <TextField label="Total PO Amount (₦)" name="totalAmount" type="number" size="small" fullWidth required />
-              <TextField select label="Funding Source" name="fundingSource" size="small" fullWidth defaultValue="HOSPITAL_FUNDED"><MenuItem value="HOSPITAL_FUNDED">Hospital Core Funds</MenuItem><MenuItem value="DONOR_PROGRAMME">Donor Programme</MenuItem></TextField>
-              <TextField label="Donor / Grant Reference" name="donorProgramme" size="small" fullWidth placeholder="e.g. CDC/CARITAS" />
+              <TextField select label="Funding Source" name="fundingSource" size="small" fullWidth defaultValue="HOSPITAL_FUNDED"><MenuItem value="HOSPITAL_FUNDED">Hospital Core Funds</MenuItem></TextField>
             </Stack>
           </DialogContent>
           <DialogActions><Button onClick={() => setPoDialogOpen(false)}>Cancel</Button><Button type="submit" variant="contained">Issue PO</Button></DialogActions>
@@ -4040,9 +4327,13 @@ const InventorySCM = () => {
       </Dialog>
 
       {/* Goods Receipt Dialog */}
-      <Dialog open={grnDialogOpen} onClose={() => setGrnDialogOpen(false)} maxWidth="md" fullWidth>
-        <form onSubmit={handleAddGRN}>
-          <DialogTitle sx={{ fontWeight: 800 }}>Record Goods Receipt (GRN) & Physical Inspection</DialogTitle>
+      <Dialog open={grnDialogOpen} onClose={() => { setGrnDialogOpen(false); setGrnRequisition(null); }} maxWidth="md" fullWidth>
+        <form key={grnRequisition?.id || 'grn-direct'} onSubmit={handleAddGRN}>
+          <DialogTitle sx={{ fontWeight: 800 }}>
+            {grnRequisition
+              ? `Record Goods Received — ${grnRequisition.requisitionNo || grnRequisition.id?.slice(0, 8)}`
+              : 'Record Goods Receipt (GRN) & Physical Inspection'}
+          </DialogTitle>
           <DialogContent dividers>
             <Grid container spacing={2}>
               {/* Purchase Order Dropdown */}
@@ -4100,7 +4391,7 @@ const InventorySCM = () => {
                   size="small"
                   fullWidth
                   required
-                  defaultValue={items[0]?.id || ''}
+                  defaultValue={grnRequisition?.resolvedItemId || items[0]?.id || ''}
                 >
                   {items.map((i) => (
                     <MenuItem key={i.id} value={i.id}>
@@ -4147,7 +4438,7 @@ const InventorySCM = () => {
 
               {/* Quantity Verified */}
               <Grid item xs={6}>
-                <TextField label="Quantity Verified *" type="number" name="quantity" size="small" fullWidth required placeholder="e.g. 100" />
+                <TextField label="Quantity Verified *" type="number" name="quantity" size="small" fullWidth required defaultValue={grnRequisition?.resolvedQty || ''} placeholder="e.g. 100" />
               </Grid>
 
               {/* Supplier Batch No */}
@@ -5860,11 +6151,16 @@ const InventorySCM = () => {
                             onChange={e => setSelectedWarehouseForAi(e.target.value)}
                             sx={{ bgcolor: '#ffffff', fontSize: '0.85rem', fontWeight: 700 }}
                           >
-                            <MenuItem value="WH-MAIN">Central Warehouse (WH-MAIN)</MenuItem>
-                            <MenuItem value="DISP-MAIN">Main Pharmacy Dispensary (DISP-MAIN)</MenuItem>
-                            {warehouses.map(w => (
-                              <MenuItem key={w.id || w.code} value={w.code || w.id}>{w.name} ({w.code})</MenuItem>
-                            ))}
+                            {warehouses.length > 0 ? (
+                              warehouses.map(w => (
+                                <MenuItem key={w.id || w.code} value={w.code || w.id}>{w.name} ({w.code})</MenuItem>
+                              ))
+                            ) : (
+                              <>
+                                <MenuItem value="WH-MAIN">Central Warehouse (WH-MAIN)</MenuItem>
+                                <MenuItem value="DISP-MAIN">Main Pharmacy Dispensary (DISP-MAIN)</MenuItem>
+                              </>
+                            )}
                           </Select>
                         </FormControl>
                       </Grid>

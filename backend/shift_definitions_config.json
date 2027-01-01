@@ -169,5 +169,14 @@
     "endTime": "08:00",
     "description": "Mortuary Services",
     "color": "#2563eb"
+  },
+  {
+    "code": "PHARMACY_STORE",
+    "name": "Pharmacy Store Rooster (8am - 4pm)",
+    "role": "Pharmacist",
+    "startTime": "08:00",
+    "endTime": "16:00",
+    "description": "Pharmacy Store Keeper Shift",
+    "color": "#2563eb"
   }
 ]

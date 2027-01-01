@@ -137,6 +137,51 @@ async function computeArtPatientStatuses(patientIds: string[]): Promise<Record<s
 /** Metrics for one program, used for hub cards and dashboards */
 async function programSummary(id: string) {
   const p = programById(id)!;
+  if (id === 'immunization') {
+    await ensureImmunizationCardsTable();
+    await ensureImmunizationScheduleTables();
+    const [cardTot] = await q(Prisma.sql`
+      SELECT
+        COUNT(DISTINCT patient_id) AS patients,
+        COUNT(DISTINCT patient_id) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days') AS reg30
+      FROM immunization_child_cards
+    `);
+    const [doseTot] = await q(Prisma.sql`
+      SELECT
+        COUNT(*) AS doses,
+        COUNT(*) FILTER (WHERE (CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) >= (CURRENT_DATE - INTERVAL '30 days')::date) AS doses30,
+        COUNT(DISTINCT patient_id) FILTER (WHERE (CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) >= (CURRENT_DATE - INTERVAL '30 days')::date) AS active30
+      FROM immunization_dose_records
+    `);
+    const [activeUnion] = await q(Prisma.sql`
+      SELECT COUNT(DISTINCT pid) AS n FROM (
+        SELECT patient_id AS pid FROM immunization_child_cards WHERE created_at >= NOW() - INTERVAL '30 days'
+        UNION
+        SELECT patient_id AS pid FROM immunization_dose_records
+          WHERE (CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) >= (CURRENT_DATE - INTERVAL '30 days')::date
+      ) u
+    `);
+    const spark = await q(Prisma.sql`
+      SELECT to_char(date_trunc('month', CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END), 'Mon') AS m,
+             date_trunc('month', CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) AS d,
+             COUNT(*) AS v
+      FROM immunization_dose_records
+      WHERE (CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) >= date_trunc('month', NOW()) - INTERVAL '5 months'
+        AND (CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) <= CURRENT_DATE
+      GROUP BY 1, 2 ORDER BY 2
+    `);
+    return {
+      ...p,
+      patients: cardTot?.patients || 0,
+      encounters: doseTot?.doses || 0,
+      last30: doseTot?.doses30 || 0,
+      active30: activeUnion?.n || doseTot?.active30 || cardTot?.reg30 || 0,
+      iitCount: undefined as number | undefined,
+      forms: 0,
+      sparkline: spark.map((r: any) => ({ m: r.m, v: r.v })),
+    };
+  }
+
   const base = Prisma.sql`FROM nmrs_encounter_records e JOIN nmrs_form_schemas s ON s.id = e.form_schema_id
     WHERE s.category IN (${catList(p.categories)}) AND s.form_code NOT IN (${junk()})`;
   const [tot] = await q(Prisma.sql`SELECT COUNT(DISTINCT e.patient_id) AS patients, COUNT(*) AS encounters,
@@ -202,6 +247,32 @@ async function enrolments(ids: string[]) {
       m[p.id] = { n: cur.n + r.n, last: !cur.last || r.last > cur.last ? r.last : cur.last };
     }
   }
+  // Include real Immunization (EPI) Child Cards & Dose Records
+  try {
+    await ensureImmunizationCardsTable();
+    await ensureImmunizationScheduleTables();
+    const epiRows = await q(Prisma.sql`
+      SELECT c.patient_id AS pid,
+             COUNT(d.id) AS doses,
+             GREATEST(
+               c.created_at::date,
+               MAX(CASE WHEN d.given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN d.given_date::date ELSE NULL END)
+             ) AS last_date
+      FROM immunization_child_cards c
+      LEFT JOIN immunization_dose_records d ON d.patient_id = c.patient_id
+      WHERE c.patient_id IN (${Prisma.join(ids)})
+      GROUP BY c.patient_id, c.created_at
+    `);
+    for (const r of epiRows) {
+      const m = (out[r.pid] ||= {});
+      const lastStr = r.last_date ? new Date(r.last_date).toISOString() : '';
+      const cur = m['immunization'] || { n: 0, last: '' };
+      m['immunization'] = {
+        n: Math.max(cur.n, Number(r.doses || 0)),
+        last: !cur.last || (lastStr && lastStr > cur.last) ? lastStr : cur.last,
+      };
+    }
+  } catch { /* non-fatal */ }
   return out;
 }
 
@@ -481,10 +552,757 @@ router.get('/patients/:patientId/longitudinal', async (req, res) => {
   } catch (e) { fail(res, e); }
 });
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// IMMUNIZATION (EPI) — HOSPITAL-BORN BABY & EXTERNAL WALK-IN CHILD REGISTRATION
+// Official Nigerian NPHCDA Child Immunization Card Registry
+// ═══════════════════════════════════════════════════════════════════════════════
+let immunizationCardsReady = false;
+async function ensureImmunizationCardsTable() {
+  if (immunizationCardsReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS immunization_child_cards (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT NOT NULL,
+      card_number TEXT NOT NULL UNIQUE,
+      child_name TEXT NOT NULL,
+      date_of_birth TEXT NOT NULL,
+      sex TEXT NOT NULL DEFAULT 'M',
+      birth_certificate_no TEXT,
+      mother_name TEXT NOT NULL,
+      mother_patient_id TEXT,
+      father_name TEXT,
+      caregiver_name TEXT,
+      contact_number TEXT,
+      village_settlement TEXT,
+      follow_up_address TEXT,
+      phc_facility TEXT DEFAULT 'Faith Foundation Mission Hospital, Nsukka',
+      lga TEXT DEFAULT 'Nsukka',
+      state TEXT DEFAULT 'Enugu',
+      source_type TEXT NOT NULL DEFAULT 'HOSPITAL_BORN',
+      neonatal_record_id TEXT,
+      delivery_record_id TEXT,
+      next_vaccination_dates JSONB DEFAULT '[]'::jsonb,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  immunizationCardsReady = true;
+}
+
+// GET /api/disease-clinics/immunization/hospital-deliveries
+// Returns hospital-delivered babies grouped/searchable by mother name, baby name, or patient number
+router.get('/immunization/hospital-deliveries', async (req, res) => {
+  try {
+    await ensureImmunizationCardsTable();
+    const search = String(req.query.search || '').trim().toLowerCase();
+
+    const neonates = await prisma.neonatalRecord.findMany({
+      include: {
+        mother: true,
+        delivery: true,
+        birthNotification: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200,
+    });
+
+    const existingCards = (await prisma.$queryRawUnsafe(
+      `SELECT neonatal_record_id, card_number, patient_id FROM immunization_child_cards WHERE neonatal_record_id IS NOT NULL`
+    ).catch(() => [])) as any[];
+    const cardByNeonate = new Map<string, { cardNumber: string; patientId: string }>();
+    for (const c of existingCards) {
+      cardByNeonate.set(String(c.neonatal_record_id), { cardNumber: c.card_number, patientId: c.patient_id });
+    }
+
+    const mapped = neonates.map((n: any) => {
+      const motherName = n.mother ? `${n.mother.firstName || ''} ${n.mother.lastName || ''}`.trim() : 'Hospital Mother';
+      const dob = n.delivery?.birthTimestamp
+        ? new Date(n.delivery.birthTimestamp).toISOString().slice(0, 10)
+        : new Date(n.createdAt).toISOString().slice(0, 10);
+      const sexShort = String(n.sex || 'MALE').toUpperCase().startsWith('F') ? 'F' : 'M';
+      const existing = cardByNeonate.get(n.id);
+      return {
+        neonatalRecordId: n.id,
+        deliveryRecordId: n.deliveryRecordId,
+        motherId: n.motherId,
+        motherName,
+        motherPatientNumber: n.mother?.patientNumber || '',
+        motherPhone: n.mother?.nokPhone || n.mother?.emergencyPhone || '',
+        motherAddress: n.mother?.nokAddress || n.mother?.emergencyAddress || '',
+        motherCity: n.mother?.lga || 'Nsukka',
+        motherState: n.mother?.stateOfOrigin || 'Enugu',
+        fatherName: n.mother?.nokName || '',
+        babyName: n.babyName || `Baby of ${motherName}`,
+        dateOfBirth: dob,
+        sex: sexShort,
+        birthWeight: n.birthWeight,
+        birthCertificateNo: n.birthNotification?.birthCertNumber || n.birthNotification?.notificationRef || '',
+        deliveryType: n.delivery?.deliveryType || 'VAGINAL',
+        alreadyRegistered: Boolean(existing),
+        existingCardNumber: existing?.cardNumber || null,
+        existingPatientId: existing?.patientId || null,
+      };
+    });
+
+    const filtered = search
+      ? mapped.filter(
+          (r) =>
+            r.motherName.toLowerCase().includes(search) ||
+            r.babyName.toLowerCase().includes(search) ||
+            r.motherPatientNumber.toLowerCase().includes(search) ||
+            r.birthCertificateNo.toLowerCase().includes(search)
+        )
+      : mapped;
+
+    res.json({ success: true, data: filtered });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
+// GET /api/disease-clinics/immunization/cards
+router.get('/immunization/cards', async (req, res) => {
+  try {
+    await ensureImmunizationCardsTable();
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM immunization_child_cards ORDER BY created_at DESC LIMIT 200`
+    )) as any[];
+    const mapped = rows.map((r) => ({
+      id: r.id,
+      patientId: r.patient_id,
+      cardNumber: r.card_number,
+      childName: r.child_name,
+      dateOfBirth: r.date_of_birth,
+      sex: r.sex,
+      birthCertificateNo: r.birth_certificate_no || '',
+      motherName: r.mother_name,
+      motherPatientId: r.mother_patient_id || null,
+      fatherName: r.father_name || '',
+      caregiverName: r.caregiver_name || '',
+      contactNumber: r.contact_number || '',
+      villageSettlement: r.village_settlement || '',
+      followUpAddress: r.follow_up_address || '',
+      phcFacility: r.phc_facility || 'Faith Foundation Mission Hospital, Nsukka',
+      lga: r.lga || 'Nsukka',
+      state: r.state || 'Enugu',
+      sourceType: r.source_type || 'HOSPITAL_BORN',
+      neonatalRecordId: r.neonatal_record_id || null,
+      deliveryRecordId: r.delivery_record_id || null,
+      nextVaccinationDates: Array.isArray(r.next_vaccination_dates) ? r.next_vaccination_dates : [],
+      createdAt: r.created_at,
+    }));
+    const filtered = search
+      ? mapped.filter(
+          (c) =>
+            c.childName.toLowerCase().includes(search) ||
+            c.cardNumber.toLowerCase().includes(search) ||
+            c.motherName.toLowerCase().includes(search) ||
+            c.birthCertificateNo.toLowerCase().includes(search) ||
+            c.contactNumber.toLowerCase().includes(search)
+        )
+      : mapped;
+    res.json({ success: true, data: filtered });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
+// POST /api/disease-clinics/immunization/register-child
+router.post('/immunization/register-child', async (req: Request, res: Response) => {
+  try {
+    await ensureImmunizationCardsTable();
+    const {
+      sourceType = 'HOSPITAL_BORN',
+      neonatalRecordId,
+      deliveryRecordId,
+      motherPatientId,
+      cardNumber: rawCardNo,
+      childName,
+      dateOfBirth,
+      sex = 'M',
+      birthCertificateNo = '',
+      motherName,
+      fatherName = '',
+      caregiverName = '',
+      contactNumber = '',
+      villageSettlement = '',
+      followUpAddress = '',
+      phcFacility = 'Faith Foundation Mission Hospital, Nsukka',
+      lga = 'Nsukka',
+      state = 'Enugu',
+    } = req.body || {};
+
+    if (!childName?.trim() || !dateOfBirth || !motherName?.trim()) {
+      return res.status(400).json({ success: false, message: 'Child Name, Date of Birth, and Mother Name are required.' });
+    }
+
+    // Prevent duplicate registration of the same hospital-born baby
+    if (neonatalRecordId) {
+      const dup = (await prisma.$queryRawUnsafe(
+        `SELECT id, patient_id, card_number FROM immunization_child_cards WHERE neonatal_record_id = $1 LIMIT 1`,
+        String(neonatalRecordId)
+      )) as any[];
+      if (dup.length > 0) {
+        return res.json({
+          success: true,
+          alreadyExisted: true,
+          message: `This baby is already registered for Immunization (Card #${dup[0].card_number}).`,
+          data: { id: dup[0].id, patientId: dup[0].patient_id, cardNumber: dup[0].card_number },
+        });
+      }
+    }
+
+    const cleanChildName = String(childName).trim();
+    const nameParts = cleanChildName.split(/\s+/);
+    const firstName = nameParts[0] || cleanChildName;
+    const lastName = nameParts.slice(1).join(' ') || String(motherName).trim().split(/\s+/).slice(-1)[0] || 'Child';
+    const genderFull = String(sex).toUpperCase().startsWith('F') ? 'FEMALE' : 'MALE';
+    const sexShort = genderFull === 'FEMALE' ? 'F' : 'M';
+    const parsedDob = new Date(dateOfBirth);
+    const validDob = isNaN(parsedDob.getTime()) ? new Date() : parsedDob;
+
+    // 1. Find or create child Patient record in MPI (with linked User)
+    let childPatient = await prisma.patient.findFirst({
+      where: {
+        firstName: { equals: firstName, mode: 'insensitive' },
+        lastName: { equals: lastName, mode: 'insensitive' },
+        ...(contactNumber ? { nokPhone: String(contactNumber).trim() } : {}),
+      },
+    }).catch(() => null);
+
+    if (!childPatient) {
+      const randTag = `${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+      const patNum = sourceType === 'EXTERNAL_WALKIN' ? `EPI-EXT-${randTag}` : `EPI-NB-${randTag}`;
+      const childUser = await prisma.user.create({
+        data: {
+          username: patNum.toLowerCase(),
+          email: `${patNum.toLowerCase()}@epi.ffhospital.local`,
+          passwordHash: 'EPI_CHILD_RECORD_NO_LOGIN',
+          role: 'PATIENT',
+          isActive: true,
+        },
+      });
+      childPatient = await prisma.patient.create({
+        data: {
+          userId: childUser.id,
+          patientNumber: patNum,
+          firstName,
+          lastName,
+          birthDate: validDob,
+          gender: genderFull,
+          lga: String(lga || villageSettlement || 'Nsukka').trim(),
+          stateOfOrigin: String(state || 'Enugu').trim(),
+          nokName: String(motherName).trim(),
+          nokPhone: String(contactNumber || '').trim() || undefined,
+          nokRelationship: 'Mother',
+          nokAddress: String(followUpAddress || villageSettlement || '').trim() || undefined,
+          status: 'ACTIVE',
+        },
+      });
+    }
+
+    // 2. Generate Card Number & Save NPHCDA Child Immunization Card
+    const cardNumber = String(rawCardNo || '').trim() || `FFH-EPI-${new Date().getFullYear()}-${Date.now().toString().slice(-5)}`;
+    const cardId = `epic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO immunization_child_cards (
+        id, patient_id, card_number, child_name, date_of_birth, sex, birth_certificate_no,
+        mother_name, mother_patient_id, father_name, caregiver_name, contact_number,
+        village_settlement, follow_up_address, phc_facility, lga, state,
+        source_type, neonatal_record_id, delivery_record_id
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+      cardId,
+      childPatient.id,
+      cardNumber,
+      cleanChildName,
+      String(dateOfBirth).slice(0, 10),
+      sexShort,
+      String(birthCertificateNo || '').trim() || null,
+      String(motherName).trim(),
+      motherPatientId || null,
+      String(fatherName || '').trim() || null,
+      String(caregiverName || motherName).trim(),
+      String(contactNumber || '').trim() || null,
+      String(villageSettlement || '').trim() || null,
+      String(followUpAddress || '').trim() || null,
+      String(phcFacility || 'Faith Foundation Mission Hospital, Nsukka').trim(),
+      String(lga || 'Nsukka').trim(),
+      String(state || 'Enugu').trim(),
+      sourceType === 'EXTERNAL_WALKIN' ? 'EXTERNAL_WALKIN' : 'HOSPITAL_BORN',
+      neonatalRecordId || null,
+      deliveryRecordId || null
+    );
+
+    programsCache = null;
+    res.status(201).json({
+      success: true,
+      message: `${cleanChildName} registered for Routine Immunization (Card #${cardNumber}).`,
+      data: {
+        id: cardId,
+        patientId: childPatient.id,
+        patientNumber: childPatient.patientNumber,
+        cardNumber,
+        childName: cleanChildName,
+        sourceType,
+      },
+    });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
+// ── Immunization Schedule, Weight & Configurable Clinic Days ──────────────────
+let immunizationScheduleTablesReady = false;
+async function ensureImmunizationScheduleTables() {
+  if (immunizationScheduleTablesReady) return;
+  await ensureImmunizationCardsTable();
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS immunization_clinic_settings (
+      id TEXT PRIMARY KEY,
+      clinic_days JSONB NOT NULL DEFAULT '["Tuesday","Thursday"]'::jsonb,
+      clinic_time TEXT NOT NULL DEFAULT '09:00',
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    INSERT INTO immunization_clinic_settings (id, clinic_days, clinic_time)
+    VALUES ('DEFAULT', '["Tuesday","Thursday"]'::jsonb, '09:00')
+    ON CONFLICT (id) DO NOTHING
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS immunization_dose_records (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT NOT NULL,
+      antigen TEXT NOT NULL,
+      milestone TEXT NOT NULL,
+      dose_label TEXT NOT NULL DEFAULT '✓',
+      given_date TEXT NOT NULL,
+      batch_number TEXT,
+      given_by TEXT,
+      notes TEXT,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      UNIQUE(patient_id, antigen, milestone)
+    )
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS immunization_weight_records (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT NOT NULL,
+      visit_date TEXT NOT NULL,
+      milestone TEXT,
+      weight_kg NUMERIC(6,2) NOT NULL,
+      height_cm NUMERIC(6,2),
+      muac_cm NUMERIC(6,2),
+      notes TEXT,
+      recorded_by TEXT,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  immunizationScheduleTablesReady = true;
+}
+
+router.get('/immunization/settings', async (_req, res) => {
+  try {
+    await ensureImmunizationScheduleTables();
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT clinic_days, clinic_time, updated_at FROM immunization_clinic_settings WHERE id = 'DEFAULT' LIMIT 1`
+    )) as any[];
+    const row = rows[0];
+    res.json({
+      success: true,
+      data: {
+        clinicDays: Array.isArray(row?.clinic_days) ? row.clinic_days : ['Tuesday', 'Thursday'],
+        clinicTime: row?.clinic_time || '09:00',
+        updatedAt: row?.updated_at || null,
+      },
+    });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
+router.put('/immunization/settings', async (req: Request, res: Response) => {
+  try {
+    await ensureImmunizationScheduleTables();
+    const validDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const rawDays = Array.isArray(req.body?.clinicDays) ? req.body.clinicDays : ['Tuesday', 'Thursday'];
+    const clinicDays = rawDays.filter((d: any) => validDays.includes(String(d)));
+    const finalDays = clinicDays.length > 0 ? clinicDays : ['Tuesday', 'Thursday'];
+    const clinicTime = String(req.body?.clinicTime || '09:00').trim() || '09:00';
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO immunization_clinic_settings (id, clinic_days, clinic_time, updated_at)
+       VALUES ('DEFAULT', $1::jsonb, $2, NOW())
+       ON CONFLICT (id) DO UPDATE SET clinic_days = EXCLUDED.clinic_days, clinic_time = EXCLUDED.clinic_time, updated_at = NOW()`,
+      JSON.stringify(finalDays),
+      clinicTime
+    );
+
+    res.json({
+      success: true,
+      message: `Immunization Clinic Days saved (${finalDays.join(', ')} at ${clinicTime}).`,
+      data: { clinicDays: finalDays, clinicTime },
+    });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
+router.get('/immunization/patient/:patientId/card', async (req, res) => {
+  try {
+    await ensureImmunizationScheduleTables();
+    const { patientId } = req.params;
+
+    const [patient, cardRows, doseRows, weightRows, settingRows] = await Promise.all([
+      prisma.patient.findUnique({ where: { id: patientId } }),
+      prisma.$queryRawUnsafe(`SELECT * FROM immunization_child_cards WHERE patient_id = $1 LIMIT 1`, patientId) as Promise<any[]>,
+      prisma.$queryRawUnsafe(`SELECT * FROM immunization_dose_records WHERE patient_id = $1 ORDER BY given_date ASC`, patientId) as Promise<any[]>,
+      prisma.$queryRawUnsafe(`SELECT * FROM immunization_weight_records WHERE patient_id = $1 ORDER BY visit_date DESC, created_at DESC`, patientId) as Promise<any[]>,
+      prisma.$queryRawUnsafe(`SELECT clinic_days, clinic_time FROM immunization_clinic_settings WHERE id = 'DEFAULT' LIMIT 1`) as Promise<any[]>,
+    ]);
+
+    const c = cardRows[0] || null;
+    const setting = settingRows[0];
+
+    res.json({
+      success: true,
+      data: {
+        patient: patient
+          ? {
+              id: patient.id,
+              name: `${patient.firstName} ${patient.lastName}`.trim(),
+              patientNumber: patient.patientNumber,
+              birthDate: patient.birthDate ? new Date(patient.birthDate).toISOString().slice(0, 10) : null,
+              gender: patient.gender,
+            }
+          : null,
+        card: c
+          ? {
+              id: c.id,
+              cardNumber: c.card_number,
+              childName: c.child_name,
+              dateOfBirth: c.date_of_birth,
+              sex: c.sex,
+              birthCertificateNo: c.birth_certificate_no || '',
+              motherName: c.mother_name,
+              fatherName: c.father_name || '',
+              caregiverName: c.caregiver_name || '',
+              contactNumber: c.contact_number || '',
+              villageSettlement: c.village_settlement || '',
+              followUpAddress: c.follow_up_address || '',
+              phcFacility: c.phc_facility || 'Faith Foundation Mission Hospital, Nsukka',
+              lga: c.lga || 'Nsukka',
+              state: c.state || 'Enugu',
+              sourceType: c.source_type,
+              nextVaccinationDates: Array.isArray(c.next_vaccination_dates) ? c.next_vaccination_dates : [],
+            }
+          : null,
+        doses: doseRows.map((d) => ({
+          id: d.id,
+          antigen: d.antigen,
+          milestone: d.milestone,
+          doseLabel: d.dose_label,
+          givenDate: d.given_date,
+          batchNumber: d.batch_number || '',
+          givenBy: d.given_by || '',
+          notes: d.notes || '',
+        })),
+        weights: weightRows.map((w) => ({
+          id: w.id,
+          visitDate: w.visit_date,
+          milestone: w.milestone || '',
+          weightKg: Number(w.weight_kg),
+          heightCm: w.height_cm !== null ? Number(w.height_cm) : null,
+          muacCm: w.muac_cm !== null ? Number(w.muac_cm) : null,
+          notes: w.notes || '',
+          recordedBy: w.recorded_by || '',
+        })),
+        clinicDays: Array.isArray(setting?.clinic_days) ? setting.clinic_days : ['Tuesday', 'Thursday'],
+        clinicTime: setting?.clinic_time || '09:00',
+      },
+    });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
+router.post('/immunization/patient/:patientId/record', async (req: any, res: Response) => {
+  try {
+    await ensureImmunizationScheduleTables();
+    const { patientId } = req.params;
+    const {
+      doses = [],
+      removedDoses = [],
+      weightKg,
+      heightCm,
+      muacCm,
+      weightMilestone = '',
+      weightNotes = '',
+      visitDate = new Date().toISOString().slice(0, 10),
+      nextAppointmentDate = '',
+      nextMilestone = '',
+      appointmentNotes = '',
+    } = req.body || {};
+
+    const actorName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'Immunization Nurse';
+
+    // 1. Upsert ticked doses
+    for (const d of Array.isArray(doses) ? doses : []) {
+      if (!d?.antigen || !d?.milestone) continue;
+      const id = `epid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO immunization_dose_records (id, patient_id, antigen, milestone, dose_label, given_date, batch_number, given_by, notes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+         ON CONFLICT (patient_id, antigen, milestone) DO UPDATE SET
+           given_date = EXCLUDED.given_date,
+           batch_number = COALESCE(NULLIF(EXCLUDED.batch_number, ''), immunization_dose_records.batch_number),
+           given_by = EXCLUDED.given_by,
+           notes = COALESCE(NULLIF(EXCLUDED.notes, ''), immunization_dose_records.notes)`,
+        id,
+        patientId,
+        String(d.antigen),
+        String(d.milestone),
+        String(d.doseLabel || '✓'),
+        String(d.givenDate || visitDate),
+        String(d.batchNumber || ''),
+        actorName,
+        String(d.notes || '')
+      );
+    }
+
+    // 2. Remove any unticked doses
+    for (const r of Array.isArray(removedDoses) ? removedDoses : []) {
+      if (!r?.antigen || !r?.milestone) continue;
+      await prisma.$executeRawUnsafe(
+        `DELETE FROM immunization_dose_records WHERE patient_id = $1 AND antigen = $2 AND milestone = $3`,
+        patientId,
+        String(r.antigen),
+        String(r.milestone)
+      );
+    }
+
+    // 3. Log baby's weight if entered
+    if (weightKg !== undefined && weightKg !== '' && Number(weightKg) > 0) {
+      const wId = `epiw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO immunization_weight_records (id, patient_id, visit_date, milestone, weight_kg, height_cm, muac_cm, notes, recorded_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        wId,
+        patientId,
+        String(visitDate),
+        String(weightMilestone || ''),
+        Number(weightKg),
+        heightCm !== undefined && heightCm !== '' ? Number(heightCm) : null,
+        muacCm !== undefined && muacCm !== '' ? Number(muacCm) : null,
+        String(weightNotes || ''),
+        actorName
+      );
+    }
+
+    // 4. Save next vaccination appointment date (into card slots 1..8 + Hospital Appointments Calendar)
+    let bookedAppointmentId: string | null = null;
+    if (nextAppointmentDate && String(nextAppointmentDate).trim()) {
+      const cleanDate = String(nextAppointmentDate).trim().slice(0, 10);
+      const cardRows = (await prisma.$queryRawUnsafe(
+        `SELECT id, next_vaccination_dates FROM immunization_child_cards WHERE patient_id = $1 LIMIT 1`,
+        patientId
+      )) as any[];
+      if (cardRows[0]) {
+        const existingDates: any[] = Array.isArray(cardRows[0].next_vaccination_dates) ? cardRows[0].next_vaccination_dates : [];
+        const entry = { date: cleanDate, milestone: nextMilestone || 'Next EPI Visit', bookedAt: new Date().toISOString() };
+        const updatedDates = [...existingDates.filter((x: any) => (typeof x === 'string' ? x : x?.date) !== cleanDate), entry].slice(-8);
+        await prisma.$executeRawUnsafe(
+          `UPDATE immunization_child_cards SET next_vaccination_dates = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+          JSON.stringify(updatedDates),
+          cardRows[0].id
+        );
+      }
+
+      // Also create a real Hospital Appointment so Records & Appointments desk see the baby's return date
+      try {
+        const settingRows = (await prisma.$queryRawUnsafe(
+          `SELECT clinic_time FROM immunization_clinic_settings WHERE id = 'DEFAULT' LIMIT 1`
+        )) as any[];
+        const clinicTime = settingRows[0]?.clinic_time || '09:00';
+        const startDt = new Date(`${cleanDate}T${clinicTime}:00`);
+        if (!isNaN(startDt.getTime())) {
+          const endDt = new Date(startDt.getTime() + 30 * 60000);
+          const anyStaff = await prisma.staff.findFirst({ select: { id: true } });
+          if (anyStaff) {
+            const appt = await prisma.appointment.create({
+              data: {
+                patientId,
+                staffId: anyStaff.id,
+                serviceType: 'Immunization (EPI) Clinic',
+                start: startDt,
+                end: endDt,
+                status: 'BOOKED',
+                appointmentType: 'IMMUNIZATION',
+                reasonText: `Routine Immunization (${nextMilestone || 'EPI Follow-Up'})${appointmentNotes ? ` — ${appointmentNotes}` : ''}`,
+              },
+            });
+            bookedAppointmentId = appt.id;
+          }
+        }
+      } catch (apptErr) {
+        console.warn('[Immunization] Non-fatal appointment booking warning:', apptErr);
+      }
+    }
+
+    programsCache = null;
+    res.json({
+      success: true,
+      message: nextAppointmentDate
+        ? `Immunization record saved & next clinic appointment booked for ${nextAppointmentDate}.`
+        : 'Immunization schedule & baby weight saved successfully.',
+      data: { bookedAppointmentId },
+    });
+  } catch (e) {
+    fail(res, e);
+  }
+});
+
 router.get('/:program/dashboard', async (req, res) => {
   try {
     const p = programById(req.params.program);
     if (!p) return res.status(404).json({ success: false, message: 'Unknown program' });
+
+    // Dedicated real-time dashboard for Immunization (EPI) backed by immunization_child_cards & immunization_dose_records
+    if (p.id === 'immunization') {
+      await ensureImmunizationCardsTable();
+      await ensureImmunizationScheduleTables();
+      const summary = await programSummary('immunization');
+
+      const [cardStats] = await q(Prisma.sql`
+        SELECT
+          COUNT(*) AS total,
+          COUNT(*) FILTER (WHERE source_type = 'HOSPITAL_BORN') AS hospital_born,
+          COUNT(*) FILTER (WHERE source_type = 'EXTERNAL_WALKIN') AS walk_in
+        FROM immunization_child_cards
+      `);
+      const [doseStats] = await q(Prisma.sql`
+        SELECT
+          COUNT(*) AS total,
+          COUNT(*) FILTER (WHERE (CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) >= (CURRENT_DATE - INTERVAL '30 days')::date) AS last30
+        FROM immunization_dose_records
+      `);
+      const [aefiRow] = await q(Prisma.sql`
+        SELECT COUNT(*) AS n FROM nmrs_encounter_records e JOIN nmrs_form_schemas s ON s.id = e.form_schema_id
+        WHERE s.form_code = 'NG_EPI_AEFI_REPORT' AND UPPER(e.form_data->>'seriousness') = 'SERIOUS_HOSPITALISED'
+      `);
+
+      const trend = await q(Prisma.sql`
+        WITH dose_events AS (
+          SELECT
+            date_trunc('month', CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) AS d,
+            patient_id
+          FROM immunization_dose_records
+          WHERE (CASE WHEN given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN given_date::date ELSE created_at::date END) >= date_trunc('month', NOW()) - INTERVAL '11 months'
+        ),
+        card_events AS (
+          SELECT date_trunc('month', created_at::date) AS d, patient_id
+          FROM immunization_child_cards
+          WHERE created_at >= date_trunc('month', NOW()) - INTERVAL '11 months'
+        ),
+        months AS (
+          SELECT DISTINCT d FROM dose_events
+          UNION
+          SELECT DISTINCT d FROM card_events
+        )
+        SELECT
+          to_char(m.d, 'Mon YY') AS month,
+          m.d,
+          (SELECT COUNT(*) FROM dose_events de WHERE de.d = m.d) AS encounters,
+          (SELECT COUNT(DISTINCT pid) FROM (
+            SELECT patient_id AS pid FROM dose_events de WHERE de.d = m.d
+            UNION
+            SELECT patient_id AS pid FROM card_events ce WHERE ce.d = m.d
+          ) u) AS patients
+        FROM months m
+        ORDER BY m.d
+      `);
+
+      const topForms = await q(Prisma.sql`
+        SELECT antigen AS name, COUNT(*) AS value
+        FROM immunization_dose_records
+        GROUP BY antigen
+        ORDER BY value DESC, antigen ASC
+        LIMIT 12
+      `);
+
+      const byMilestone = await q(Prisma.sql`
+        SELECT milestone AS name, COUNT(*) AS value
+        FROM immunization_dose_records
+        GROUP BY milestone
+        ORDER BY CASE milestone
+          WHEN 'Birth' THEN 1
+          WHEN '6w' THEN 2
+          WHEN '10w' THEN 3
+          WHEN '14w' THEN 4
+          WHEN '6m' THEN 5
+          WHEN '9m' THEN 6
+          WHEN '12m' THEN 7
+          WHEN '15m' THEN 8
+          ELSE 9
+        END
+      `);
+
+      const sex = await q(Prisma.sql`
+        SELECT
+          CASE
+            WHEN UPPER(sex) IN ('M', 'MALE') THEN 'Male'
+            WHEN UPPER(sex) IN ('F', 'FEMALE') THEN 'Female'
+            ELSE COALESCE(NULLIF(sex, ''), 'Unknown')
+          END AS name,
+          COUNT(*) AS value
+        FROM immunization_child_cards
+        GROUP BY 1
+      `);
+
+      const overlap = [];
+      for (const o of PROGRAMS.filter((x) => x.id !== 'immunization')) {
+        const [r] = await q(Prisma.sql`
+          SELECT COUNT(DISTINCT c.patient_id) AS n
+          FROM immunization_child_cards c
+          WHERE c.patient_id IN (
+            SELECT b.patient_id FROM nmrs_encounter_records b
+            JOIN nmrs_form_schemas sb ON sb.id = b.form_schema_id
+            WHERE sb.category IN (${catList(o.categories)}) AND sb.form_code NOT IN (${junk()})
+          )
+        `);
+        overlap.push({ id: o.id, title: o.title, color: o.color, patients: r?.n || 0 });
+      }
+
+      const kpis = [
+        { label: 'Registered Children', value: cardStats?.total || 0, hint: 'NPHCDA cards' },
+        { label: 'Active (30 days)', value: summary.active30 || 0, hint: 'children seen / dosed' },
+        { label: 'Vaccine Doses Given', value: doseStats?.total || 0, hint: 'all-time ticked doses', tone: 'success' },
+        { label: 'Doses (30 days)', value: doseStats?.last30 || 0, hint: 'given this month' },
+        { label: 'Hospital-Born', value: cardStats?.hospital_born || 0, hint: `${cardStats?.walk_in || 0} external walk-in` },
+        { label: 'Serious AEFI', value: aefiRow?.n || 0, tone: 'danger' },
+      ];
+
+      return res.json({
+        success: true,
+        data: {
+          program: p,
+          summary,
+          kpis,
+          trend,
+          topForms,
+          topAntigens: topForms,
+          byMilestone,
+          categories: byMilestone,
+          sex,
+          distribution: { title: 'Children by sex', data: sex },
+          barChartTitle: 'Antigens administered',
+          overlap,
+        },
+      });
+    }
+
     const summary = await programSummary(p.id);
     const base = Prisma.sql`FROM nmrs_encounter_records e JOIN nmrs_form_schemas s ON s.id = e.form_schema_id
       WHERE s.category IN (${catList(p.categories)}) AND s.form_code NOT IN (${junk()})`;
@@ -562,6 +1380,9 @@ router.get('/:program/forms', async (req, res) => {
   try {
     const p = programById(req.params.program);
     if (!p) return res.status(404).json({ success: false, message: 'Unknown program' });
+    if (p.id === 'immunization') {
+      return res.json({ success: true, data: [], groups: [] });
+    }
     const patientId = req.query.patientId ? String(req.query.patientId) : null;
     const rows = await q(Prisma.sql`SELECT s.id, s.form_code AS "formCode", s.form_name AS "formName", s.description, s.category, s.version,
       jsonb_array_length(COALESCE(s.schema_json->'pages', '[]'::jsonb)) AS pages,
@@ -591,6 +1412,24 @@ router.get('/:program/patients', async (req, res) => {
           { nmrsMapping: { pepfarId: { contains: term, mode: 'insensitive' } } },
         ] }, include: { nmrsMapping: true }, take: 30, orderBy: { updatedAt: 'desc' },
       });
+    } else if (p.id === 'immunization') {
+      await ensureImmunizationCardsTable();
+      await ensureImmunizationScheduleTables();
+      const ids = await q(Prisma.sql`
+        SELECT c.patient_id AS id,
+               GREATEST(
+                 c.created_at::date,
+                 MAX(CASE WHEN d.given_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}' THEN d.given_date::date ELSE NULL END)
+               ) AS last_dt
+        FROM immunization_child_cards c
+        LEFT JOIN immunization_dose_records d ON d.patient_id = c.patient_id
+        GROUP BY c.patient_id, c.created_at
+        ORDER BY last_dt DESC NULLS LAST
+        LIMIT 30
+      `);
+      rows = ids.length ? await prisma.patient.findMany({ where: { id: { in: ids.map((r: any) => r.id) } }, include: { nmrsMapping: true } }) : [];
+      const order = new Map(ids.map((r: any, i: number) => [r.id, i]));
+      rows.sort((a, b) => (order.get(a.id) as number) - (order.get(b.id) as number));
     } else {
       const ids = await q(Prisma.sql`SELECT e.patient_id AS id FROM nmrs_encounter_records e JOIN nmrs_form_schemas s ON s.id = e.form_schema_id
         WHERE s.category IN (${catList(p.categories)}) AND s.form_code NOT IN (${junk()}) GROUP BY 1 ORDER BY MAX(e.encounter_date) DESC LIMIT 25`);

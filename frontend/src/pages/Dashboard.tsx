@@ -24,6 +24,7 @@ import { alpha } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { isUserLabStaff, isUserPharmacyStaff, isUserMorticianStaff, isUserRadiologyStaff, isUserPhysioStaff, isUserCashierStaff, isUserFinanceStaff, isUserAuditorStaff } from '../utils/roleUtils';
 import { getDashboardConfigForUser, type WidgetId, type DashboardRoleConfig } from '../config/dashboardConfig';
 import {
@@ -1282,7 +1283,7 @@ const DoctorQuickActions = ({ config }: { config: DashboardRoleConfig }) => {
 const PharmQuickActions = () => {
   const actions = [
     { label: 'Dispense Rx',        route: '/pharmacy/queue', icon: <LocalPharmacy sx={{ fontSize: 20 }} /> },
-    { label: 'Medication Catalog', route: '/pharmacy/catalog', icon: <Receipt sx={{ fontSize: 20 }} /> },
+    { label: 'Medication Catalog', route: '/inventory/master/catalogue', icon: <Receipt sx={{ fontSize: 20 }} /> },
     { label: 'Safety & Narcotics', route: '/pharmacy/safety', icon: <Shield sx={{ fontSize: 20 }} /> },
     { label: 'Central Inventory',  route: '/inventory/master/catalogue', icon: <Inventory sx={{ fontSize: 20 }} /> },
     { label: 'Procurement (PO)',   route: '/inventory/procurement/requisitions', icon: <Assignment sx={{ fontSize: 20 }} /> },
@@ -2293,31 +2294,43 @@ const Dashboard = () => {
     fetchNurseDashboard(); fetchWardStats();
   }, [isNurse, authHeaders]);
 
-  // Pharmacist-specific fetches
+  // Pharmacist-specific fetches (uses shared authenticated `api` client + live-sync across LAN/devices)
+  const loadPharmacyDashboard = useCallback(async () => {
+    if (!isPharmacist) return;
+    setPharmLoading(true);
+    try {
+      const ts = Date.now();
+      const [analyticsRes, rxRes, invRes] = await Promise.allSettled([
+        api.get('/pharmacy/analytics', { params: { _t: ts } }),
+        api.get('/pharmacy/prescriptions', { params: { status: 'PENDING', _t: ts } }),
+        api.get('/pharmacy/inventory', { params: { _t: ts } }),
+      ]);
+      if (analyticsRes.status === 'fulfilled' && analyticsRes.value?.data) {
+        setPharmAnalytics(analyticsRes.value.data);
+      }
+      if (rxRes.status === 'fulfilled') {
+        const raw = rxRes.value?.data;
+        const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []);
+        setPharmPrescriptions(list);
+      }
+      if (invRes.status === 'fulfilled') {
+        const raw = invRes.value?.data;
+        const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.data) ? raw.data : []);
+        setPharmInventory(list);
+      }
+    } finally {
+      setPharmLoading(false);
+    }
+  }, [isPharmacist]);
+
   useEffect(() => {
     if (!isPharmacist) return;
-    const h = authHeaders();
-    setPharmLoading(true);
-    const fetchAnalytics = async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/pharmacy/analytics`, { headers: h });
-        if (res.ok) setPharmAnalytics(await res.json());
-      } catch { /**/ }
-    };
-    const fetchPrescriptions = async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/pharmacy/prescriptions?status=PENDING`, { headers: h });
-        if (res.ok) { const j = await res.json(); setPharmPrescriptions(Array.isArray(j) ? j : []); }
-      } catch { /**/ }
-    };
-    const fetchInventory = async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/pharmacy/inventory`, { headers: h });
-        if (res.ok) { const j = await res.json(); setPharmInventory(Array.isArray(j) ? j : []); }
-      } catch { /**/ } finally { setPharmLoading(false); }
-    };
-    fetchAnalytics(); fetchPrescriptions(); fetchInventory();
-  }, [isPharmacist, authHeaders]);
+    loadPharmacyDashboard();
+  }, [isPharmacist, user?.id, loadPharmacyDashboard]);
+
+  useLiveDataRefresh(() => {
+    if (isPharmacist) loadPharmacyDashboard();
+  }, ['pharmacy', 'inventory', 'billing'], 300);
 
   // Lab-specific fetches
   useEffect(() => {
@@ -2767,7 +2780,7 @@ const Dashboard = () => {
           {/* Pharmacist KPI Row */}
           <Grid container spacing={2.5} mb={3}>
             <Grid item xs={12} sm={6} lg={3}>
-              <KPICard label="Pending Rx" value={pharmPrescriptions.length} sub="Awaiting dispensing"
+              <KPICard label="Pending Rx" value={pharmPrescriptions.length || pharmAnalytics?.summary?.pendingPrescriptions || 0} sub="Awaiting dispensing"
                 icon={<LocalPharmacy />} color={C.blue} gradient={`linear-gradient(135deg, ${C.navy} 0%, ${C.blue} 100%)`}
                 trend={pharmPrescriptions.length > 0 ? -5 : 0} />
             </Grid>

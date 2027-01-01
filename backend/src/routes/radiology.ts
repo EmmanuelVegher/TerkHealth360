@@ -158,13 +158,39 @@ router.get('/orders', async (req, res, next) => {
 // Create new electronic imaging order
 router.post('/orders', async (req, res, next) => {
   try {
-    const { patientId, catalogItemId, requestedById, encounterId, clinicalHistory, provisionalDiagnosis, allergies, pregnancyStatus, priority } = req.body;
+    const { patientId, catalogItemId, procedureName, modality, price, requestedById, encounterId, clinicalHistory, provisionalDiagnosis, allergies, pregnancyStatus, priority } = req.body;
+    if (patientId) {
+      const patCheck = await prisma.patient.findUnique({ where: { id: patientId }, select: { status: true } }).catch(() => null);
+      if (String(patCheck?.status || '').toUpperCase() === 'DECEASED') {
+        return res.status(400).json({ error: 'Cannot order radiology imaging scans for a DECEASED patient.' });
+      }
+    }
     
     // Auto-generate unique order number
     const orderNumber = `ORD-RAD-${Date.now().toString().slice(-6)}`;
     
-    // Ensure valid catalogItemId exists
-    let catalogItem = await (prisma as any).radiologyImagingCatalogItem.findUnique({ where: { id: catalogItemId } }).catch(() => null);
+    // Ensure valid catalogItemId exists (match by id -> procedureName -> create -> fallback)
+    let catalogItem = catalogItemId
+      ? await (prisma as any).radiologyImagingCatalogItem.findUnique({ where: { id: catalogItemId } }).catch(() => null)
+      : null;
+    if (!catalogItem && procedureName) {
+      catalogItem = await (prisma as any).radiologyImagingCatalogItem.findFirst({
+        where: { name: { equals: String(procedureName).trim(), mode: 'insensitive' } },
+      }).catch(() => null);
+      if (!catalogItem) {
+        const cleanCode = `RAD-${String(procedureName).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+        catalogItem = await (prisma as any).radiologyImagingCatalogItem.create({
+          data: {
+            code: cleanCode,
+            name: String(procedureName).trim(),
+            modality: modality || 'X-RAY',
+            bodyPart: 'GENERAL',
+            price: Number(price || 15000),
+            isAvailable: true,
+          },
+        }).catch(() => null);
+      }
+    }
     if (!catalogItem) {
       catalogItem = await (prisma as any).radiologyImagingCatalogItem.findFirst() || await (prisma as any).radiologyImagingCatalogItem.create({
         data: {

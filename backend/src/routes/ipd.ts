@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../prisma.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { logAudit } from '../utils/auditHelper.js';
 import { setVisitWorkflowStepByStatus } from './workflow.js';
 import { isHardResetActive } from '../utils/resetState.js';
 
@@ -71,6 +72,7 @@ function suggestWardForICD10(icd10Code: string | null): { suggestion: string; re
 // ── GET /ipd/wards  (live ward occupancy) ──────────────────────────────────────
 router.get('/wards', authMiddleware, async (req, res, next) => {
   try {
+    await syncBedOccupancyAndAdmissions();
     const wards = await prisma.ward.findMany({
       where: { isActive: true },
       include: { beds: true },
@@ -108,6 +110,56 @@ router.get('/wards', authMiddleware, async (req, res, next) => {
 // ── Helper: Sync bed occupancy & clean stale admissions ───────────────────────
 async function syncBedOccupancyAndAdmissions() {
   try {
+    // 0. Auto-cleanup: close any lingering ADMITTED rows & release beds for DECEASED / DISCHARGED / REFERRED_OUT patients
+    try {
+      const deceasedOrClosedAdms = await prisma.admission.findMany({
+        where: {
+          status: 'ADMITTED',
+          OR: [
+            { clinicalCondition: 'DECEASED' },
+            { patient: { status: { in: ['DECEASED', 'DISCHARGED', 'REFERRED', 'REFERRED_OUT'] } } },
+          ],
+        },
+        select: { id: true, bedId: true, patientId: true, clinicalCondition: true, patient: { select: { status: true } } },
+      });
+      if (deceasedOrClosedAdms.length > 0) {
+        const admIds = deceasedOrClosedAdms.map((a) => a.id);
+        const bedIds = Array.from(new Set(deceasedOrClosedAdms.map((a) => a.bedId).filter(Boolean) as string[]));
+        const patIds = Array.from(new Set(deceasedOrClosedAdms.map((a) => a.patientId).filter(Boolean) as string[]));
+        const now = new Date();
+
+        if (bedIds.length > 0) {
+          await prisma.bed.updateMany({ where: { id: { in: bedIds } }, data: { status: 'AVAILABLE' } }).catch(() => {});
+        }
+        await prisma.admission.updateMany({
+          where: { id: { in: admIds } },
+          data: { status: 'DISCHARGED', dischargedAt: now, dischargeReason: 'Deceased / Closed' },
+        }).catch(() => {});
+        if (patIds.length > 0) {
+          await prisma.visit.updateMany({
+            where: { patientId: { in: patIds }, status: { notIn: ['CLOSED', 'DISCHARGED', 'CANCELLED', 'COMPLETED'] } },
+            data: { status: 'DISCHARGED' },
+          }).catch(() => {});
+          const emArrs = await prisma.emergencyArrival.findMany({
+            where: { patientId: { in: patIds }, status: { notIn: ['DISCHARGED', 'TRANSFERRED', 'DECEASED'] } },
+            select: { id: true, bedId: true },
+          }).catch(() => [] as any[]);
+          const emBedIds = emArrs.map((e: any) => e.bedId).filter(Boolean);
+          if (emBedIds.length > 0) {
+            await prisma.emergencyBed.updateMany({ where: { id: { in: emBedIds } }, data: { status: 'AVAILABLE' } }).catch(() => {});
+          }
+          if (emArrs.length > 0) {
+            await prisma.emergencyArrival.updateMany({
+              where: { id: { in: emArrs.map((e: any) => e.id) } },
+              data: { status: 'DECEASED', bedId: null },
+            }).catch(() => {});
+          }
+        }
+      }
+    } catch {
+      // non-fatal cleanup
+    }
+
     // Self-healing fix: If Dennis Ikeh was transferred to Medical Ward, move admission from SUR-04 to MED-03
     const dennisAdmission = await prisma.admission.findFirst({
       where: {
@@ -753,7 +805,58 @@ router.post('/beds/:bedId/assign', authMiddleware, async (req: any, res, next) =
       await setVisitWorkflowStepByStatus(activeVisit.id, targetStatus);
     }
 
-    res.status(201).json({ success: true, admission });
+    // ── PRIVATE WARD ADMISSION BILLING ONLY ──
+    // Only Private Wards charge an admission fee when a bed is assigned; all other wards do NOT charge an admission fee.
+    const wardCatUpper = String(bed.ward?.wardCategory || '').toUpperCase();
+    const wardNameUpper = String(bed.ward?.name || '').toUpperCase();
+    const isPrivateWard =
+      wardCatUpper === 'PRIVATE' ||
+      wardCatUpper.includes('PRIVATE') ||
+      wardCatUpper.includes('VIP') ||
+      wardNameUpper.includes('PRIVATE') ||
+      wardNameUpper.includes('VIP');
+
+    let privateWardBilling: { billed: boolean; amount: number; invoiceId?: string; invoiceNo?: string; wardName?: string } = {
+      billed: false,
+      amount: 0,
+    };
+
+    if (isPrivateWard) {
+      try {
+        const { chargeMasterItems } = await import('./billing.js');
+        const privateFeeItem =
+          chargeMasterItems.find((c: any) => c.code === 'ADMIT-PRIVATE' && c.isActive !== false) ||
+          chargeMasterItems.find((c: any) =>
+            String(c.category || '').toLowerCase() === 'admission' &&
+            String(c.name || '').toLowerCase().includes('private') &&
+            c.isActive !== false
+          );
+        const privateFeeAmount = Number(privateFeeItem?.basePrice ?? 25000);
+        if (privateFeeAmount > 0) {
+          const invoiceNo = `INV-PRV-${Date.now().toString().slice(-6)}`;
+          const inv = await prisma.invoice.create({
+            data: {
+              patientId: targetPatientId,
+              total: privateFeeAmount,
+              amountPaid: 0,
+              status: 'PENDING',
+              reasonText: `${invoiceNo} · Private Ward Admission Fee — ${bed.ward?.name || 'Private Ward'} (Bed ${bed.number})`,
+            },
+          });
+          privateWardBilling = {
+            billed: true,
+            amount: privateFeeAmount,
+            invoiceId: inv.id,
+            invoiceNo,
+            wardName: bed.ward?.name || 'Private Ward',
+          };
+        }
+      } catch (billErr) {
+        console.warn('[IPD] Non-fatal Private Ward admission billing warning:', billErr);
+      }
+    }
+
+    res.status(201).json({ success: true, admission, privateWardBilling });
   } catch (error) {
     next(error);
   }
@@ -777,9 +880,16 @@ router.get('/admissions', authMiddleware, async (req, res, next) => {
   try {
     await syncBedOccupancyAndAdmissions();
 
-    // 1. Fetch active IPD admissions directly from Admission table
+    // 1. Fetch active IPD admissions directly from Admission table (strictly excluding DECEASED / DISCHARGED / REFERRED patients)
     const directAdmissions = await prisma.admission.findMany({
-      where: { status: 'ADMITTED' },
+      where: {
+        status: 'ADMITTED',
+        dischargedAt: null,
+        clinicalCondition: { not: 'DECEASED' },
+        patient: {
+          status: { notIn: ['DECEASED', 'DISCHARGED', 'REFERRED', 'REFERRED_OUT', 'INACTIVE'] },
+        },
+      },
       include: {
         patient: {
           include: {
@@ -821,9 +931,15 @@ router.get('/admissions', authMiddleware, async (req, res, next) => {
       orderBy: { admittedAt: 'desc' },
     });
 
-    // 2. Fetch active INPATIENT Visits
+    // 2. Fetch active INPATIENT Visits (excluding deceased / discharged patients)
     const visits = await prisma.visit.findMany({
-      where: { visitType: 'INPATIENT', status: 'ADMITTED' },
+      where: {
+        visitType: 'INPATIENT',
+        status: 'ADMITTED',
+        patient: {
+          status: { notIn: ['DECEASED', 'DISCHARGED', 'REFERRED', 'REFERRED_OUT', 'INACTIVE'] },
+        },
+      },
       include: {
         patient: {
           include: {
@@ -1036,16 +1152,49 @@ router.patch('/admissions/:id/condition', authMiddleware, async (req: any, res, 
       return res.status(400).json({ message: 'Invalid clinical condition' });
     }
 
-    // Helper to sync patient master record status when marked deceased
+    // Helper to sync patient master record status & free ward/emergency beds when marked deceased
     const syncPatientDeceased = async (patientId: string) => {
       if (clinicalCondition === 'DECEASED' && patientId) {
         try {
+          const now = new Date();
           await prisma.patient.update({
             where: { id: patientId },
             data: { status: 'DECEASED', isActive: false },
           });
+
+          // Release all active ward beds & close active admissions so deceased patient leaves ward census & eMAR immediately
+          const activeAdms = await prisma.admission.findMany({
+            where: { patientId, status: 'ADMITTED' },
+            select: { id: true, bedId: true },
+          });
+          const bedIds = activeAdms.map(a => a.bedId).filter(Boolean);
+          if (bedIds.length > 0) {
+            await prisma.bed.updateMany({ where: { id: { in: bedIds } }, data: { status: 'AVAILABLE' } });
+          }
+          if (activeAdms.length > 0) {
+            await prisma.admission.updateMany({
+              where: { id: { in: activeAdms.map(a => a.id) } },
+              data: { status: 'DECEASED', clinicalCondition: 'DECEASED', dischargedAt: now, dischargeReason: 'Clinical Death Declared' },
+            });
+          }
+
+          // Also release any active Emergency (A&E) arrival & bay
+          const activeEm = await prisma.emergencyArrival.findMany({
+            where: { patientId, status: { notIn: ['DISCHARGED', 'TRANSFERRED', 'DECEASED', 'LEFT_AGAINST_MEDICAL_ADVICE'] } },
+            select: { id: true, bedId: true },
+          });
+          const emBedIds = activeEm.map(e => e.bedId).filter(Boolean) as string[];
+          if (emBedIds.length > 0) {
+            await prisma.emergencyBed.updateMany({ where: { id: { in: emBedIds } }, data: { status: 'AVAILABLE' } });
+          }
+          if (activeEm.length > 0) {
+            await prisma.emergencyArrival.updateMany({
+              where: { id: { in: activeEm.map(e => e.id) } },
+              data: { status: 'DECEASED', bedId: null },
+            });
+          }
         } catch (e) {
-          console.warn('Failed to sync patient status to DECEASED:', e);
+          console.warn('Failed to sync patient status / release beds for DECEASED:', e);
         }
       }
     };
@@ -1690,6 +1839,864 @@ router.post('/wards/:wardId/equipment', authMiddleware, async (req, res, next) =
     wardEquipmentStore.set(ward.id, updatedList);
 
     res.status(201).json({ success: true, equipment: newDevice });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ── Helper: Build Comprehensive Full-Journey Discharge & Referral Clinical Summary ──
+async function buildFullJourneyDischargeDraft(patientId: string, admission?: any) {
+  const patient = admission?.patient || await prisma.patient.findUnique({
+    where: { id: patientId },
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      patientNumber: true,
+      birthDate: true,
+      gender: true,
+      bloodGroup: true,
+      genotype: true,
+    },
+  });
+
+  if (!patient) return null;
+
+  const now = new Date();
+  const admittedAt = admission?.admittedAt ? new Date(admission.admittedAt) : now;
+  const lengthOfStayDays = admission?.admittedAt
+    ? Math.max(1, Math.ceil((now.getTime() - admittedAt.getTime()) / (24 * 60 * 60 * 1000)))
+    : 1;
+
+  // Query the patient's full continuous clinical journey (up to 60 days across OPD, A&E, and all Wards)
+  const journeyLookback = new Date(Math.min(admittedAt.getTime(), now.getTime()) - 60 * 24 * 60 * 60 * 1000);
+
+  const [
+    visits,
+    emergencyArrivals,
+    triageRecords,
+    allergies,
+    conditions,
+    soapNotes,
+    pharmacyRx,
+    cpoeRx,
+    emarLogs,
+    labOrders,
+    radOrders,
+    surgicalBookings,
+  ] = await Promise.all([
+    prisma.visit.findMany({
+      where: { patientId, createdAt: { gte: journeyLookback } },
+      orderBy: { createdAt: 'asc' },
+      take: 15,
+    }),
+    prisma.emergencyArrival.findMany({
+      where: { patientId },
+      include: { triages: { orderBy: { triageTime: 'asc' } } },
+      orderBy: { arrivalTime: 'desc' },
+      take: 5,
+    }),
+    prisma.triageRecord.findMany({
+      where: { patientId, createdAt: { gte: journeyLookback } },
+      orderBy: { createdAt: 'asc' },
+      take: 40,
+    }),
+    prisma.allergy.findMany({
+      where: { patientId, isActive: true },
+      select: { allergen: true, severity: true },
+    }),
+    prisma.condition.findMany({
+      where: { patientId },
+      orderBy: { createdAt: 'desc' },
+      take: 25,
+    }),
+    prisma.consultationNote.findMany({
+      where: { patientId, createdAt: { gte: journeyLookback } },
+      orderBy: { createdAt: 'asc' },
+      take: 30,
+    }),
+    prisma.pharmacyPrescription.findMany({
+      where: { patientId, orderedAt: { gte: journeyLookback } },
+      include: {
+        prescriber: { select: { firstName: true, lastName: true, designation: true } },
+        items: { include: { medication: true } },
+      },
+      orderBy: { orderedAt: 'desc' },
+      take: 30,
+    }),
+    prisma.medicationRequest.findMany({
+      where: { patientId, authoredOn: { gte: journeyLookback } },
+      orderBy: { authoredOn: 'desc' },
+      take: 30,
+    }),
+    prisma.eMARRecord.findMany({
+      where: { patientId, scheduledTime: { gte: journeyLookback }, status: 'ADMINISTERED' },
+      include: { administerer: { select: { firstName: true, lastName: true } } },
+      orderBy: { scheduledTime: 'asc' },
+      take: 100,
+    }),
+    prisma.labOrder.findMany({
+      where: { patientId, orderedAt: { gte: journeyLookback }, status: { not: 'CANCELLED' } },
+      include: {
+        items: {
+          include: {
+            test: { select: { testName: true, testCode: true } },
+            result: true,
+          },
+        },
+      },
+      orderBy: { orderedAt: 'desc' },
+      take: 25,
+    }),
+    prisma.radiologyOrder.findMany({
+      where: { patientId, createdAt: { gte: journeyLookback }, status: { not: 'CANCELLED' } },
+      include: {
+        catalogItem: { select: { name: true, modality: true } },
+        reports: { orderBy: { createdAt: 'desc' }, take: 1 },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+    }),
+    prisma.surgicalBooking.findMany({
+      where: { patientId, createdAt: { gte: journeyLookback } },
+      include: { request: true },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+    }),
+  ]);
+
+  // Resolve ALL clinician names across Staff.id, Staff.userId, AND User.id
+  const clinicianIds = Array.from(
+    new Set(
+      [
+        ...soapNotes.map((n) => n.authorId),
+        admission?.admittingStaffId,
+      ].filter(Boolean) as string[]
+    )
+  );
+  const [staffAuthors, userAuthors] = clinicianIds.length > 0
+    ? await Promise.all([
+        prisma.staff.findMany({
+          where: { OR: [{ id: { in: clinicianIds } }, { userId: { in: clinicianIds } }] },
+          select: { id: true, userId: true, firstName: true, lastName: true, designation: true },
+        }),
+        prisma.user.findMany({
+          where: { id: { in: clinicianIds } },
+          select: {
+            id: true,
+            username: true,
+            role: true,
+            staff: { select: { firstName: true, lastName: true, designation: true } },
+          },
+        }),
+      ])
+    : [[], []];
+
+  const authorMap = new Map<string, string>();
+  for (const u of userAuthors) {
+    const staffFull = u.staff ? `${u.staff.firstName || ''} ${u.staff.lastName || ''}`.trim() : '';
+    const full = staffFull || u.username || '';
+    if (full) {
+      const prefix = String(u.role || '').toUpperCase().includes('DOCTOR') ? 'Dr. ' : '';
+      const desig = u.staff?.designation || u.role || '';
+      authorMap.set(u.id, `${prefix}${full}${desig ? ` (${desig})` : ''}`);
+    }
+  }
+  for (const s of staffAuthors) {
+    const full = `${s.firstName || ''} ${s.lastName || ''}`.trim();
+    if (full) {
+      const label = `Dr. ${full}${s.designation ? ` (${s.designation})` : ''}`;
+      authorMap.set(s.id, label);
+      if (s.userId) authorMap.set(s.userId, label);
+    }
+  }
+
+  // Deduplicated list of ALL Attending Doctors who saw or prescribed for the patient
+  const attendingDoctorsSet = new Set<string>();
+  for (const n of soapNotes) {
+    const doc = authorMap.get(n.authorId);
+    if (doc) attendingDoctorsSet.add(doc);
+  }
+  for (const rx of pharmacyRx) {
+    if (rx.prescriber) {
+      const nm = `Dr. ${rx.prescriber.firstName || ''} ${rx.prescriber.lastName || ''}`.trim();
+      if (nm !== 'Dr.') {
+        attendingDoctorsSet.add(`${nm}${rx.prescriber.designation ? ` (${rx.prescriber.designation})` : ''}`);
+      }
+    }
+  }
+  if (admission?.admittingStaffId && authorMap.has(admission.admittingStaffId)) {
+    attendingDoctorsSet.add(authorMap.get(admission.admittingStaffId)!);
+  }
+  const attendingDoctors = Array.from(attendingDoctorsSet);
+
+  // Vitals (TriageRecord + EmergencyTriage fallback)
+  const latestEmTriage = emergencyArrivals[0]?.triages?.[emergencyArrivals[0].triages.length - 1] || null;
+  const admissionVitals = triageRecords[0] || (latestEmTriage ? {
+    temperature: Number(latestEmTriage.temperature),
+    systolic: latestEmTriage.bpSystolic,
+    diastolic: latestEmTriage.bpDiastolic,
+    pulseRate: latestEmTriage.heartRate,
+    respiratoryRate: latestEmTriage.respirationRate,
+    spo2: latestEmTriage.spo2,
+    presentingComplaints: latestEmTriage.presentingComplaint,
+    createdAt: latestEmTriage.triageTime,
+  } : null);
+  const dischargeVitals = triageRecords.length > 0 ? triageRecords[triageRecords.length - 1] : admissionVitals;
+
+  // Group administered eMAR medications with exact timestamps & administering nurses
+  const emarGroupedMap = new Map<
+    string,
+    {
+      medicationName: string;
+      dosage: string;
+      route: string;
+      dosesGiven: number;
+      firstGiven: Date;
+      lastGiven: Date;
+      administeredBy: string[];
+      logEntries: string[];
+    }
+  >();
+  for (const log of emarLogs) {
+    const key = `${(log.medicationName || '').trim().toLowerCase()}|${(log.dosage || '').trim().toLowerCase()}`;
+    const existing = emarGroupedMap.get(key);
+    const t = new Date(log.administeredTime || log.scheduledTime);
+    const nurseName = log.administerer
+      ? `${log.administerer.firstName || ''} ${log.administerer.lastName || ''}`.trim()
+      : 'Ward Nurse';
+    const timeLabel = `${t.toLocaleDateString('en-GB')} ${t.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} (${nurseName})`;
+    if (existing) {
+      existing.dosesGiven += 1;
+      if (t > existing.lastGiven) existing.lastGiven = t;
+      if (nurseName && !existing.administeredBy.includes(nurseName)) existing.administeredBy.push(nurseName);
+      existing.logEntries.push(timeLabel);
+    } else {
+      emarGroupedMap.set(key, {
+        medicationName: log.medicationName,
+        dosage: log.dosage,
+        route: log.route,
+        dosesGiven: 1,
+        firstGiven: t,
+        lastGiven: t,
+        administeredBy: nurseName ? [nurseName] : [],
+        logEntries: [timeLabel],
+      });
+    }
+  }
+  const administeredMedications = Array.from(emarGroupedMap.values());
+
+  // Flatten prescribed medications (with prescriber name)
+  const prescribedMedications: Array<{
+    name: string;
+    dosage: string;
+    route: string;
+    frequency: string;
+    duration: string;
+    prescriber?: string;
+    orderedAt?: string;
+  }> = [];
+  for (const rx of pharmacyRx) {
+    const prescriberStr = rx.prescriber
+      ? `Dr. ${rx.prescriber.firstName || ''} ${rx.prescriber.lastName || ''}`.trim()
+      : '';
+    const ordStr = rx.orderedAt ? new Date(rx.orderedAt).toLocaleDateString('en-GB') : '';
+    for (const item of rx.items || []) {
+      const ind = String(item.clinicalIndication || '').trim();
+      const medName = ind.toLowerCase().startsWith('external purchase:')
+        ? ind.replace(/^external purchase:\s*/i, '').trim()
+        : (item.medication?.genericName && item.medication.genericName !== 'External Purchase Medication'
+            ? (item.medication.brandName
+                ? `${item.medication.genericName} (${item.medication.brandName})`
+                : item.medication.genericName)
+            : (ind || 'Prescribed Medication'));
+      prescribedMedications.push({
+        name: medName,
+        dosage: item.dose || item.strength || '',
+        route: item.route || item.dosageForm || 'PO',
+        frequency: item.frequency || '',
+        duration: item.duration || '',
+        prescriber: prescriberStr,
+        orderedAt: ordStr,
+      });
+    }
+  }
+  for (const c of cpoeRx) {
+    prescribedMedications.push({
+      name: c.medicationDisplay || 'Medication',
+      dosage: c.dosageText || '',
+      route: 'PO',
+      frequency: '',
+      duration: '',
+      orderedAt: c.authoredOn ? new Date(c.authoredOn).toLocaleDateString('en-GB') : '',
+    });
+  }
+
+  // Flatten lab results
+  const labResultsSummary: Array<{ date: string; testName: string; result: string; unit: string; referenceRange: string; status: string }> = [];
+  for (const order of labOrders) {
+    const dateStr = new Date(order.orderedAt).toLocaleDateString('en-GB');
+    for (const item of order.items || []) {
+      let resultDisplay = item.result?.resultValue || '';
+      if (!resultDisplay && item.result?.resultText) {
+        try {
+          const parsed = JSON.parse(item.result.resultText);
+          if (Array.isArray(parsed)) {
+            resultDisplay = parsed.map((p: any) => `${p.parameter}: ${p.value}${p.unit ? ` ${p.unit}` : ''}${p.flag && p.flag !== 'NORMAL' ? ` (${p.flag})` : ''}`).join('; ');
+          } else {
+            resultDisplay = item.result.resultText;
+          }
+        } catch {
+          resultDisplay = item.result.resultText;
+        }
+      }
+      labResultsSummary.push({
+        date: dateStr,
+        testName: item.test?.testName || order.orderNumber,
+        result: resultDisplay || item.status || order.status,
+        unit: item.result?.resultUnit || '',
+        referenceRange: item.result?.referenceRange || '',
+        status: item.status || order.status,
+      });
+    }
+  }
+
+  // Flatten radiology results
+  const radiologySummary = radOrders.map((r) => ({
+    date: new Date(r.createdAt).toLocaleDateString('en-GB'),
+    study: `${r.catalogItem?.modality || 'Imaging'} — ${r.catalogItem?.name || r.orderNumber}`,
+    findings: r.reports?.[0]?.impression || r.reports?.[0]?.findings || r.status,
+    status: r.status,
+  }));
+
+  // Flatten surgical procedures
+  const proceduresSummary = surgicalBookings.map((sb) => ({
+    date: new Date(sb.scheduledStart || sb.createdAt).toLocaleDateString('en-GB'),
+    procedure: sb.request?.proposedProcedure || 'Surgical Procedure',
+    status: sb.status,
+  }));
+
+  // Build comprehensive diagnoses list (filtering out generic placeholders when real diagnoses exist)
+  const diagnosesSet = new Set<string>();
+  const skipGeneric = (s?: string | null) => {
+    const v = String(s || '').trim();
+    return !v || v.toLowerCase() === 'clinical admission' || v.toLowerCase() === 'general ambulatory consultation';
+  };
+  for (const c of conditions) {
+    const label = c.code ? `${c.code} — ${c.display}` : c.display;
+    if (!skipGeneric(label)) diagnosesSet.add(label);
+  }
+  for (const n of soapNotes) {
+    if (n.assessment && !skipGeneric(n.assessment) && n.assessment.trim().length < 220) {
+      diagnosesSet.add(n.assessment.trim());
+    }
+  }
+  if (!skipGeneric(admission?.clinicalDesignation)) {
+    diagnosesSet.add(String(admission.clinicalDesignation).trim());
+  }
+  if (!skipGeneric(admission?.dischargeReason)) {
+    diagnosesSet.add(String(admission.dischargeReason).trim());
+  }
+  const diagnoses = Array.from(diagnosesSet);
+
+  // Build rich Presenting Complaints from entire patient journey (SOAP Subjective + A&E + Triage + Visit Chief Complaint)
+  const complaintParts: string[] = [];
+  const pushUniqueComplaint = (txt?: string | null) => {
+    const clean = String(txt || '').replace(/^\[SPECIALIST:[^\]]+\]\s*/i, '').trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    if (
+      lower === 'routine vital signs monitoring' ||
+      lower === 'clinical admission' ||
+      lower === 'general ambulatory consultation' ||
+      lower.startsWith('inpatient discharge') ||
+      lower.startsWith('discharge against medical advice')
+    ) {
+      return;
+    }
+    if (!complaintParts.some((p) => p.toLowerCase() === lower)) {
+      complaintParts.push(clean);
+    }
+  };
+  for (const n of soapNotes) {
+    if (n.subjective && !n.subjective.startsWith('Inpatient Discharge') && !n.subjective.startsWith('A&E Transfer Handover')) {
+      pushUniqueComplaint(n.subjective);
+    }
+  }
+  for (const em of emergencyArrivals) {
+    pushUniqueComplaint(em.presentingComplaint);
+  }
+  for (const tr of triageRecords) {
+    pushUniqueComplaint((tr as any).presentingComplaints || (tr as any).chiefComplaint);
+  }
+  for (const v of visits) {
+    pushUniqueComplaint(v.chiefComplaint);
+  }
+  const presentingComplaintsDraft =
+    complaintParts.length > 1
+      ? `• ${complaintParts.slice(0, 4).join('\n• ')}`
+      : (complaintParts[0] || '');
+
+  // Build detailed Clinical Findings across the entire journey (Doctors seen + Vitals + SOAP Objective Findings + Labs + Imaging + Procedures)
+  const findingsParts: string[] = [];
+  if (attendingDoctors.length > 0) {
+    findingsParts.push(`Attending Doctor(s) Who Managed Patient: ${attendingDoctors.join(', ')}`);
+  }
+  if (admissionVitals) {
+    findingsParts.push(
+      `Initial / Admission Vitals: Temp ${admissionVitals.temperature ?? '—'}°C | BP ${admissionVitals.systolic ?? '—'}/${admissionVitals.diastolic ?? '—'} mmHg | Pulse ${admissionVitals.pulseRate ?? '—'} bpm | Resp ${admissionVitals.respiratoryRate ?? '—'}/min | SpO2 ${admissionVitals.spo2 ?? '—'}%`
+    );
+  }
+  if (dischargeVitals && (dischargeVitals as any).id !== (admissionVitals as any)?.id) {
+    findingsParts.push(
+      `Latest Vitals: Temp ${dischargeVitals.temperature ?? '—'}°C | BP ${dischargeVitals.systolic ?? '—'}/${dischargeVitals.diastolic ?? '—'} mmHg | Pulse ${dischargeVitals.pulseRate ?? '—'} bpm | Resp ${dischargeVitals.respiratoryRate ?? '—'}/min | SpO2 ${dischargeVitals.spo2 ?? '—'}%`
+    );
+  }
+  const objectiveNotes = soapNotes
+    .filter((n) => n.objective && n.objective.trim().length > 2)
+    .slice(-5);
+  if (objectiveNotes.length > 0) {
+    findingsParts.push(
+      `Clinical Examination & Progress Findings:\n${objectiveNotes
+        .map((n) => {
+          const dt = new Date(n.createdAt).toLocaleDateString('en-GB');
+          const doc = authorMap.get(n.authorId) || 'Attending Doctor';
+          return `• [${dt} · ${doc}] ${n.objective.trim()}`;
+        })
+        .join('\n')}`
+    );
+  }
+  if (labResultsSummary.length > 0) {
+    findingsParts.push(
+      `Laboratory Investigations:\n${labResultsSummary
+        .slice(0, 8)
+        .map((l) => `• [${l.date}] ${l.testName}: ${l.result} ${l.unit}`.trim())
+        .join('\n')}`
+    );
+  }
+  if (radiologySummary.length > 0) {
+    findingsParts.push(
+      `Radiology / Imaging:\n${radiologySummary
+        .slice(0, 4)
+        .map((r) => `• [${r.date}] ${r.study}: ${r.findings}`)
+        .join('\n')}`
+    );
+  }
+  if (proceduresSummary.length > 0) {
+    findingsParts.push(
+      `Procedures / Surgeries:\n${proceduresSummary.map((p) => `• [${p.date}] ${p.procedure} (${p.status})`).join('\n')}`
+    );
+  }
+  const clinicalFindingsDraft = findingsParts.join('\n\n');
+
+  // Build detailed Previous Medication & eMAR Drug Administration Logs
+  const medLogParts: string[] = [];
+  if (administeredMedications.length > 0) {
+    medLogParts.push(
+      `Administered Medications Log (eMAR):\n${administeredMedications
+        .map((m) => {
+          const lastLog = m.logEntries[m.logEntries.length - 1] || '';
+          return `• ${m.medicationName} ${m.dosage} (${m.route}) — ${m.dosesGiven} dose${m.dosesGiven > 1 ? 's' : ''} administered${lastLog ? ` [Last: ${lastLog}]` : ''}`;
+        })
+        .join('\n')}`
+    );
+  }
+  if (prescribedMedications.length > 0) {
+    medLogParts.push(
+      `Prescribed Medications:\n${prescribedMedications
+        .slice(0, 12)
+        .map((m) => `• ${m.name} ${m.dosage} (${m.route}) ${m.frequency} ${m.duration}${m.prescriber ? ` — ordered by ${m.prescriber}` : ''}`.replace(/\s+/g, ' ').trim())
+        .join('\n')}`
+    );
+  }
+  const previousMedicationDraft = medLogParts.join('\n\n');
+
+  // Auto-synthesized Comprehensive Hospital Course & Clinical Interventions narrative
+  const courseLines: string[] = [];
+  if (admission) {
+    courseLines.push(
+      `Admitted to ${admission.bed?.ward?.name || 'Inpatient Ward'} (Bed ${admission.bed?.number || 'TBD'}) on ${admittedAt.toLocaleDateString('en-GB')} (Length of Stay: ${lengthOfStayDays} day${lengthOfStayDays > 1 ? 's' : ''}).`
+    );
+  } else if (emergencyArrivals[0]) {
+    courseLines.push(
+      `Presented to Emergency Ward (A&E) on ${new Date(emergencyArrivals[0].arrivalTime).toLocaleDateString('en-GB')} (${emergencyArrivals[0].arrivalCode || 'A&E'}).`
+    );
+  }
+  if (attendingDoctors.length > 0) {
+    courseLines.push(`Attending Doctor(s) Who Managed Patient: ${attendingDoctors.join(', ')}.`);
+  }
+  if (admission?.transfers && admission.transfers.length > 0) {
+    const transferPath = admission.transfers
+      .map((t: any) => `${t.fromWard?.name || 'Ward'} → ${t.toWard?.name || 'Ward'} (${new Date(t.transferredAt).toLocaleDateString('en-GB')})`)
+      .join('; ');
+    courseLines.push(`Ward Transfers: ${transferPath}.`);
+  }
+  if (presentingComplaintsDraft) {
+    courseLines.push(`Presenting Complaints:\n${presentingComplaintsDraft}`);
+  }
+  if (diagnoses.length > 0) {
+    courseLines.push(`Diagnosis / Clinical Impression: ${diagnoses.slice(0, 6).join('; ')}.`);
+  }
+  if (proceduresSummary.length > 0) {
+    courseLines.push(
+      `Procedures / Surgeries: ${proceduresSummary.map((p) => `${p.procedure} (${p.date})`).join('; ')}.`
+    );
+  }
+  if (soapNotes.length > 0) {
+    courseLines.push(
+      `Doctor Reviews & Clinical Course (${soapNotes.length} SOAP note${soapNotes.length > 1 ? 's' : ''}):`
+    );
+    soapNotes.slice(-6).forEach((n) => {
+      const dt = new Date(n.createdAt).toLocaleDateString('en-GB');
+      const doc = authorMap.get(n.authorId) || 'Attending Doctor';
+      const snippet = [
+        n.objective ? `Findings: ${n.objective.trim()}` : null,
+        n.assessment ? `Dx: ${n.assessment.trim()}` : null,
+        n.plan ? `Plan: ${n.plan.trim()}` : null,
+      ].filter(Boolean).join(' | ').replace(/\s+/g, ' ');
+      courseLines.push(`• [${dt} · ${doc}] ${snippet}`);
+    });
+  }
+  if (previousMedicationDraft) {
+    courseLines.push(previousMedicationDraft);
+  }
+  if (labResultsSummary.length > 0) {
+    courseLines.push(
+      `Laboratory Investigations: ${labResultsSummary.slice(0, 8).map((l) => `${l.testName}: ${l.result} ${l.unit}`.trim()).join('; ')}.`
+    );
+  }
+  if (radiologySummary.length > 0) {
+    courseLines.push(
+      `Imaging Findings: ${radiologySummary.slice(0, 4).map((r) => `${r.study}: ${r.findings}`).join('; ')}.`
+    );
+  }
+  if (dischargeVitals) {
+    courseLines.push(
+      `Latest Vitals at Discharge: Temp ${dischargeVitals.temperature ?? '—'}°C, BP ${dischargeVitals.systolic ?? '—'}/${dischargeVitals.diastolic ?? '—'} mmHg, Pulse ${dischargeVitals.pulseRate ?? '—'} bpm, Resp ${dischargeVitals.respiratoryRate ?? '—'}/min, SpO2 ${dischargeVitals.spo2 ?? '—'}%.`
+    );
+  }
+
+  const oralTakeHome = prescribedMedications
+    .filter((m) => !String(m.route || '').toUpperCase().includes('IV') && !String(m.frequency || '').toUpperCase().includes('STAT'))
+    .slice(0, 8);
+  const takeHomeInstructionsDraft = [
+    oralTakeHome.length > 0
+      ? `Take-Home Medications:\n${oralTakeHome.map((m) => `• ${m.name} ${m.dosage} (${m.route}) ${m.frequency} ${m.duration}`).join('\n')}`
+      : 'Continue prescribed oral take-home medications as counselled by Pharmacy.',
+    'Follow-Up & Warning Signs: Return to Outpatient Clinic in 7 days for clinical review, or report immediately to Emergency (A&E) if high fever, persistent vomiting, chest pain, bleeding, or difficulty breathing occurs.',
+  ].join('\n\n');
+
+  const reasonForReferralDraft = diagnoses.length > 0
+    ? `Referred for specialist evaluation and further tertiary management of ${diagnoses.slice(0, 3).join(', ')}.`
+    : 'Referred for further specialist evaluation and advanced clinical management.';
+
+  const [patientExtra, openInvoices] = await Promise.all([
+    prisma.patient.findUnique({
+      where: { id: patientId },
+      select: {
+        addresses: { take: 1, select: { line: true, city: true, state: true } },
+      },
+    }).catch(() => null),
+    prisma.invoice.findMany({
+      where: {
+        patientId,
+        status: { in: ['PENDING', 'UNPAID', 'PARTIAL', 'PARTIALLY_PAID'] },
+      },
+      select: { total: true, amountPaid: true },
+    }).catch(() => [] as any[]),
+  ]);
+
+  const addr0: any = patientExtra?.addresses?.[0] || null;
+  const patientAddress = addr0
+    ? [Array.isArray(addr0.line) ? addr0.line.join(', ') : addr0.line, addr0.city, addr0.state].filter(Boolean).join(', ')
+    : '';
+  const townOfOrigin = addr0 ? [addr0.city, addr0.state].filter(Boolean).join(', ') : '';
+  const unpaidBalance = openInvoices.reduce(
+    (sum: number, inv: any) => sum + Math.max(0, Number(inv.total || 0) - Number(inv.amountPaid || 0)),
+    0
+  );
+  const billCleared = unpaidBalance <= 0;
+
+  return {
+    admissionId: admission?.id || null,
+    admittedAt: admittedAt.toISOString(),
+    dischargedAt: now.toISOString(),
+    lengthOfStayDays,
+    wardName: admission?.bed?.ward?.name || 'Emergency Ward (A&E)',
+    bedNumber: admission?.bed?.number || 'TBD',
+    patientAddress,
+    townOfOrigin,
+    billCleared,
+    unpaidBalance,
+    attendingDoctors,
+    wardTransfers: (admission?.transfers || []).map((t: any) => ({
+      fromWard: t.fromWard?.name || 'Ward',
+      toWard: t.toWard?.name || 'Ward',
+      transferredAt: t.transferredAt,
+    })),
+    patient,
+    allergies,
+    diagnoses,
+    admissionVitals,
+    dischargeVitals,
+    soapNotesCount: soapNotes.length,
+    soapNotes: soapNotes.map((n) => ({
+      id: n.id,
+      createdAt: n.createdAt,
+      author: authorMap.get(n.authorId) || 'Attending Doctor',
+      subjective: n.subjective,
+      objective: n.objective,
+      assessment: n.assessment,
+      plan: n.plan,
+    })),
+    administeredMedications,
+    prescribedMedications,
+    labResultsSummary,
+    radiologySummary,
+    proceduresSummary,
+    presentingComplaintsDraft,
+    hospitalCourseDraft: courseLines.join('\n\n'),
+    takeHomeInstructionsDraft,
+    clinicalFindingsDraft,
+    previousMedicationDraft,
+    reasonForReferralDraft,
+  };
+}
+
+// ── GET /ipd/admissions/:id/discharge-summary-draft (Auto-Aggregated Full-Journey Clinical Summary) ──
+router.get('/admissions/:id/discharge-summary-draft', authMiddleware, async (req, res, next) => {
+  try {
+    const admissionId = req.params.id;
+    const admission = await prisma.admission.findUnique({
+      where: { id: admissionId },
+      include: {
+        patient: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            patientNumber: true,
+            birthDate: true,
+            gender: true,
+            bloodGroup: true,
+            genotype: true,
+          },
+        },
+        bed: { include: { ward: true } },
+        transfers: {
+          include: {
+            fromWard: { select: { name: true } },
+            toWard: { select: { name: true } },
+          },
+          orderBy: { transferredAt: 'asc' },
+        },
+      },
+    });
+
+    if (!admission || !admission.patient) {
+      return res.status(404).json({ message: 'Inpatient admission not found' });
+    }
+
+    const data = await buildFullJourneyDischargeDraft(admission.patientId, admission);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ── GET /ipd/patient/:patientId/discharge-summary-draft (Full-Journey Summary for A&E / Non-Bed Discharges) ──
+router.get('/patient/:patientId/discharge-summary-draft', authMiddleware, async (req, res, next) => {
+  try {
+    const { patientId } = req.params;
+    const activeAdm = await prisma.admission.findFirst({
+      where: { patientId, status: 'ADMITTED' },
+      include: {
+        patient: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            patientNumber: true,
+            birthDate: true,
+            gender: true,
+            bloodGroup: true,
+            genotype: true,
+          },
+        },
+        bed: { include: { ward: true } },
+        transfers: {
+          include: {
+            fromWard: { select: { name: true } },
+            toWard: { select: { name: true } },
+          },
+          orderBy: { transferredAt: 'asc' },
+        },
+      },
+      orderBy: { admittedAt: 'desc' },
+    });
+
+    const data = await buildFullJourneyDischargeDraft(patientId, activeAdm || undefined);
+    if (!data) {
+      return res.status(404).json({ message: 'Patient not found' });
+    }
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ── POST /ipd/admissions/:id/discharge (Formal Inpatient Discharge + Free Ward Bed) ──
+router.post('/admissions/:id/discharge', authMiddleware, async (req: any, res, next) => {
+  try {
+    const admissionId = req.params.id;
+    const {
+      dischargeType = 'RECOVERED_HOME',
+      dischargeReason,
+      dischargeSummary,
+      followUpInstructions,
+      damaDetails,
+      referralDetails,
+    } = req.body || {};
+
+    const admission = await prisma.admission.findUnique({
+      where: { id: admissionId },
+      include: {
+        patient: { select: { id: true, firstName: true, lastName: true, patientNumber: true } },
+        bed: { include: { ward: true } },
+      },
+    });
+
+    if (!admission) {
+      return res.status(404).json({ message: 'Inpatient admission not found' });
+    }
+    if (admission.status === 'DISCHARGED') {
+      return res.status(400).json({ message: 'This patient admission has already been discharged.' });
+    }
+
+    const reasonText =
+      (dischargeReason && String(dischargeReason).trim()) ||
+      (dischargeType === 'DAMA'
+        ? 'Discharged Against Medical Advice (DAMA)'
+        : dischargeType === 'REFERRED_OUT'
+        ? 'Referred to External Facility'
+        : dischargeType === 'IMPROVED_FOLLOWUP'
+        ? 'Improved — Discharged for Outpatient Follow-Up'
+        : 'Recovered — Discharged Home');
+
+    const now = new Date();
+
+    const updatedAdmission = await prisma.$transaction(async (tx) => {
+      const updated = await tx.admission.update({
+        where: { id: admissionId },
+        data: {
+          status: 'DISCHARGED',
+          dischargedAt: now,
+          dischargeReason: reasonText,
+        },
+        include: {
+          patient: true,
+          bed: { include: { ward: true } },
+        },
+      });
+
+      // Free the ward bed immediately
+      if (admission.bedId) {
+        await tx.bed.update({
+          where: { id: admission.bedId },
+          data: { status: 'AVAILABLE' },
+        });
+      }
+
+      // Close any active EmergencyArrival still pointing to this patient
+      await tx.emergencyArrival.updateMany({
+        where: {
+          patientId: admission.patientId,
+          status: { notIn: ['DISCHARGED', 'TRANSFERRED', 'DECEASED', 'LEFT_AGAINST_MEDICAL_ADVICE'] },
+        },
+        data: { status: 'DISCHARGED', bedId: null },
+      });
+
+      // Record a permanent Discharge Summary (or formal DAMA / External Referral Record) in the patient's Electronic Medical Record
+      const summaryBody = String(dischargeSummary || '').trim();
+      const followUpBody = String(followUpInstructions || '').trim();
+      const isDama = dischargeType === 'DAMA';
+      const isReferral = dischargeType === 'REFERRED_OUT';
+      if (isDama || isReferral || summaryBody || followUpBody) {
+        const staffId = req.user?.staffId || req.user?.id || 'system';
+        const damaMetaLines = isDama
+          ? [
+              `FORMAL DISCHARGE AGAINST MEDICAL ADVICE (DAMA) — ${admission.bed?.ward?.name || 'Ward'} (Bed ${admission.bed?.number || 'N/A'})`,
+              damaDetails?.signerName ? `Declarant (Mr/Mrs/Miss): ${damaDetails.signerName}` : null,
+              damaDetails?.relationship ? `Relationship to Patient: ${damaDetails.relationship}` : null,
+              damaDetails?.signerAddress ? `Declarant Address: ${damaDetails.signerAddress}` : null,
+              damaDetails?.witness1Name ? `Witness 1: ${damaDetails.witness1Name}${damaDetails.witness1Rank ? ` (${damaDetails.witness1Rank})` : ''}` : null,
+              damaDetails?.witness2Name ? `Witness 2: ${damaDetails.witness2Name}${damaDetails.witness2Rank ? ` (${damaDetails.witness2Rank})` : ''}` : null,
+              'Declaration: Consequences of leaving against medical advice explained; hospital absolved of adverse outcome.',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : null;
+
+        const referralMetaLines = isReferral
+          ? [
+              referralDetails?.receivingFacility ? `Referred To: ${referralDetails.receivingFacility}` : 'Referred to External Facility',
+              referralDetails?.clinicalFindings ? `Clinical Findings: ${referralDetails.clinicalFindings}` : null,
+              referralDetails?.previousMedication ? `Previous Medication: ${referralDetails.previousMedication}` : null,
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : null;
+
+        await tx.consultationNote.create({
+          data: {
+            patientId: admission.patientId,
+            authorId: staffId,
+            subjective: isDama
+              ? `⚠️ DISCHARGE AGAINST MEDICAL ADVICE (DAMA) — ${admission.bed?.ward?.name || 'Inpatient Ward'} • Bed ${admission.bed?.number || 'N/A'}`
+              : isReferral
+              ? `📤 LETTER OF REFERRAL — ${admission.bed?.ward?.name || 'Inpatient Ward'} • ${referralDetails?.presentingComplaints || 'External Facility Referral'}`
+              : `Inpatient Discharge (${admission.bed?.ward?.name || 'Ward'} • Bed ${admission.bed?.number || 'N/A'})`,
+            objective: isDama
+              ? (damaMetaLines || `Discharge Disposition: ${reasonText}`)
+              : isReferral
+              ? (referralMetaLines || `Discharge Disposition: ${reasonText}`)
+              : `Discharge Disposition: ${reasonText}`,
+            assessment: isReferral
+              ? (referralDetails?.impression || summaryBody || reasonText)
+              : (summaryBody || reasonText),
+            plan: isReferral
+              ? (referralDetails?.reasonForReferral || followUpBody || 'Patient referred to external facility with official Letter of Referral.')
+              : followUpBody || (isDama
+              ? 'Patient/relation elected DAMA after full counselling on medical risks. Official DAMA form printed for physical signatures and archived in EMR.'
+              : 'Discharged home with take-home medications and routine follow-up.'),
+            isFinalized: true,
+            signedAt: now,
+          },
+        }).catch(() => {});
+      }
+
+      return updated;
+    });
+
+    await logAudit({
+      userId: req.user?.id,
+      action: 'ipd.discharge',
+      resourceType: 'Admission',
+      resourceId: admissionId,
+      changes: {
+        patientName: `${admission.patient?.firstName || ''} ${admission.patient?.lastName || ''}`.trim(),
+        ward: admission.bed?.ward?.name,
+        bed: admission.bed?.number,
+        dischargeType,
+        dischargeReason: reasonText,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: `Patient discharged from ${admission.bed?.ward?.name || 'ward'} and Bed ${admission.bed?.number || ''} released.`,
+      admission: updatedAdmission,
+    });
   } catch (error) {
     next(error);
   }

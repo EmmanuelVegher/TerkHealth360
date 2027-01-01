@@ -52,6 +52,7 @@ import {
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
 import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
+import { WhoLabourCareGuide } from '../components/WhoLabourCareGuide';
 
 const axios = {
   get: (url: string, config?: any) => api.get(url.startsWith('/api') ? url.substring(4) : url, config),
@@ -288,13 +289,16 @@ export default function LabourWard() {
       return;
     }
     try {
-      // 1. Submit Complication Report
-      await api.post('/maternity/complication', {
-        maternityProfileId: maternityProfile?.id || selectedPatient.id,
-        complicationType: 'CATEGORY_1_EMERGENCY_C_SECTION',
-        severity: 'CRITICAL',
-        managementNotes: `STAT Category 1 Emergency C-Section Transfer requested from Labour Ward for ${selectedPatient.firstName} ${selectedPatient.lastName}. Urgent Theatre & Anaesthesia prep!`,
-      });
+      // 1. Submit Complication Report (valid enum: LIFE_THREATENING) when maternity profile exists
+      if (maternityProfile?.id) {
+        await api.post('/maternity/complication', {
+          maternityProfileId: maternityProfile.id,
+          pregnancyId: activePregnancy?.id || null,
+          complicationType: 'CATEGORY_1_EMERGENCY_C_SECTION',
+          severity: 'LIFE_THREATENING',
+          managementNotes: `STAT Category 1 Emergency C-Section Transfer requested from Labour Ward for ${selectedPatient.firstName} ${selectedPatient.lastName}. Urgent Theatre & Anaesthesia prep!`,
+        });
+      }
 
       // 2. Create Surgical Request in Theatre for Category 1 C-Section
       await axios.post('/api/theatre/requests', {
@@ -309,10 +313,40 @@ export default function LabourWard() {
 
       enqueueSnackbar(`🚨 STAT Category 1 Emergency C-Section alert sent! Patient transferred to Operating Theatre & Anaesthesia roster! Redirecting to Theatre...`, { variant: 'error' });
       
-      // 3. Navigate to http://localhost:5173/theatre
+      // 3. Navigate to /theatre
       navigate('/theatre');
     } catch (e: any) {
-      enqueueSnackbar(e.response?.data?.message || 'Failed to trigger emergency OT transfer', { variant: 'error' });
+      enqueueSnackbar(e.response?.data?.message || e.response?.data?.error || 'Failed to trigger emergency OT transfer', { variant: 'error' });
+    }
+  };
+
+  const handleTransferToMaternityWard = async () => {
+    if (!selectedPatient) {
+      enqueueSnackbar('Please select an active labour patient first', { variant: 'warning' });
+      return;
+    }
+    if (!window.confirm(`Transfer ${selectedPatient.firstName} ${selectedPatient.lastName} out of Labour Ward into Maternity & Postnatal Ward?`)) {
+      return;
+    }
+    try {
+      setLoading(true);
+      const res = await api.post('/maternity/labour/transfer-to-maternity', {
+        patientId: selectedPatient.patientId || selectedPatient.id,
+        pregnancyId: activePregnancy?.id || null,
+        clinicalCondition: 'STABLE',
+        transferNotes: 'Postnatal / Maternity Ward transfer from Labour & Delivery Ward',
+      });
+      enqueueSnackbar(res.data?.message || 'Patient transferred to Maternity & Postnatal Ward!', { variant: 'success' });
+      // Clear selected patient from Labour Ward & refresh census before opening Maternity Ward
+      setSelectedPatient(null);
+      setPatientId('');
+      setActivePregnancy(null);
+      await Promise.all([fetchBeds(), fetchReportsData()]);
+      navigate('/ipd/maternity');
+    } catch (e: any) {
+      enqueueSnackbar(e.response?.data?.message || 'Failed to transfer patient to Maternity & Postnatal Ward', { variant: 'error' });
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -542,6 +576,7 @@ export default function LabourWard() {
     const birthWeight = parseFloat(data.get('birthWeight') as string);
     const birthLength = data.get('birthLength') ? parseFloat(data.get('birthLength') as string) : null;
     const headCircumference = data.get('headCircumference') ? parseFloat(data.get('headCircumference') as string) : null;
+    const chestCircumference = data.get('chestCircumference') ? parseFloat(data.get('chestCircumference') as string) : null;
     const apgar1Min = parseInt(data.get('apgar1Min') as string);
     const apgar5Min = parseInt(data.get('apgar5Min') as string);
 
@@ -554,10 +589,13 @@ export default function LabourWard() {
       errors.birthWeight = 'Birth weight must be between 0.1 and 10.0 kg';
     }
     if (birthLength !== null && (isNaN(birthLength) || birthLength < 10 || birthLength > 100)) {
-      errors.birthLength = 'Birth length must be between 10 and 100 cm';
+      errors.birthLength = 'Fetal length must be between 10 and 100 cm';
     }
     if (headCircumference !== null && (isNaN(headCircumference) || headCircumference < 10 || headCircumference > 60)) {
       errors.headCircumference = 'Head circumference must be between 10 and 60 cm';
+    }
+    if (chestCircumference !== null && (isNaN(chestCircumference) || chestCircumference < 10 || chestCircumference > 60)) {
+      errors.chestCircumference = 'Chest circumference must be between 10 and 60 cm';
     }
     if (isNaN(apgar1Min) || apgar1Min < 0 || apgar1Min > 10) {
       errors.apgar1Min = 'APGAR (1 min) must be between 0 and 10';
@@ -583,6 +621,7 @@ export default function LabourWard() {
       birthWeight,
       birthLength,
       headCircumference,
+      chestCircumference,
       sex: data.get('sex'),
       apgar1Min,
       apgar5Min,
@@ -810,10 +849,31 @@ export default function LabourWard() {
             Labour & Delivery Ward
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Active Labour Surveillance Room, Partograph Dilatation Trends & Newborn Registry
+            Active Labour Surveillance Room, WHO Labour Care Guide (LCG) &amp; Newborn Registry
           </Typography>
         </Box>
-        <Box sx={{ display: 'flex', gap: 2 }}>
+        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Button
+            variant="contained"
+            size="small"
+            onClick={() => { window.location.href = '/birth-certificates'; }}
+            sx={{ bgcolor: '#5b21b6', '&:hover': { bgcolor: '#4c1d95' }, fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+          >
+            📜 Birth Certificates Registry
+          </Button>
+          <Button
+            variant="contained"
+            size="small"
+            onClick={() => {
+              const motherId = selectedPatient?.id || '';
+              window.location.href = motherId
+                ? `/clinics/immunization?referMotherId=${encodeURIComponent(motherId)}`
+                : '/clinics/immunization';
+            }}
+            sx={{ bgcolor: '#1d4ed8', '&:hover': { bgcolor: '#1e40af' }, fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+          >
+            💉 Refer Baby to Immunization (EPI)
+          </Button>
           <Chip
             icon={<LocalHospital sx={{ color: '#fff !important' }} />}
             label="System Online - Critical Care Monitoring"
@@ -1062,6 +1122,22 @@ export default function LabourWard() {
             sx={{ fontWeight: 800, borderRadius: 2, textTransform: 'none' }}
           >
             👶 Record Delivery & New Baby
+          </Button>
+
+          {/* 6. Transfer to Maternity & Postnatal Ward (/ipd/maternity) */}
+          <Button
+            variant="contained"
+            onClick={handleTransferToMaternityWard}
+            disabled={!selectedPatient || loading}
+            sx={{
+              fontWeight: 800,
+              borderRadius: 2,
+              textTransform: 'none',
+              bgcolor: '#c2255c',
+              '&:hover': { bgcolor: '#a61e4d' },
+            }}
+          >
+            🏥 Transfer to Maternity &amp; Postnatal Ward
           </Button>
         </Stack>
       </Paper>
@@ -1359,88 +1435,19 @@ export default function LabourWard() {
             </Button>
           </Grid>
 
-          {/* Right Hand: Partograph Visualization & ANC clinical details */}
+          {/* Right Hand: WHO Labour Care Guide (LCG) & ANC clinical details */}
           <Grid item xs={12} md={7}>
             <Stack spacing={3}>
-              {activeLabourRecord && (
-                <>
-                  {/* Dynamic Visual Partograph Dilatation Progress Chart */}
-                  <Card sx={{ borderRadius: 3, border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
-                    <CardHeader
-                      title="Visual Partograph Dilatation Progress Chart"
-                      subheader={`Real-time WHO Dilatation Tracking for ${selectedPatient?.firstName} ${selectedPatient?.lastName}`}
-                      avatar={<Timeline color="primary" />}
-                      action={
-                        (() => {
-                          const lastNode = livePartographNodes[livePartographNodes.length - 1];
-                          if (!lastNode) return null;
-                          if (lastNode.isDelivery) {
-                            return <Chip label="Full Delivery (10 cm)" color="success" sx={{ fontWeight: 800 }} />;
-                          } else if (lastNode.isAlert) {
-                            return <Chip label={`Alert Line (${lastNode.dilatation} cm)`} color="warning" sx={{ fontWeight: 800 }} />;
-                          } else {
-                            return <Chip label={`Dilatation: ${lastNode.dilatation} cm`} color="primary" sx={{ fontWeight: 800 }} />;
-                          }
-                        })()
-                      }
-                    />
-                    <Divider />
-                    <CardContent>
-                      <Paper sx={{ p: 3, border: 'none', bgcolor: '#f8fafc', borderRadius: 2, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
-                        <Box sx={{ width: '100%', height: 210, display: 'flex', alignItems: 'flex-end', justifyContent: livePartographNodes.length === 1 ? 'center' : 'space-around', borderBottom: '2px solid #cbd5e1', borderLeft: '2px solid #cbd5e1', pl: 2, pb: 1 }}>
-                          {livePartographNodes.map((node: any, idx: number) => {
-                            const bottomOffset = `${Math.min(Math.max(node.dilatation * 16, 20), 160)}px`;
-                            const nodeColor = node.isDelivery ? 'success.main' : (node.isAlert ? 'warning.main' : 'primary.main');
-                            const shadowColor = node.isDelivery ? 'rgba(5,150,105,0.4)' : (node.isAlert ? 'rgba(217,119,6,0.4)' : 'rgba(37,99,235,0.4)');
-                            return (
-                              <Box key={idx} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', position: 'relative' }}>
-                                <Typography variant="caption" fontWeight={700} color={node.isDelivery ? 'success.main' : (node.isAlert ? 'warning.main' : 'text.secondary')}>
-                                  {node.label}
-                                </Typography>
-                                <Typography variant="caption" sx={{ fontSize: '0.65rem', color: 'text.secondary', mb: 0.5 }}>
-                                  {node.time} · FHR: {node.fhr} bpm
-                                </Typography>
-                                <Box sx={{ width: 16, height: 16, borderRadius: '50%', bgcolor: nodeColor, mb: bottomOffset, boxShadow: `0 0 10px ${shadowColor}` }} />
-                              </Box>
-                            );
-                          })}
-                        </Box>
-                        <Typography variant="caption" color="text.secondary" mt={2} align="center">
-                          Horizontal axis: Patient Monitoring Entries over Time. Vertical axis: Measured Cervical Dilatation (cm). Primary WHO alert/action lines are triggered if progression rate is less than 1 cm per hour.
-                        </Typography>
-                      </Paper>
-                    </CardContent>
-                  </Card>
-
-                  {/* Recharts Partograph Trend Chart */}
-                  <Card sx={{ minHeight: 380, borderRadius: 3, border: 'none', boxShadow: '0 4px 20px rgba(0,0,0,0.06)' }}>
-                    <CardHeader title="Digital Partograph Dilatation Trend Chart" subheader="Active Dilatation Progress vs Alert / Action Lines" />
-                    <Divider />
-                    <CardContent>
-                      {partographChartData.length === 0 ? (
-                        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 280 }}>
-                          <Typography variant="body1" color="textSecondary">No Partograph dilatation metrics available yet.</Typography>
-                        </Box>
-                      ) : (
-                        <Box sx={{ width: '100%', height: 280 }}>
-                          <ResponsiveContainer>
-                            <LineChart data={partographChartData}>
-                              <CartesianGrid strokeDasharray="3 3" />
-                              <XAxis dataKey="hour" label={{ value: 'Hours in Labour', position: 'insideBottomRight', offset: -5 }} />
-                              <YAxis label={{ value: 'Cervical Dilatation (cm)', angle: -90, position: 'insideLeft' }} domain={[0, 10]} />
-                              <RechartsTooltip />
-                              <Legend />
-                              <Line type="monotone" dataKey="cervicalDilatation" stroke={PRIMARY} activeDot={{ r: 8 }} name="Dilatation (cm)" strokeWidth={3} />
-                              <Line type="monotone" dataKey="fetalStationLevel" stroke="#e64980" name="Fetal Station Level" />
-                              <Line type="monotone" dataKey="alertLine" stroke={WARNING} strokeDasharray="5 5" name="Alert Line" />
-                              <Line type="monotone" dataKey="actionLine" stroke={DANGER} strokeDasharray="5 5" name="Action Line" />
-                            </LineChart>
-                          </ResponsiveContainer>
-                        </Box>
-                      )}
-                    </CardContent>
-                  </Card>
-                </>
+              {selectedPatient && (
+                <WhoLabourCareGuide
+                  patientId={selectedPatient.patientId || selectedPatient.id}
+                  patientName={`${selectedPatient.firstName || ''} ${selectedPatient.lastName || ''}`.trim() || 'Labour Patient'}
+                  patientMrn={selectedPatient.patientNumber}
+                  pregnancyId={activePregnancy?.id || null}
+                  labourRecordId={activeLabourRecord?.id || null}
+                  defaultParity={maternityProfile ? `G${maternityProfile.gravidity || 1} P${maternityProfile.parity || 0}` : ''}
+                  onEntrySaved={() => fetchActivePregnancy(patientId)}
+                />
               )}
 
               {activePregnancy && (
@@ -1713,14 +1720,17 @@ export default function LabourWard() {
                   <MenuItem value="FEMALE">Female</MenuItem>
                 </TextField>
               </Grid>
-              <Grid item xs={4}>
+              <Grid item xs={12} sm={6}>
                 <TextField fullWidth label="Birth Weight (kg) *" name="birthWeight" type="number" inputProps={{ step: '0.01' }} error={!!validationErrors.birthWeight} helperText={validationErrors.birthWeight || 'e.g. 3.20 kg'} required />
               </Grid>
-              <Grid item xs={4}>
-                <TextField fullWidth label="Birth Length (cm)" name="birthLength" type="number" inputProps={{ step: '0.1' }} error={!!validationErrors.birthLength} helperText={validationErrors.birthLength || 'e.g. 50 cm'} />
+              <Grid item xs={12} sm={6}>
+                <TextField fullWidth label="Fetal Length (cm)" name="birthLength" type="number" inputProps={{ step: '0.1' }} error={!!validationErrors.birthLength} helperText={validationErrors.birthLength || 'e.g. 50 cm'} />
               </Grid>
-              <Grid item xs={4}>
+              <Grid item xs={12} sm={6}>
                 <TextField fullWidth label="Head Circumference (cm)" name="headCircumference" type="number" inputProps={{ step: '0.1' }} error={!!validationErrors.headCircumference} helperText={validationErrors.headCircumference || 'e.g. 35 cm'} />
+              </Grid>
+              <Grid item xs={12} sm={6}>
+                <TextField fullWidth label="Chest Circumference (cm)" name="chestCircumference" type="number" inputProps={{ step: '0.1' }} error={!!validationErrors.chestCircumference} helperText={validationErrors.chestCircumference || 'e.g. 33 cm'} />
               </Grid>
               <Grid item xs={6}>
                 <TextField fullWidth label="Apgar Score (1 Minute) *" name="apgar1Min" type="number" error={!!validationErrors.apgar1Min} helperText={validationErrors.apgar1Min || 'Range: 0 - 10'} required />

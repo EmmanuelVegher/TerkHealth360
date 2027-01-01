@@ -22,6 +22,7 @@ import { api } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { extractPatientAgeAndWeight } from '../utils/patientDemographics';
 import { ClinicalChartsHubDialog, ClinicalChartTabKey } from '../components/ClinicalChartsHub';
+import InpatientEmarWorkspace from '../components/InpatientEmarWorkspace';
 import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
@@ -398,8 +399,8 @@ const NursingDashboard = () => {
       const vitalsRate = triageVisits.length > 0 ? `${Math.round((vitalsRecordedCount / triageVisits.length) * 100)}% Complete` : '0% Complete';
       const urgentCount = triageVisits.filter((v: any) => v.visitType === 'EMERGENCY' || v.patient?.triageRecords?.[0]?.priority === 'IMMEDIATE').length;
       return {
-        title: 'Triage & Emergency Vitals Ingestion Desk',
-        subtitle: 'Manchester Triage System · Vital Signs Recording · Room Call Announcements · Pager Sync',
+        title: 'OPD Triage & Vitals Desk',
+        subtitle: 'Outpatient Triage Queue · Vital Signs Recording · Room Call Announcements · Pager Sync',
         category: 'Nursing Workspace (NMS)',
         kpis: [
           { label: 'Waiting Triage Queue', value: `${triageVisits.length || 0} Patients`, subtitle: 'In Waiting Area', icon: <TrendingUp />, color: '#2563eb' },
@@ -598,6 +599,7 @@ const NursingDashboard = () => {
   const [emarLoading, setEmarLoading] = useState<boolean>(false);
   const [emarAllergies, setEmarAllergies] = useState<any[]>([]);
   const [emarLogs, setEmarLogs] = useState<any[]>([]);
+  const [emarSubView, setEmarSubView] = useState<'INPATIENT_ROSTER' | 'AUDIT_LOG'>('INPATIENT_ROSTER');
 
   // eMAR Filter & Pagination States
   const [emarSearchQuery, setEmarSearchQuery] = useState<string>('');
@@ -1498,7 +1500,7 @@ const NursingDashboard = () => {
     }
     setBedAssignLoading(true);
     try {
-      await api.post(`/ipd/beds/${selectedBed.id}/assign`, {
+      const assignRes = await api.post(`/ipd/beds/${selectedBed.id}/assign`, {
         patientId: bedAssignPatientId,
         clinicalCondition: bedAssignCondition,
       });
@@ -1516,7 +1518,15 @@ const NursingDashboard = () => {
         } catch {}
       }
 
-      enqueueSnackbar(`Patient successfully assigned to Bed ${selectedBed.number} in ${selectedBed.wardName}`, { variant: 'success' });
+      const prvBill = assignRes.data?.privateWardBilling;
+      if (prvBill?.billed) {
+        enqueueSnackbar(
+          `Patient assigned to Bed ${selectedBed.number} (${selectedBed.wardName}) · Private Ward Admission Fee (₦${Number(prvBill.amount || 0).toLocaleString()}) billed to Cashier (${prvBill.invoiceNo}).`,
+          { variant: 'success' }
+        );
+      } else {
+        enqueueSnackbar(`Patient successfully assigned to Bed ${selectedBed.number} in ${selectedBed.wardName} (No admission fee charged)`, { variant: 'success' });
+      }
       setBedAssignDialogOpen(false);
       setBedDetailOpen(false);
       setBedAssignPatientId('');
@@ -2678,8 +2688,32 @@ const NursingDashboard = () => {
                   Showing {filteredEmarList.length} of {dashboardData?.pendingMedications?.length || 0} logged dose records
                 </Typography>
               </Box>
-              <Stack direction="row" spacing={1.5} alignItems="center">
-                {activeEmarFilterCount > 0 && (
+              <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Tabs
+                  value={emarSubView}
+                  onChange={(_, val) => setEmarSubView(val)}
+                  sx={{
+                    minHeight: 36,
+                    bgcolor: '#f1f5f9',
+                    borderRadius: 2,
+                    p: 0.4,
+                    '& .MuiTabs-indicator': { display: 'none' },
+                    '& .MuiTab-root': {
+                      minHeight: 30,
+                      py: 0.5,
+                      px: 1.5,
+                      borderRadius: 1.5,
+                      textTransform: 'none',
+                      fontWeight: 700,
+                      fontSize: '0.8rem',
+                      '&.Mui-selected': { bgcolor: '#fff', color: '#0f172a', boxShadow: '0 1px 4px rgba(0,0,0,0.08)' },
+                    },
+                  }}
+                >
+                  <Tab value="INPATIENT_ROSTER" label="Active Inpatient eMAR Roster" />
+                  <Tab value="AUDIT_LOG" label={`Full Audit Log (${dashboardData?.pendingMedications?.length || 0})`} />
+                </Tabs>
+                {emarSubView === 'AUDIT_LOG' && activeEmarFilterCount > 0 && (
                   <Button
                     variant="outlined"
                     color="secondary"
@@ -2702,6 +2736,21 @@ const NursingDashboard = () => {
               </Stack>
             </Box>
 
+            {emarSubView === 'INPATIENT_ROSTER' ? (
+              <InpatientEmarWorkspace
+                onAdministrationLogged={() => fetchDashboardData(true)}
+                onOpenClinicalCharts={(p) =>
+                  setVitalsChartTarget({
+                    id: p.id,
+                    name: p.name,
+                    patientNumber: p.mrn,
+                    defaultTab: 'treatment',
+                    unit: 'INPATIENT',
+                  })
+                }
+              />
+            ) : (
+            <>
             {/* Filter Toolbar Paper */}
             <Paper sx={{ p: 2, mb: 2.5, borderRadius: 2.5, boxShadow: '0 2px 12px rgba(0,0,0,0.04)', border: '1px solid rgba(0,0,0,0.07)' }}>
               <Grid container spacing={2} alignItems="center">
@@ -3095,6 +3144,8 @@ const NursingDashboard = () => {
                 sx={{ borderTop: '1px solid rgba(0,0,0,0.08)' }}
               />
             </TableContainer>
+            </>
+            )}
           </Grid>
         </Grid>
       )}
@@ -3672,6 +3723,15 @@ const NursingDashboard = () => {
               </DialogTitle>
               <Divider />
               <DialogContent sx={{ pt: 2 }}>
+                {selectedBed &&
+                  (String(selectedBed.wardCategory || '').toUpperCase().includes('PRIVATE') ||
+                    String(selectedBed.wardCategory || '').toUpperCase().includes('VIP') ||
+                    String(selectedBed.wardName || '').toUpperCase().includes('PRIVATE') ||
+                    String(selectedBed.wardName || '').toUpperCase().includes('VIP')) && (
+                  <Alert severity="info" sx={{ mb: 2, borderRadius: 2 }}>
+                    <strong>Private Ward Admission Billing:</strong> Assigning a patient to a <strong>Private Ward</strong> automatically generates a Private Ward Admission Fee invoice at Cashier (configured under Charge Master → <code>ADMIT-PRIVATE</code>). All other wards do not charge an admission fee.
+                  </Alert>
+                )}
                 {(() => {
                   const assignable = getAssignablePatientsForBed(selectedBed);
                   const targetWardName = selectedBed?.wardName || selectedBed?.wardCategory || 'this ward';

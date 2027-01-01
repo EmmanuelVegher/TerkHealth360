@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { authMiddleware } from '../middleware/auth.js';
 import { logAudit } from '../utils/auditHelper.js';
+import { loadEmployeeMetadata, saveEmployeeMetadata } from '../utils/metadataHelper.js';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -56,6 +57,7 @@ const createUserSchema = z.object({
   mlscnNumber: z.string().optional(),
   nationalProviderId: z.string().optional(),
   regulatoryCouncil: z.string().optional(),
+  isRotational: z.boolean().optional(),
 });
 
 const updateUserSchema = z.object({
@@ -73,6 +75,7 @@ const updateUserSchema = z.object({
   nmcnNumber: z.string().optional(),
   pcnNumber: z.string().optional(),
   mlscnNumber: z.string().optional(),
+  isRotational: z.boolean().optional(),
   nationalProviderId: z.string().optional(),
   regulatoryCouncil: z.string().optional(),
 });
@@ -384,21 +387,29 @@ router.get('/', authMiddleware, async (req: any, res, next) => {
       prisma.user.count({ where }),
     ]);
 
-    const result = users.map(u => ({
-      id: u.id,
-      username: u.username,
-      email: u.email,
-      role: u.role,
-      isActive: u.isActive,
-      firstName: u.staff?.firstName || '',
-      lastName: u.staff?.lastName || '',
-      employeeId: u.staff?.employeeId || null,
-      patientNumber: null,
-      roles: u.roles.map(ur => ur.role),
-      departments: u.departments.map(ud => ud.department),
-      profilePicture: u.profilePicture,
-      createdAt: u.createdAt,
-    }));
+    const allMeta = loadEmployeeMetadata();
+    const result = users.map(u => {
+      const mKey = u.staff?.employeeId || u.username;
+      const m = allMeta[mKey] || {};
+      return {
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        role: u.role,
+        isActive: u.isActive,
+        firstName: u.staff?.firstName || '',
+        lastName: u.staff?.lastName || '',
+        designation: u.staff?.designation || '',
+        employeeId: u.staff?.employeeId || null,
+        patientNumber: null,
+        roles: u.roles.map(ur => ur.role),
+        departments: u.departments.map(ud => ud.department),
+        isRotational: Boolean(m.isRotational),
+        unitLeadershipRole: m.unitLeadershipRole || 'NONE',
+        profilePicture: u.profilePicture,
+        createdAt: u.createdAt,
+      };
+    });
 
     res.json({
       data: result,
@@ -528,6 +539,23 @@ router.post('/', authMiddleware, async (req: any, res, next) => {
       return newUser;
     });
 
+    // Persist rotational & multi-unit metadata
+    try {
+      const staffRow = await prisma.staff.findFirst({ where: { userId: user.id } });
+      const metaKey = staffRow?.employeeId || user.username;
+      const meta = loadEmployeeMetadata();
+      const deptRows = await prisma.department.findMany({ where: { id: { in: data.departments } } });
+      const additionalNames = deptRows.slice(1).map(d => d.name);
+      meta[metaKey] = {
+        ...(meta[metaKey] || {}),
+        id: metaKey,
+        isRotational: Boolean(data.isRotational),
+        additionalDepartmentIds: data.departments.slice(1),
+        additionalDepartmentNames: additionalNames,
+      };
+      saveEmployeeMetadata(meta);
+    } catch {}
+
     await logAudit({
       userId: req.user.userId,
       action: 'user.create',
@@ -651,6 +679,31 @@ router.put('/:id', authMiddleware, async (req: any, res, next) => {
 
       return u;
     });
+
+    // Persist rotational & multi-unit metadata on update
+    if (data.isRotational !== undefined || data.departments !== undefined) {
+      try {
+        const staffRow = await prisma.staff.findFirst({ where: { userId } });
+        const metaKey = staffRow?.employeeId || user.username;
+        const meta = loadEmployeeMetadata();
+        const existing = meta[metaKey] || {};
+        let additionalIds = existing.additionalDepartmentIds || [];
+        let additionalNames = existing.additionalDepartmentNames || [];
+        if (data.departments) {
+          additionalIds = data.departments.slice(1);
+          const deptRows = await prisma.department.findMany({ where: { id: { in: additionalIds } } });
+          additionalNames = deptRows.map(d => d.name);
+        }
+        meta[metaKey] = {
+          ...existing,
+          id: metaKey,
+          ...(data.isRotational !== undefined ? { isRotational: Boolean(data.isRotational) } : {}),
+          additionalDepartmentIds: additionalIds,
+          additionalDepartmentNames: additionalNames,
+        };
+        saveEmployeeMetadata(meta);
+      } catch {}
+    }
 
     await logAudit({
       userId: req.user.userId,

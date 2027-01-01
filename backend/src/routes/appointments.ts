@@ -3,6 +3,12 @@ import { z } from 'zod';
 import { AppointmentStatus } from '@prisma/client';
 import { authMiddleware } from '../middleware/auth.js';
 import { logAudit } from '../utils/auditHelper.js';
+import {
+  getSpecialistClinics,
+  saveSpecialistClinics,
+  getNextClinicDates,
+  SpecialistClinicConfig,
+} from '../services/specialistClinics.js';
 
 const router = Router();
 import { prisma } from '../prisma.js';
@@ -420,6 +426,310 @@ router.post('/blocks', authMiddleware, async (req: any, res, next) => {
     });
 
     res.status(201).json({ success: true, block });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 6. SPECIALIST CLINICS DIRECTORY & GP-TO-SPECIALIST REFERRAL WORKFLOW
+// ══════════════════════════════════════════════════════════════════════════════
+
+// GET /api/appointments/specialist-clinics — returns configured specialist clinics + next clinic days + specialist doctors
+router.get('/specialist-clinics', authMiddleware, async (req: any, res, next) => {
+  try {
+    const clinics = await getSpecialistClinics();
+    const doctors = await prisma.staff.findMany({
+      where: {
+        OR: [
+          { designation: { contains: 'Consultant', mode: 'insensitive' } },
+          { designation: { contains: 'Surgeon', mode: 'insensitive' } },
+          { designation: { contains: 'Specialist', mode: 'insensitive' } },
+          { designation: { contains: 'Doctor', mode: 'insensitive' } },
+          { designation: { contains: 'Physician', mode: 'insensitive' } },
+          { designation: { contains: 'Medical Officer', mode: 'insensitive' } },
+          { specialization: { not: null } },
+        ],
+      },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        designation: true,
+        specialization: true,
+        department: true,
+      },
+      orderBy: { firstName: 'asc' },
+    });
+
+    const enriched = clinics.map((c) => ({
+      ...c,
+      nextClinicDates: getNextClinicDates(c.clinicDays, 6),
+    }));
+
+    res.json({
+      success: true,
+      clinics: enriched,
+      doctors: doctors.map((d) => ({
+        id: d.id,
+        fullName: `Dr. ${d.firstName} ${d.lastName}`.trim(),
+        designation: d.designation || 'Specialist',
+        specialization: d.specialization || '',
+        department: d.department || '',
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/appointments/specialist-clinics — Admin updates Specialist Clinics & Clinic Days
+router.put('/specialist-clinics', authMiddleware, async (req: any, res, next) => {
+  try {
+    const role = String(req.user?.role || '').toUpperCase();
+    const allowed = ['SUPER_ADMIN', 'ADMIN', 'HOSPITAL_ADMIN', 'MEDICAL_DIRECTOR', 'DOCTOR', 'CONSULTANT'];
+    if (!allowed.some((r) => role.includes(r))) {
+      return res.status(403).json({ message: 'Only Admin or Medical Leadership can edit Specialist Clinic schedules.' });
+    }
+    const { clinics } = req.body as { clinics: SpecialistClinicConfig[] };
+    if (!Array.isArray(clinics) || clinics.length === 0) {
+      return res.status(400).json({ message: 'Please provide at least one specialist clinic.' });
+    }
+    const saved = await saveSpecialistClinics(clinics);
+    await logAudit({
+      userId: req.user?.userId || req.user?.id || 'system',
+      action: 'specialist_clinics.update',
+      resourceType: 'SystemConfig',
+      resourceId: 'specialist_clinics_directory',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      changes: { count: saved.length },
+    });
+    res.json({
+      success: true,
+      clinics: saved.map((c) => ({ ...c, nextClinicDates: getNextClinicDates(c.clinicDays, 6) })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/appointments/specialist-referral — GP / Doctor books patient into a Specialist Clinic Day
+router.post('/specialist-referral', authMiddleware, async (req: any, res, next) => {
+  try {
+    const {
+      patientId,
+      clinicId,
+      clinicName,
+      departmentLabel,
+      staffId,
+      specialistDoctorName,
+      appointmentDate, // YYYY-MM-DD
+      appointmentTime = '09:00',
+      diagnosis,
+      clinicalNotes,
+      urgency = 'ROUTINE',
+      referringDoctorName,
+    } = req.body || {};
+
+    if (!patientId || !appointmentDate || (!clinicId && !clinicName)) {
+      return res.status(400).json({ message: 'patientId, specialist clinic, and appointmentDate are required.' });
+    }
+
+    const clinics = await getSpecialistClinics();
+    const matchedClinic = clinics.find((c) => c.id === clinicId || c.name.toLowerCase() === String(clinicName || '').toLowerCase());
+    const finalClinicName = matchedClinic?.name || clinicName;
+    const finalDeptLabel = matchedClinic?.departmentLabel || departmentLabel || 'Specialist Clinic';
+
+    let finalSpecialistName = specialistDoctorName || matchedClinic?.defaultDoctorName || 'Specialist Consultant';
+    if (staffId) {
+      const doc = await prisma.staff.findUnique({ where: { id: staffId } });
+      if (doc) {
+        finalSpecialistName = `Dr. ${doc.firstName} ${doc.lastName}${doc.designation ? ` (${doc.designation})` : ''}`;
+      }
+    }
+
+    const startDt = new Date(`${appointmentDate}T${appointmentTime.length === 5 ? appointmentTime : '09:00'}:00`);
+    const endDt = new Date(startDt.getTime() + 30 * 60000);
+    const apptNum = `SPEC-${Date.now().toString().slice(-6)}`;
+
+    let refDocName = referringDoctorName;
+    if (!refDocName && (req.user?.staffId || req.user?.userId || req.user?.id)) {
+      const refStaff = await prisma.staff.findFirst({
+        where: { OR: [{ id: req.user?.staffId || '' }, { userId: req.user?.userId || req.user?.id || '' }] },
+      });
+      if (refStaff) refDocName = `Dr. ${refStaff.firstName} ${refStaff.lastName}`;
+    }
+    refDocName = refDocName || req.user?.name || 'Referring Doctor (GP)';
+
+    const metadata = {
+      type: 'SPECIALIST_REFERRAL',
+      clinicId: matchedClinic?.id || null,
+      clinicName: finalClinicName,
+      department: matchedClinic?.department || 'GENERAL',
+      departmentLabel: finalDeptLabel,
+      specialistDoctorName: finalSpecialistName,
+      referringDoctorName: refDocName,
+      diagnosis: diagnosis || '',
+      clinicalNotes: clinicalNotes || '',
+      urgency,
+      clinicDays: matchedClinic?.clinicDays || [],
+      consultationFeeNgn: matchedClinic?.consultationFeeNgn || 5000,
+      location: matchedClinic?.location || 'Specialist Outpatient Suite',
+    };
+
+    const appointment = await prisma.appointment.create({
+      data: {
+        patientId,
+        staffId: staffId || null,
+        serviceType: finalClinicName,
+        appointmentType: 'SPECIALIST',
+        visitType: 'SCHEDULED',
+        status: AppointmentStatus.BOOKED,
+        start: startDt,
+        end: endDt,
+        duration: 30,
+        appointmentNumber: apptNum,
+        reasonText: diagnosis || clinicalNotes || `Referred to ${finalClinicName}`,
+        comment: JSON.stringify(metadata),
+      },
+      include: {
+        patient: true,
+        staff: true,
+      },
+    });
+
+    // Archive finalized referral note in EMR so specialist & future doctors see the GP's handoff
+    try {
+      let authorId = req.user?.staffId || req.user?.userId || req.user?.id || 'system-referral';
+      const staffRec = await prisma.staff.findFirst({
+        where: { OR: [{ id: authorId }, { userId: authorId }] },
+        select: { id: true },
+      });
+      if (staffRec) authorId = staffRec.id;
+
+      await prisma.consultationNote.create({
+        data: {
+          patientId,
+          authorId,
+          subjective: `Internal Specialist Clinic Referral → ${finalClinicName} (${finalDeptLabel})`,
+          objective: `Booked Date: ${startDt.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })} at ${appointmentTime} | Specialist: ${finalSpecialistName} | Urgency: ${urgency} | Ref #: ${apptNum}`,
+          assessment: diagnosis || `Specialist evaluation at ${finalClinicName}`,
+          plan: `Referred by ${refDocName}.\n${clinicalNotes || 'Please review patient on scheduled specialist clinic day.'}`,
+          isFinalized: true,
+        },
+      });
+    } catch (noteErr) {
+      console.warn('[SpecialistReferral] Non-fatal EMR archive error:', noteErr);
+    }
+
+    await logAudit({
+      userId: req.user?.userId || req.user?.id || 'system',
+      action: 'appointment.specialist_referral',
+      resourceType: 'Appointment',
+      resourceId: appointment.id,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      changes: { clinic: finalClinicName, date: appointmentDate, specialist: finalSpecialistName },
+    });
+
+    res.status(201).json({
+      success: true,
+      appointment: {
+        ...appointment,
+        referralMeta: metadata,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/appointments/patient/:patientId/upcoming-specialist — Called by Medical Records during Check-In!
+router.get('/patient/:patientId/upcoming-specialist', authMiddleware, async (req: any, res, next) => {
+  try {
+    const { patientId } = req.params;
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const windowStart = new Date(startOfToday.getTime() - 2 * 24 * 60 * 60 * 1000);
+    const windowEnd = new Date(startOfToday.getTime() + 45 * 24 * 60 * 60 * 1000);
+
+    const appts = await prisma.appointment.findMany({
+      where: {
+        patientId,
+        status: { in: [AppointmentStatus.BOOKED, AppointmentStatus.PENDING] },
+        start: { gte: windowStart, lte: windowEnd },
+      },
+      include: { staff: true },
+      orderBy: { start: 'asc' },
+    });
+
+    const clinics = await getSpecialistClinics();
+
+    const formatted = appts.map((a) => {
+      let meta: any = {};
+      try {
+        if (a.comment && a.comment.trim().startsWith('{')) {
+          meta = JSON.parse(a.comment);
+        }
+      } catch {
+        meta = {};
+      }
+
+      const apptDayStart = new Date(a.start.getFullYear(), a.start.getMonth(), a.start.getDate(), 0, 0, 0, 0);
+      const daysDiff = Math.round((apptDayStart.getTime() - startOfToday.getTime()) / (24 * 60 * 60 * 1000));
+      const matchedClinic = clinics.find(
+        (c) => c.id === meta.clinicId || c.name.toLowerCase() === String(a.serviceType || '').toLowerCase()
+      );
+      const isSpecialist = a.appointmentType === 'SPECIALIST' || meta.type === 'SPECIALIST_REFERRAL' || !!matchedClinic;
+
+      return {
+        id: a.id,
+        appointmentNumber: a.appointmentNumber,
+        status: a.status,
+        start: a.start,
+        isSpecialist,
+        isToday: daysDiff === 0,
+        isWrongDay: daysDiff !== 0,
+        daysDiff,
+        clinicId: meta.clinicId || matchedClinic?.id || null,
+        clinicName: meta.clinicName || a.serviceType || 'Specialist Clinic',
+        departmentLabel: meta.departmentLabel || matchedClinic?.departmentLabel || 'Specialist Outpatient Clinic',
+        clinicDays: meta.clinicDays || matchedClinic?.clinicDays || [],
+        location: meta.location || matchedClinic?.location || 'Specialist Outpatient Suite',
+        specialistDoctorId: a.staffId || null,
+        specialistDoctorName: a.staff
+          ? `Dr. ${a.staff.firstName} ${a.staff.lastName}${a.staff.designation ? ` (${a.staff.designation})` : ''}`
+          : meta.specialistDoctorName || matchedClinic?.defaultDoctorName || 'Assigned Specialist',
+        referringDoctorName: meta.referringDoctorName || 'Referring Clinician',
+        diagnosis: meta.diagnosis || a.reasonText || '',
+        clinicalNotes: meta.clinicalNotes || '',
+        urgency: meta.urgency || 'ROUTINE',
+        consultationFeeNgn: meta.consultationFeeNgn || matchedClinic?.consultationFeeNgn || 5000,
+      };
+    });
+
+    // Prioritize specialist referrals & today's appointments first
+    formatted.sort((x, y) => {
+      if (x.isSpecialist !== y.isSpecialist) return x.isSpecialist ? -1 : 1;
+      if (x.isToday !== y.isToday) return x.isToday ? -1 : 1;
+      return Math.abs(x.daysDiff) - Math.abs(y.daysDiff);
+    });
+
+    res.json({ success: true, appointments: formatted });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/appointments/:id/specialist-checkin — Marks specialist appointment as FULFILLED when Records checks in
+router.post('/:id/specialist-checkin', authMiddleware, async (req: any, res, next) => {
+  try {
+    const updated = await prisma.appointment.update({
+      where: { id: req.params.id },
+      data: { status: AppointmentStatus.FULFILLED },
+    });
+    res.json({ success: true, appointment: updated });
   } catch (error) {
     next(error);
   }

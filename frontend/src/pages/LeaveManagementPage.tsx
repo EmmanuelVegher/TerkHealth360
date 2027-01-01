@@ -260,8 +260,8 @@ export default function LeaveManagementPage() {
   // Initialize to future dates (Sept 15 onwards) so it does not conflict with past worked shifts
   const [startDate, setStartDate] = useState('2026-09-15');
   const [endDate, setEndDate] = useState('2026-09-17');
-  const [selectedSupervisor, setSelectedSupervisor] = useState(SUPERVISOR_OPTIONS[0].name);
-  const [reliefOfficer, setReliefOfficer] = useState(CASHIER_RELIEF_OFFICERS[0].name);
+  const [selectedSupervisor, setSelectedSupervisor] = useState('');
+  const [reliefOfficer, setReliefOfficer] = useState('');
   const [reason, setReason] = useState(OUT_OF_OFFICE_PRESETS[0].text);
   const [emergencyPhone, setEmergencyPhone] = useState('08034567890');
   const [attachedDocName, setAttachedDocName] = useState<string | null>(null);
@@ -297,47 +297,70 @@ export default function LeaveManagementPage() {
       }
     }
 
-    // If no mapped supervisor in hierarchy yet, fallback to standard supervisor list
-    if (result.length === 0) {
-      SUPERVISOR_OPTIONS.forEach(s => {
-        result.push({
-          id: s.name,
-          name: s.name,
-          role: s.role,
-          email: s.email,
-          type: 'DEFAULT'
-        });
-      });
-    }
-
     return result;
   }, [employees, targetStaffId, currentUserName]);
 
-  // Keep selectedSupervisor in sync with applicantSupervisors
+  // Keep selectedSupervisor in sync with mapped applicantSupervisors (no dummy fallback)
   useEffect(() => {
     if (applicantSupervisors.length > 0) {
       if (!applicantSupervisors.some(s => s.name === selectedSupervisor)) {
         setSelectedSupervisor(applicantSupervisors[0].name);
       }
+    } else if (selectedSupervisor) {
+      setSelectedSupervisor('');
     }
   }, [applicantSupervisors, selectedSupervisor]);
 
-  // Dynamic list of eligible relief officers with cashier roles (excluding currently applying staff)
-  const eligibleReliefOfficers = [
-    ...CASHIER_RELIEF_OFFICERS,
-    ...employees
-      .filter(e =>
-        e.id !== targetStaffId &&
-        (e.role?.toLowerCase().includes('cashier') ||
-          e.department?.toLowerCase().includes('revenue') ||
-          e.department?.toLowerCase().includes('finance'))
-      )
+  // Dynamic list of eligible relief officers: ONLY real hospital staff sharing the same role / designation (excluding applicant)
+  const eligibleReliefOfficers = useMemo(() => {
+    const applicant =
+      employees.find(e => e.id === targetStaffId) ||
+      employees.find(e => `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase() === currentUserName.toLowerCase());
+
+    const normalizeRole = (r?: string) =>
+      String(r || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const appRole = normalizeRole(applicant?.role || (user as any)?.role);
+    const appDesig = normalizeRole(applicant?.designation || (user as any)?.designation);
+    const appId = applicant?.id || targetStaffId;
+    const appName = applicant
+      ? `${applicant.firstName || ''} ${applicant.lastName || ''}`.trim().toLowerCase()
+      : currentUserName.toLowerCase();
+
+    return employees
+      .filter(e => {
+        const empName = `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase();
+        if (!empName || e.id === appId || empName === appName) return false;
+        const empRole = normalizeRole(e.role);
+        const empDesig = normalizeRole(e.designation);
+        if (!appRole && !appDesig) return false;
+        return (
+          (appRole && (empRole === appRole || empDesig === appRole)) ||
+          (appDesig && (empDesig === appDesig || empRole === appDesig))
+        );
+      })
       .map(e => ({
-        name: `${e.firstName} ${e.lastName}`,
+        name: `${e.firstName || ''} ${e.lastName || ''}`.trim(),
         id: e.id,
-        role: e.role || 'Cashier / Revenue Officer'
+        role: e.designation || e.role || 'Colleague',
       }))
-  ].filter((v, idx, arr) => arr.findIndex(x => x.name === v.name) === idx && v.id !== targetStaffId);
+      .filter((v, idx, arr) => arr.findIndex(x => x.id === v.id || x.name === v.name) === idx);
+  }, [employees, targetStaffId, currentUserName, user]);
+
+  // Keep reliefOfficer aligned with live same-role colleagues
+  useEffect(() => {
+    if (eligibleReliefOfficers.length > 0) {
+      if (!eligibleReliefOfficers.some(o => o.name === reliefOfficer)) {
+        setReliefOfficer(eligibleReliefOfficers[0].name);
+      }
+    } else if (reliefOfficer) {
+      setReliefOfficer('');
+    }
+  }, [eligibleReliefOfficers, reliefOfficer]);
 
   const handleEmergencyPhoneChange = (val: string) => {
     const digitsOnly = val.replace(/\D/g, '').slice(0, 11);
@@ -800,7 +823,7 @@ export default function LeaveManagementPage() {
       return;
     }
 
-    const supObj = applicantSupervisors.find(s => s.name === selectedSupervisor) || SUPERVISOR_OPTIONS.find(s => s.name === selectedSupervisor);
+    const supObj = applicantSupervisors.find(s => s.name === selectedSupervisor);
     const selectedEmp = employees.find(emp => emp.id === targetStaffId);
 
     try {
@@ -813,7 +836,7 @@ export default function LeaveManagementPage() {
           reason: reason.trim(),
           selectedSupervisor,
           selectedSupervisorEmail: supObj?.email || 'supervisor@faithfoundation.org',
-          reliefOfficer: reliefOfficer || 'Ngozi Adeyemi',
+          reliefOfficer: reliefOfficer || '',
           emergencyPhone: cleanPhone,
           documentUrl: attachedDocName ? `uploads/leave-docs/${attachedDocName}` : null,
           status: 'PENDING_SUPERVISOR'
@@ -832,7 +855,7 @@ export default function LeaveManagementPage() {
           reason: reason.trim(),
           selectedSupervisor,
           selectedSupervisorEmail: supObj?.email || 'supervisor@faithfoundation.org',
-          reliefOfficer: reliefOfficer || 'Ngozi Adeyemi',
+          reliefOfficer: reliefOfficer || '',
           emergencyPhone: cleanPhone,
           documentUrl: attachedDocName ? `uploads/leave-docs/${attachedDocName}` : null,
           status: 'PENDING_SUPERVISOR'
@@ -2721,26 +2744,32 @@ export default function LeaveManagementPage() {
                   onChange={e => setSelectedSupervisor(e.target.value)}
                   helperText="Direct Primary or Secondary / Line Supervisor mapped in Hierarchy"
                 >
-                  {applicantSupervisors.map(sup => (
-                    <MenuItem key={sup.id || sup.name} value={sup.name}>
-                      <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ width: '100%' }}>
-                        <Box sx={{ minWidth: 0 }}>
-                          <Typography variant="body2" fontWeight={700} noWrap>{sup.name}</Typography>
-                          <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>{sup.role}</Typography>
-                        </Box>
-                        <Chip
-                          label={sup.type === 'PRIMARY' ? 'Direct Primary' : sup.type === 'SECONDARY' ? 'Secondary / Line' : 'Supervisor'}
-                          size="small"
-                          color={sup.type === 'PRIMARY' ? 'primary' : sup.type === 'SECONDARY' ? 'secondary' : 'default'}
-                          sx={{ fontSize: '0.62rem', height: 18, fontWeight: 800, flexShrink: 0 }}
-                        />
-                      </Stack>
+                  {applicantSupervisors.length > 0 ? (
+                    applicantSupervisors.map(sup => (
+                      <MenuItem key={sup.id || sup.name} value={sup.name}>
+                        <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ width: '100%' }}>
+                          <Box sx={{ minWidth: 0 }}>
+                            <Typography variant="body2" fontWeight={700} noWrap>{sup.name}</Typography>
+                            <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>{sup.role}</Typography>
+                          </Box>
+                          <Chip
+                            label={sup.type === 'PRIMARY' ? 'Direct Primary' : sup.type === 'SECONDARY' ? 'Secondary / Line' : 'Supervisor'}
+                            size="small"
+                            color={sup.type === 'PRIMARY' ? 'primary' : sup.type === 'SECONDARY' ? 'secondary' : 'default'}
+                            sx={{ fontSize: '0.62rem', height: 18, fontWeight: 800, flexShrink: 0 }}
+                          />
+                        </Stack>
+                      </MenuItem>
+                    ))
+                  ) : (
+                    <MenuItem value="" disabled>
+                      No supervisor mapped — configure in Supervisor Mapping
                     </MenuItem>
-                  ))}
+                  )}
                 </TextField>
               </Grid>
 
-              {/* Relief Officer (Dropdown of Cashier Staff) */}
+              {/* Relief Officer (Same-Role Colleagues Only) */}
               <Grid item xs={12} sm={6}>
                 <TextField
                   select
@@ -2749,17 +2778,23 @@ export default function LeaveManagementPage() {
                   label="Relief Officer (Duty Handover Peer)"
                   value={reliefOfficer}
                   onChange={e => setReliefOfficer(e.target.value)}
-                  helperText="Select a colleague with Cashier role managing till & duty coverage"
+                  helperText="Colleagues sharing your same role for duty handover coverage"
                   required
                 >
-                  {eligibleReliefOfficers.map(officer => (
-                    <MenuItem key={officer.id || officer.name} value={officer.name}>
-                      <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ width: '100%' }}>
-                        <Typography variant="body2" fontWeight={600}>{officer.name}</Typography>
-                        <Chip label={officer.role} size="small" sx={{ fontSize: '0.68rem', height: 20, bgcolor: '#f1f5f9' }} />
-                      </Stack>
+                  {eligibleReliefOfficers.length > 0 ? (
+                    eligibleReliefOfficers.map(officer => (
+                      <MenuItem key={officer.id || officer.name} value={officer.name}>
+                        <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ width: '100%' }}>
+                          <Typography variant="body2" fontWeight={600}>{officer.name}</Typography>
+                          <Chip label={officer.role} size="small" sx={{ fontSize: '0.68rem', height: 20, bgcolor: '#f1f5f9' }} />
+                        </Stack>
+                      </MenuItem>
+                    ))
+                  ) : (
+                    <MenuItem value="" disabled>
+                      No colleagues with the same role found
                     </MenuItem>
-                  ))}
+                  )}
                 </TextField>
               </Grid>
 

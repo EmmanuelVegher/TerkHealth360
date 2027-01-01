@@ -840,13 +840,32 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
 
       // Search Query
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matches = (s.cashierName || '').toLowerCase().includes(q) ||
-          (s.location || '').toLowerCase().includes(q) ||
-          (s.shiftNumber || s.id || '').toLowerCase().includes(q) ||
-          (s.cashDrawer || '').toLowerCase().includes(q) ||
-          (s.shiftType || '').toLowerCase().includes(q);
-        if (!matches) return false;
+        const q = searchQuery.trim().toLowerCase();
+        const haystack = [
+          s.cashierName,
+          s.staffName,
+          s.name,
+          s.employeeName,
+          s.location,
+          s.ward,
+          s.department,
+          s.role,
+          s.designation,
+          s.shiftNumber,
+          s.id,
+          s.staffId,
+          s.empId,
+          s.cashierId,
+          s.cashDrawer,
+          s.shiftType,
+          s.shiftLabel,
+          s.scheduledDate,
+          s.notes,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
       }
 
       return true;
@@ -876,18 +895,43 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
 
       // Search Query
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matches = (s.cashierName || '').toLowerCase().includes(q) ||
-          (s.location || '').toLowerCase().includes(q) ||
-          (s.shiftNumber || s.id || '').toLowerCase().includes(q) ||
-          (s.cashDrawer || '').toLowerCase().includes(q) ||
-          (s.shiftType || '').toLowerCase().includes(q);
-        if (!matches) return false;
+        const q = searchQuery.trim().toLowerCase();
+        const haystack = [
+          s.cashierName,
+          s.staffName,
+          s.name,
+          s.employeeName,
+          s.location,
+          s.ward,
+          s.department,
+          s.role,
+          s.designation,
+          s.shiftNumber,
+          s.id,
+          s.staffId,
+          s.empId,
+          s.cashierId,
+          s.cashDrawer,
+          s.shiftType,
+          s.shiftLabel,
+          s.scheduledDate,
+          s.notes,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
       }
 
       return true;
     });
   }, [shifts, effectiveRoleFilter, selectedStaffFilter, selectedShiftTypeFilter, searchQuery, isShiftInRole]);
+
+  // Reset pagination when search query or filters change
+  useEffect(() => {
+    setRosterPage(1);
+    setTillPage(1);
+  }, [searchQuery, selectedRoleFilter, selectedStaffFilter, selectedShiftTypeFilter]);
 
   // Compatibility alias for general filtered shifts
   const filteredShifts = sessionShifts;
@@ -902,6 +946,40 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
     }
     return [];
   }, [isAdmin, hasSubordinates, employees, mySubordinates, effectiveRoleFilter, isEmployeeInRole]);
+
+  // Personnel Matrix list filtered by searchQuery & selectedStaffFilter
+  const filteredPersonnelMatrix = useMemo(() => {
+    let list = availableStaffForFilter;
+    if (selectedStaffFilter !== 'ALL') {
+      const target = selectedStaffFilter.toLowerCase();
+      list = list.filter((emp: any) => {
+        const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim().toLowerCase();
+        return emp.id === selectedStaffFilter || emp.staffId === selectedStaffFilter || fullName.includes(target);
+      });
+    }
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      list = list.filter((emp: any) => {
+        const haystack = [
+          emp.firstName,
+          emp.lastName,
+          `${emp.firstName || ''} ${emp.lastName || ''}`,
+          emp.role,
+          emp.designation,
+          emp.department,
+          emp.staffId,
+          emp.employeeId,
+          emp.id,
+          emp.email,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(q);
+      });
+    }
+    return list;
+  }, [availableStaffForFilter, selectedStaffFilter, searchQuery]);
 
   // Shift definitions available for the "Filter Shift Template" dropdown based on effective role
   const availableShiftsForFilter = useMemo(() => {
@@ -1506,6 +1584,13 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                     <Search fontSize="small" sx={{ color: 'text.secondary' }} />
                   </InputAdornment>
                 ),
+                endAdornment: searchQuery ? (
+                  <InputAdornment position="end">
+                    <IconButton size="small" onClick={() => setSearchQuery('')} edge="end" aria-label="Clear search">
+                      <Close fontSize="small" />
+                    </IconButton>
+                  </InputAdornment>
+                ) : undefined,
               }}
             />
           </Grid>
@@ -2620,18 +2705,20 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
               </TableRow>
             </TableHead>
             <TableBody>
-              {availableStaffForFilter.length === 0 ? (
+              {filteredPersonnelMatrix.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={9} sx={{ textAlign: 'center', py: 5 }}>
                     <Typography variant="body1" fontWeight={700} color="text.secondary">
-                      {hasSubordinates
+                      {searchQuery.trim()
+                        ? `No staff matched "${searchQuery.trim()}".`
+                        : hasSubordinates
                         ? 'No supervised staff found matching the selected filter.'
                         : 'You do not have any direct or secondary subordinates mapped in the Staff Hierarchy.'}
                     </Typography>
                   </TableCell>
                 </TableRow>
               ) : (
-                availableStaffForFilter.map(emp => {
+                filteredPersonnelMatrix.map(emp => {
                   const fullName = `${emp.firstName} ${emp.lastName}`;
                   const lName = loggedInName.toLowerCase();
                   const empNameLower = fullName.toLowerCase();

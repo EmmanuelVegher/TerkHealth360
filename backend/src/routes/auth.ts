@@ -1139,6 +1139,16 @@ router.get('/me', authMiddleware, async (req: any, res, next) => {
         const key = user.staff?.employeeId || user.username;
         return meta[key]?.unitLeadershipRole || 'NONE';
       })(),
+      isRotational: (() => {
+        const meta = loadEmployeeMetadata();
+        const key = user.staff?.employeeId || user.username;
+        return Boolean(meta[key]?.isRotational);
+      })(),
+      additionalDepartments: (() => {
+        const meta = loadEmployeeMetadata();
+        const key = user.staff?.employeeId || user.username;
+        return Array.isArray(meta[key]?.additionalDepartmentNames) ? meta[key].additionalDepartmentNames : [];
+      })(),
       profilePicture: user.profilePicture,
     });
   } catch (error) {

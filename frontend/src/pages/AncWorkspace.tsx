@@ -19,6 +19,7 @@ import { QuickAppointmentModal } from '../components/QuickAppointmentModal';
 import { QuickExternalRegisterModal } from '../components/QuickExternalRegisterModal';
 import { ANC_TEMPLATES } from '../services/ancTemplates';
 import { AncCardPrintTemplate } from '../components/AncCardPrintTemplate';
+import { openHospitalPrintPreview } from '../utils/printPreviewHelper';
 
 const axios = {
   get: (url: string, config?: any) => api.get(url.startsWith('/api') ? url.substring(4) : url, config),
@@ -85,6 +86,16 @@ const AncWorkspace = () => {
   const [endCycleDialogOpen, setEndCycleDialogOpen] = useState(false);
   const [endCycleOutcome, setEndCycleOutcome] = useState('DELIVERED');
 
+  // High-Risk ANC -> Hospital Specialist Referral State
+  const [ancSpecialistReferrals, setAncSpecialistReferrals] = useState<any[]>([]);
+  const [ancReferDialogOpen, setAncReferDialogOpen] = useState(false);
+  const [ancReferSubmitting, setAncReferSubmitting] = useState(false);
+  const [ancReferClinic, setAncReferClinic] = useState('Obstetrics & Gynaecology Specialist Clinic');
+  const [ancReferDepartment, setAncReferDepartment] = useState('OBGYN');
+  const [ancReferComplication, setAncReferComplication] = useState('Severe Pre-Eclampsia');
+  const [ancReferSeverity, setAncReferSeverity] = useState('SEVERE');
+  const [ancReferNotes, setAncReferNotes] = useState('');
+
   // CPOE Pad States
   const [labCatalog, setLabCatalog] = useState<any[]>([]);
   const [pharmacyCatalog, setPharmacyCatalog] = useState<any[]>([]);
@@ -129,6 +140,7 @@ const AncWorkspace = () => {
   const [visitFundalHeight, setVisitFundalHeight] = useState('');
   const [visitFPresentation, setVisitFPresentation] = useState('Cephalic');
   const [visitFLie, setVisitFLie] = useState('Longitudinal');
+  const [visitFPosition, setVisitFPosition] = useState('LOA');
   const [visitFhr, setVisitFhr] = useState(140);
   const [visitWeight, setVisitWeight] = useState('');
   const [visitBP, setVisitBP] = useState('');
@@ -208,12 +220,23 @@ const AncWorkspace = () => {
     }
   };
 
+  // Fetch ANC -> Hospital Specialist Referrals for this patient
+  const fetchAncSpecialistReferrals = async (pId: string) => {
+    try {
+      const res = await axios.get(`/api/maternity/specialist-referrals?patientId=${encodeURIComponent(pId)}`);
+      setAncSpecialistReferrals(res.data?.data || []);
+    } catch {
+      setAncSpecialistReferrals([]);
+    }
+  };
+
   // Fetch patient profile details once patient is selected
   const handleSelectPatient = async (p: any) => {
     setSelectedPatient(p);
     setPatientId(p.id);
     fetchMaternityProfile(p.id);
     fetchActivePregnancy(p.id, p);
+    fetchAncSpecialistReferrals(p.id);
     
     // Clear carts on selecting new patient
     setLabCart([]);
@@ -400,16 +423,165 @@ const AncWorkspace = () => {
 
     try {
       setLoading(true);
-      await axios.post('/api/maternity/profile', payload);
-      enqueueSnackbar('Maternal clinical profile saved successfully', { variant: 'success' });
+      const profileRes = await axios.post('/api/maternity/profile', payload);
+      const savedProfileId = profileRes.data?.id || profileRes.data?.data?.id || maternityProfile?.id;
+
+      // Unified ANC Registration: if LMP date is provided, also save/update the Active Pregnancy Episode & Birth Preparedness Plan in the same step!
+      if (lmpDate && savedProfileId) {
+        const pregPayload: any = {
+          maternityProfileId: savedProfileId,
+          patientId,
+          lmpDate: lmpDate || null,
+          eddDate: eddDate || null,
+          gestationNumber: gestationNum,
+          isHighRisk,
+          riskFactors: data.get('riskFactors') || '',
+          preferredPlaceOfDelivery: data.get('preferredPlaceOfDelivery') || '',
+          bloodDonorPlanned: data.get('bloodDonorPlanned') || '',
+          emergencyContactName: data.get('emergencyContactName') || '',
+          emergencyContactPhone: formEmergencyPhone || data.get('emergencyContactPhone') || '',
+          transportArrangements: data.get('transportArrangements') || '',
+          birthCompanion: data.get('birthCompanion') || '',
+          ancTemplate: ancTemplate,
+        };
+        await axios.post('/api/maternity/pregnancy', pregPayload).catch(() => {});
+      }
+
+      enqueueSnackbar(
+        lmpDate
+          ? 'Patient registered for ANC (Maternity Profile, Pregnancy Episode & Birth Preparedness Plan saved)!'
+          : 'Maternal clinical profile saved successfully',
+        { variant: 'success' }
+      );
       setProfileDialogOpen(false);
-      fetchMaternityProfile(patientId);
+      await fetchMaternityProfile(patientId);
+      await fetchActivePregnancy(patientId);
       fetchDashboardKPIs();
     } catch (error: any) {
-      enqueueSnackbar(error.response?.data?.message || 'Failed to save maternal profile', { variant: 'error' });
+      enqueueSnackbar(error.response?.data?.message || 'Failed to save ANC registration', { variant: 'error' });
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleLoadRoutineAncLabs = () => {
+    const routineMatchers = [
+      /pcv|packed cell|full blood count|\bfbc\b/i,
+      /blood group|abo|rhesus/i,
+      /genotype|electrophoresis/i,
+      /\bhiv\b|retroviral|\brvs\b/i,
+      /hepatitis b|\bhbsag\b/i,
+      /\bvdrl\b|syphilis/i,
+      /urinalysis/i,
+      /malaria|\bmp\b|\bmrdt\b/i,
+      /fasting blood sugar|random blood sugar|\bfbs\b|\brbs\b/i,
+    ];
+    const matched: any[] = [];
+    const seen = new Set<string>(labCart.map((c: any) => c.id));
+    for (const rx of routineMatchers) {
+      const found = labCatalog.find((item: any) => {
+        const hay = `${item.testName || ''} ${item.testCode || ''} ${item.category || ''}`;
+        return rx.test(hay) && !seen.has(item.id);
+      });
+      if (found) {
+        seen.add(found.id);
+        matched.push(found);
+      }
+    }
+    if (matched.length === 0) {
+      enqueueSnackbar('All available routine ANC lab tests from the catalog are already in your basket (or none matched the Lab Catalog).', { variant: 'info' });
+      return;
+    }
+    setLabCart((prev: any[]) => [...prev, ...matched]);
+    enqueueSnackbar(`⚡ Loaded ${matched.length} routine ANC lab test(s) from the Hospital Lab Catalog into your basket.`, { variant: 'success' });
+  };
+
+  const handleLoadRoutineAncPrescriptions = () => {
+    const routineRxSpecs = [
+      { rx: /folic acid/i, dose: '1 tab', freq: 'Daily', dur: '30 Days', qty: 30 },
+      { rx: /ferrous|fersolate|iron|hemafer|astymin/i, dose: '1 tab', freq: 'Daily', dur: '30 Days', qty: 30 },
+      { rx: /vitamin b|b-complex|b complex|\bbco\b/i, dose: '1 tab', freq: 'TDS', dur: '30 Days', qty: 30 },
+      { rx: /vitamin c|ascorbic/i, dose: '1 tab', freq: 'Daily', dur: '30 Days', qty: 30 },
+      { rx: /sulfadoxine|pyrimethamine|fansidar|\biptp\b/i, dose: '2 tabs', freq: 'Stat', dur: 'Single Dose', qty: 3 },
+      { rx: /calcium|multivitamin|pregnacare/i, dose: '1 tab', freq: 'Daily', dur: '30 Days', qty: 30 },
+    ];
+    const added: any[] = [];
+    const seen = new Set<string>(presCart.map((p: any) => p.id));
+    for (const spec of routineRxSpecs) {
+      const found = pharmacyCatalog.find((item: any) => {
+        const hay = `${item.name || ''} ${item.brandName || ''} ${item.genericName || ''}`;
+        return spec.rx.test(hay) && !seen.has(item.id);
+      });
+      if (found) {
+        seen.add(found.id);
+        added.push({
+          ...found,
+          name: found.name || found.brandName || found.genericName,
+          quantity: spec.qty,
+          dosage: spec.dose,
+          frequency: spec.freq,
+          duration: spec.dur,
+        });
+      }
+    }
+    if (added.length === 0) {
+      enqueueSnackbar('All available routine ANC medications from the Pharmacy Catalog are already on your prescription pad.', { variant: 'info' });
+      return;
+    }
+    setPresCart((prev: any[]) => [...prev, ...added]);
+    enqueueSnackbar(`⚡ Loaded ${added.length} routine ANC medication(s) from the Hospital Pharmacy Catalog onto the Prescription Pad.`, { variant: 'success' });
+  };
+
+  const handlePrintAnteNatalList = () => {
+    const patName = selectedPatient ? `${selectedPatient.firstName || ''} ${selectedPatient.lastName || ''}`.trim() : '';
+    const styles = `
+      body { font-family: 'Times New Roman', Georgia, serif; color: #111827; padding: 36px 48px; line-height: 1.75; }
+      h1 { text-align: center; font-size: 18px; letter-spacing: 0.5px; margin: 0 0 6px 0; text-transform: uppercase; }
+      h2 { text-align: center; font-size: 15px; margin: 0 0 22px 0; text-transform: uppercase; text-decoration: underline; }
+      .sec-title { font-weight: bold; font-size: 13.5px; margin: 18px 0 8px 0; text-transform: uppercase; }
+      ol { margin: 0 0 14px 20px; padding: 0; font-size: 13px; }
+      li { margin-bottom: 4px; }
+      .note { margin-top: 18px; font-size: 13px; font-weight: bold; border-top: 1px dashed #94a3b8; padding-top: 10px; }
+      .pat { font-size: 12px; color: #334155; text-align: right; margin-bottom: 12px; }
+    `;
+    const bodyHtml = `
+      ${patName ? `<div class="pat">Mother: <strong>${patName}</strong> · Date: ${new Date().toLocaleDateString('en-GB')}</div>` : ''}
+      <h1>FAITH FOUNDATION MISSION HOSPITAL NSUKKA,</h1>
+      <h2>ANTE-NATAL LIST</h2>
+      <div class="sec-title">FOR PERSONAL USE</div>
+      <ol>
+        <li>Delivery Mat (X2)</li>
+        <li>Wrappers at least (3)</li>
+        <li>Baby Cloths</li>
+        <li>Sept Pad (3)</li>
+        <li>Olive Oil</li>
+        <li>Pampers</li>
+        <li>Sanitary Pants</li>
+        <li>Muko Spirit</li>
+        <li>Tissue big size (1)</li>
+        <li>Shaving Stick (2)</li>
+        <li>Baby Shower (blanket)</li>
+        <li>Glucose small size (1)</li>
+      </ol>
+      <div class="sec-title">FOR HOSPITAL USE</div>
+      <ol>
+        <li>One roll of soap (Dettol)</li>
+        <li>Big Dettol (1)</li>
+        <li>Big Tissue (1)</li>
+        <li>Big Jik (1)</li>
+        <li>Neogloves (1pk)</li>
+        <li>Viva detergent (900g)</li>
+      </ol>
+      <div class="note">
+        NOTE: Un-booked cases will submit double of the above listed items to the hospital except Neo-gloves which remains one.
+      </div>
+    `;
+    openHospitalPrintPreview({
+      title: 'Faith Foundation Mission Hospital — Ante-Natal List',
+      pdfFileName: `FFH_AnteNatal_List_${patName ? patName.replace(/\s+/g, '_') : 'Standard'}`,
+      styles,
+      bodyHtml,
+    });
   };
 
   // Register Pregnancy Record
@@ -538,8 +710,9 @@ const AncWorkspace = () => {
       urineProtein: data.get('protein') || '',
       urineGlucose: data.get('glucose') || '',
       fundalHeight: visitFundalHeight ? Number(visitFundalHeight) : null,
-      fetalPresentation: visitFPresentation,
+      fetalPresentation: visitFPosition ? `${visitFPresentation} (${visitFPosition})` : visitFPresentation,
       fetalLie: visitFLie,
+      fetalPosition: visitFPosition,
       fetalHeartRate: visitFhr ? Number(visitFhr) : null,
       fetalMovement: 'Normal',
       dangerSigns: data.get('dangerSigns') === 'on' ? 'Yes' : 'No',
@@ -687,18 +860,53 @@ const AncWorkspace = () => {
     }
   };
 
+  // Direct Midwife -> Hospital Specialist Referral submission
+  const handleSubmitAncSpecialistReferral = async () => {
+    if (!patientId || !ancReferComplication.trim()) return;
+    try {
+      setAncReferSubmitting(true);
+      const res = await axios.post('/api/maternity/specialist-referrals', {
+        patientId,
+        pregnancyId: activePregnancy?.id || null,
+        gestationalWeeks: activePregnancy?.lmpDate ? getGestationalAgeWeeks(activePregnancy.lmpDate) : null,
+        complicationType: ancReferComplication,
+        severity: ancReferSeverity,
+        targetClinicName: ancReferClinic,
+        targetDepartment: ancReferDepartment,
+        midwifeNotes: ancReferNotes,
+      });
+      enqueueSnackbar(res.data?.message || 'ANC patient referred to Hospital Specialist Clinic!', { variant: 'success' });
+      setAncReferDialogOpen(false);
+      setAncReferNotes('');
+      fetchAncSpecialistReferrals(patientId);
+    } catch (error: any) {
+      enqueueSnackbar(error.response?.data?.message || 'Failed to refer patient to Hospital Specialist', { variant: 'error' });
+    } finally {
+      setAncReferSubmitting(false);
+    }
+  };
+
   // Log Complication Episode
   const handleSaveComplication = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!activePregnancy || !maternityProfile) return;
 
     const data = new FormData(e.currentTarget);
+    const complicationType = String(data.get('complicationType') || 'Gestational Hypertension');
+    const severity = String(data.get('severity') || 'SEVERE');
+    const notes = String(data.get('notes') || '');
+    const referToSpecialist = String(data.get('referral') || 'true') === 'true';
+    const targetClinicRaw = String(data.get('targetClinic') || 'Obstetrics & Gynaecology Specialist Clinic|OBGYN');
+    const [targetClinicName, targetDepartment] = targetClinicRaw.includes('|')
+      ? targetClinicRaw.split('|')
+      : [targetClinicRaw, 'OBGYN'];
+
     const payload = {
       maternityProfileId: maternityProfile.id,
       pregnancyId: activePregnancy.id,
-      complicationType: data.get('complicationType'),
-      severity: data.get('severity'),
-      managementNotes: data.get('notes') || '',
+      complicationType,
+      severity,
+      managementNotes: notes,
     };
 
     if (editingComplication) {
@@ -722,7 +930,22 @@ const AncWorkspace = () => {
     try {
       setLoading(true);
       await axios.post('/api/maternity/complication', payload);
-      enqueueSnackbar('High-risk complication flag updated', { variant: 'success' });
+      if (referToSpecialist) {
+        await axios.post('/api/maternity/specialist-referrals', {
+          patientId,
+          pregnancyId: activePregnancy.id,
+          gestationalWeeks: activePregnancy?.lmpDate ? getGestationalAgeWeeks(activePregnancy.lmpDate) : null,
+          complicationType,
+          severity,
+          targetClinicName,
+          targetDepartment,
+          midwifeNotes: notes,
+        });
+        enqueueSnackbar(`Complication flagged & referred to ${targetClinicName} for Specialist Doctor review.`, { variant: 'success' });
+        fetchAncSpecialistReferrals(patientId);
+      } else {
+        enqueueSnackbar('High-risk complication flag recorded', { variant: 'success' });
+      }
       setComplicationDialogOpen(false);
       fetchActivePregnancy(patientId);
       fetchMaternityProfile(patientId);
@@ -1253,7 +1476,7 @@ const AncWorkspace = () => {
                   title="Maternal History Registry"
                   action={
                     <Button variant="outlined" size="small" onClick={() => setProfileDialogOpen(true)}>
-                      {maternityProfile ? 'Edit Profile' : 'Initialize Profile'}
+                      {maternityProfile ? 'Edit ANC Profile' : 'Register for ANC'}
                     </Button>
                   }
                 />
@@ -1520,11 +1743,19 @@ const AncWorkspace = () => {
                       <Alert severity="warning">Register Pregnancy record first to write ANC visit notes.</Alert>
                     ) : (
                       <Box>
-                        {/* Summary metrics header */}
-                        <Box sx={{ display: 'flex', gap: 1.5, mb: 3 }}>
+                        {/* Summary metrics header — Obstetric Ultrasound recording moved to Radiology Unit; Midwives view scans below */}
+                        <Box sx={{ display: 'flex', gap: 1.5, mb: 3, flexWrap: 'wrap' }}>
                           <Button variant="contained" startIcon={<Add />} onClick={() => { setEditingVisitLog(null); setVisitLogDialogOpen(true); }}>Record ANC Routine Checkup</Button>
-                          <Button variant="outlined" startIcon={<Add />} onClick={() => { setEditingScanReport(null); setScanReportDialogOpen(true); }}>Record Obstetric Ultrasound</Button>
+                          <Button variant="outlined" startIcon={<Print />} onClick={handlePrintAnteNatalList}>Print Ante-Natal Delivery List</Button>
                           <Button variant="outlined" startIcon={<Add />} color="error" onClick={() => { setEditingComplication(null); setComplicationDialogOpen(true); }}>Flag Complication</Button>
+                          <Button
+                            variant="contained"
+                            color="secondary"
+                            onClick={() => setAncReferDialogOpen(true)}
+                            sx={{ fontWeight: 700, textTransform: 'none' }}
+                          >
+                            🩺 Refer to Hospital Specialist
+                          </Button>
                         </Box>
 
                         {/* Recent progress log entries */}
@@ -1588,9 +1819,9 @@ const AncWorkspace = () => {
                                   <TableCell>GA (Weeks)</TableCell>
                                   <TableCell>Placenta</TableCell>
                                   <TableCell>Est Fetal Wt</TableCell>
-                                  <TableCell>Findings Summary</TableCell>
-                                  <TableCell>Sonographer</TableCell>
-                                  <TableCell align="right">Actions</TableCell>
+                                  <TableCell>Findings Summary (From Radiology)</TableCell>
+                                  <TableCell>Sonographer / Radiographer</TableCell>
+                                  <TableCell align="right">Status</TableCell>
                                 </TableRow>
                               </TableHead>
                               <TableBody>
@@ -1602,17 +1833,10 @@ const AncWorkspace = () => {
                                     <TableCell>{scan.gestationalAgeWeeks || 'N/A'}</TableCell>
                                     <TableCell>{scan.placentaLocation || 'N/A'}</TableCell>
                                     <TableCell>{scan.estimatedFetalWeight ? `${scan.estimatedFetalWeight}g` : 'N/A'}</TableCell>
-                                    <TableCell sx={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{scan.reportNotes || 'N/A'}</TableCell>
-                                    <TableCell>{scan.reportedBy || 'N/A'}</TableCell>
+                                    <TableCell sx={{ maxWidth: 260, whiteSpace: 'normal' }}>{scan.reportNotes || 'N/A'}</TableCell>
+                                    <TableCell>{scan.reportedBy || 'Radiology Unit'}</TableCell>
                                     <TableCell align="right">
-                                      <Stack direction="row" spacing={0.5} justifyContent="flex-end">
-                                        <IconButton size="small" color="primary" onClick={() => handleEditScanReport(scan)}>
-                                          <Edit fontSize="small" />
-                                        </IconButton>
-                                        <IconButton size="small" color="error" onClick={() => handleDeleteScanReport(scan.id)}>
-                                          <Delete fontSize="small" />
-                                        </IconButton>
-                                      </Stack>
+                                      <Chip size="small" label="Radiology Verified" color="info" variant="outlined" sx={{ fontWeight: 700, fontSize: '0.68rem' }} />
                                     </TableCell>
                                   </TableRow>
                                 ))}
@@ -1664,6 +1888,86 @@ const AncWorkspace = () => {
                             </Table>
                           </TableContainer>
                         )}
+
+                        {/* Hospital Specialist Referrals & Doctor Feedback */}
+                        <Typography variant="h6" sx={{ fontWeight: 800, mt: 3.5, mb: 1 }}>
+                          Hospital Specialist Referrals &amp; Doctor Feedback
+                        </Typography>
+                        {ancSpecialistReferrals.length === 0 ? (
+                          <Alert severity="info">
+                            No internal Hospital Specialist referrals logged for this mother yet. Use &ldquo;Flag Complication&rdquo; or &ldquo;Refer to Hospital Specialist&rdquo; for high-risk cases (e.g., Pre-Eclampsia, GDM, Severe Anemia).
+                          </Alert>
+                        ) : (
+                          <Stack spacing={1.5}>
+                            {ancSpecialistReferrals.map((ref: any) => (
+                              <Paper
+                                key={ref.id}
+                                variant="outlined"
+                                sx={{
+                                  p: 2,
+                                  borderRadius: 2,
+                                  borderLeft: `5px solid ${
+                                    ref.status === 'REFERRED_EXTERNALLY'
+                                      ? '#dc2626'
+                                      : ref.status === 'RETURNED_TO_ANC'
+                                      ? '#059669'
+                                      : '#d97706'
+                                  }`,
+                                }}
+                              >
+                                <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={1} sx={{ mb: 1 }}>
+                                  <Box>
+                                    <Typography variant="subtitle2" fontWeight={800}>
+                                      {ref.complicationType} → {ref.targetClinicName}
+                                    </Typography>
+                                    <Typography variant="caption" color="text.secondary">
+                                      Referred by {ref.referredByName} on {new Date(ref.createdAt).toLocaleDateString()} {ref.gestationalWeeks ? `• GA: ${ref.gestationalWeeks}w` : ''}
+                                    </Typography>
+                                  </Box>
+                                  <Chip
+                                    size="small"
+                                    label={
+                                      ref.status === 'REFERRED_EXTERNALLY'
+                                        ? `External Referral → ${ref.externalHospitalName} (ANC Cycle Ended)`
+                                        : ref.status === 'RETURNED_TO_ANC'
+                                        ? `Returned to ANC${ref.nextAncReturnDate ? ` • Next Visit: ${ref.nextAncReturnDate}` : ''}`
+                                        : 'Pending Specialist Doctor Review'
+                                    }
+                                    color={
+                                      ref.status === 'REFERRED_EXTERNALLY'
+                                        ? 'error'
+                                        : ref.status === 'RETURNED_TO_ANC'
+                                        ? 'success'
+                                        : 'warning'
+                                    }
+                                    sx={{ fontWeight: 800 }}
+                                  />
+                                </Stack>
+                                {ref.midwifeNotes && (
+                                  <Typography variant="caption" display="block" sx={{ color: '#475569', mb: 0.75 }}>
+                                    <strong>Midwife Notes:</strong> {ref.midwifeNotes}
+                                  </Typography>
+                                )}
+                                {ref.reviewedByName && (
+                                  <Box sx={{ mt: 1, p: 1.25, bgcolor: '#f8fafc', borderRadius: 1.5, border: '1px solid #e2e8f0' }}>
+                                    <Typography variant="caption" fontWeight={800} color="#0f172a" display="block" sx={{ mb: 0.5 }}>
+                                      Specialist Doctor Review ({ref.reviewedByName} • {ref.reviewedAt ? new Date(ref.reviewedAt).toLocaleDateString() : ''})
+                                    </Typography>
+                                    {ref.specialistBp && <Typography variant="caption" display="block"><strong>Maternal BP / Vitals:</strong> {ref.specialistBp}</Typography>}
+                                    {ref.specialistDiagnosis && <Typography variant="caption" display="block"><strong>Confirmed Diagnosis:</strong> {ref.specialistDiagnosis}</Typography>}
+                                    {ref.specialistAssessment && <Typography variant="caption" display="block"><strong>Clinical Assessment:</strong> {ref.specialistAssessment}</Typography>}
+                                    {ref.managementPlan && <Typography variant="caption" display="block"><strong>Management Plan:</strong> {ref.managementPlan}</Typography>}
+                                    {ref.status === 'REFERRED_EXTERNALLY' && (
+                                      <Alert severity="error" sx={{ mt: 1, py: 0.25 }}>
+                                        <strong>External Hospital Transfer:</strong> {ref.externalHospitalName} — {ref.externalReferralReason || 'Higher-level tertiary obstetric care required.'} (Active ANC cycle closed at this hospital.)
+                                      </Alert>
+                                    )}
+                                  </Box>
+                                )}
+                              </Paper>
+                            ))}
+                          </Stack>
+                        )}
                       </Box>
                     )}
                   </CardContent>
@@ -1674,7 +1978,18 @@ const AncWorkspace = () => {
                     <Grid container spacing={3}>
                       {/* Catalog Select */}
                       <Grid item xs={12} md={7}>
-                        <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1.5 }}>Available Diagnostic Tests (Catalog)</Typography>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={1} sx={{ mb: 1.5 }}>
+                          <Typography variant="subtitle1" fontWeight={700}>Available Diagnostic Tests (Catalog)</Typography>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            startIcon={<Science />}
+                            onClick={handleLoadRoutineAncLabs}
+                            sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2, bgcolor: '#1d4ed8' }}
+                          >
+                            ⚡ Load Routine ANC Lab Panel
+                          </Button>
+                        </Stack>
                         <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 350 }}>
                           <Table size="small" stickyHeader>
                             <TableHead sx={{ bgcolor: LIGHT_BG }}>
@@ -1813,7 +2128,18 @@ const AncWorkspace = () => {
                     <Grid container spacing={3}>
                       {/* Catalog selection */}
                       <Grid item xs={12} md={7}>
-                        <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1.5 }}>Prescription drugpad Catalog</Typography>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={1} sx={{ mb: 1.5 }}>
+                          <Typography variant="subtitle1" fontWeight={700}>Prescription Drugpad Catalog</Typography>
+                          <Button
+                            size="small"
+                            variant="contained"
+                            startIcon={<LocalPharmacy />}
+                            onClick={handleLoadRoutineAncPrescriptions}
+                            sx={{ textTransform: 'none', fontWeight: 800, borderRadius: 2, bgcolor: '#0f766e', '&:hover': { bgcolor: '#115e59' } }}
+                          >
+                            ⚡ Load Routine ANC Prescriptions
+                          </Button>
+                        </Stack>
                         <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 350 }}>
                           <Table size="small" stickyHeader>
                             <TableHead sx={{ bgcolor: LIGHT_BG }}>
@@ -1974,10 +2300,12 @@ const AncWorkspace = () => {
 
       {/* DIALOGS FOR FORMS */}
       
-      {/* 1. Maternal Profile Dialog */}
-      <Dialog open={profileDialogOpen} onClose={() => setProfileDialogOpen(false)} maxWidth="sm" fullWidth>
+      {/* 1. Unified Register for ANC Dialog (Maternal Profile + Pregnancy Episode + Birth Preparedness Plan) */}
+      <Dialog open={profileDialogOpen} onClose={() => setProfileDialogOpen(false)} maxWidth="md" fullWidth>
         <form onSubmit={handleSaveProfile}>
-          <DialogTitle>Create/Edit Maternity Profile</DialogTitle>
+          <DialogTitle sx={{ fontWeight: 800 }}>
+            {maternityProfile ? 'Edit ANC Registration & Maternity Profile' : 'Register Patient for ANC (Profile, Pregnancy & Birth Plan)'}
+          </DialogTitle>
           <DialogContent dividers>
             <Grid container spacing={2}>
               <Grid item xs={6}><TextField fullWidth label="Gravidity" name="gravidity" type="number" value={formGravidity} onChange={(e) => setFormGravidity(Number(e.target.value) || 0)} /></Grid>
@@ -2109,11 +2437,125 @@ const AncWorkspace = () => {
                 </Grid>
               </Grid>
 
-              {/* Custom fields configured by active template */}
+              {/* Merged Pregnancy Episode Info & Birth Preparedness Plan (1-Step ANC Registration) */}
+              <Grid item xs={12}>
+                <Divider sx={{ my: 1 }} />
+                <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.5, color: PRIMARY }}>
+                  Active Pregnancy Episode &amp; EDD Calculation
+                </Typography>
+                <Grid container spacing={2}>
+                  <Grid item xs={12} sm={6}>
+                    <TextField
+                      select
+                      fullWidth
+                      size="small"
+                      label="ANC Card Template"
+                      value={ancTemplate}
+                      onChange={(e) => setAncTemplate(e.target.value)}
+                    >
+                      {ANC_TEMPLATES.map(t => <MenuItem key={t.name} value={t.name}>{t.name}</MenuItem>)}
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={6} sm={3}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="LMP Date"
+                      type="date"
+                      value={lmpDate}
+                      onChange={(e) => handleLmpChange(e.target.value)}
+                      InputLabelProps={{ shrink: true }}
+                    />
+                  </Grid>
+                  <Grid item xs={6} sm={3}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Calculated EDD"
+                      type="date"
+                      value={eddDate}
+                      InputLabelProps={{ shrink: true }}
+                      disabled
+                    />
+                  </Grid>
+                  <Grid item xs={6} sm={4}>
+                    <TextField
+                      fullWidth
+                      size="small"
+                      label="Gestational Age"
+                      type="number"
+                      value={gestationNum}
+                      onChange={(e) => setGestationNum(Number(e.target.value) || 1)}
+                    />
+                  </Grid>
+                  <Grid item xs={6} sm={4}>
+                    <TextField
+                      select
+                      fullWidth
+                      size="small"
+                      label="Risk Status Level"
+                      value={isHighRisk ? 'true' : 'false'}
+                      onChange={(e) => setIsHighRisk(e.target.value === 'true')}
+                    >
+                      <MenuItem value="false">Low Risk</MenuItem>
+                      <MenuItem value="true">High Risk</MenuItem>
+                    </TextField>
+                  </Grid>
+                  {isHighRisk && (
+                    <Grid item xs={12} sm={4}>
+                      <TextField
+                        fullWidth
+                        size="small"
+                        label="Risk Factors"
+                        name="riskFactors"
+                        defaultValue={activePregnancy?.riskFactors || ''}
+                        placeholder="e.g. Pre-eclampsia, twins"
+                      />
+                    </Grid>
+                  )}
+                </Grid>
+              </Grid>
+
+              {(!maternityProfile || !activePregnancy || (activePregnancy?.antenatalVisits?.length || 0) === 0) && (
+                <Grid item xs={12}>
+                  <Divider sx={{ my: 1 }} />
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1.5, color: PRIMARY }}>
+                    Birth Preparedness Plan (BPP — First Visit Only)
+                  </Typography>
+                  <Grid container spacing={2}>
+                    <Grid item xs={12} sm={6}><TextField fullWidth size="small" label="Preferred Delivery Facility" name="preferredPlaceOfDelivery" defaultValue={activePregnancy?.preferredPlaceOfDelivery || 'Faith Foundation Mission Hospital, Nsukka'} /></Grid>
+                    <Grid item xs={12} sm={6}><TextField fullWidth size="small" label="Designated Blood Donor" name="bloodDonorPlanned" defaultValue={activePregnancy?.bloodDonorPlanned || ''} /></Grid>
+                    <Grid item xs={12} sm={6}><TextField fullWidth size="small" label="Emergency Companion Name" name="emergencyContactName" defaultValue={activePregnancy?.emergencyContactName || ''} /></Grid>
+                    <Grid item xs={12} sm={6}>
+                      <TextField
+                        fullWidth
+                        size="small"
+                        label="Companion Phone"
+                        name="emergencyContactPhone"
+                        value={formEmergencyPhone}
+                        onChange={(e) => setFormEmergencyPhone(e.target.value.replace(/\D/g, '').slice(0, 11))}
+                        inputProps={{ maxLength: 11 }}
+                      />
+                    </Grid>
+                    <Grid item xs={12} sm={6}><TextField fullWidth size="small" label="Transport Arrangements" name="transportArrangements" defaultValue={activePregnancy?.transportArrangements || ''} /></Grid>
+                    <Grid item xs={12} sm={6}><TextField fullWidth size="small" label="Preferred Birth Companion" name="birthCompanion" defaultValue={activePregnancy?.birthCompanion || ''} /></Grid>
+                  </Grid>
+                </Grid>
+              )}
+
+              {/* Custom fields configured by active template (deduplicated against core Gravida/Parity/Living/Occupation fields) */}
               {(() => {
                 const activeTemplate = ANC_TEMPLATES.find(t => t.name === ancTemplate);
-                if (activeTemplate && activeTemplate.profileFields.length > 0) {
-                  // Get saved custom fields values if exist
+                const nonDuplicateFields = (activeTemplate?.profileFields || []).filter((f) => {
+                  const lbl = `${f.name || ''} ${f.label || ''}`.toLowerCase();
+                  return !(
+                    lbl.includes('gravida') ||
+                    lbl.includes('parity') ||
+                    lbl.includes('living children') ||
+                    lbl.includes('occupation')
+                  );
+                });
+                if (activeTemplate && nonDuplicateFields.length > 0) {
                   let savedCustom: Record<string, any> = {};
                   if (maternityProfile?.customFields) {
                     try {
@@ -2125,12 +2567,12 @@ const AncWorkspace = () => {
                   return (
                     <Grid item xs={12}>
                       <Divider sx={{ my: 1 }} />
-                      <Typography variant="subtitle2" sx={{ fontWeight: 'bold', mb: 1.5, color: PRIMARY }}>Template-Specific Fields ({activeTemplate.name})</Typography>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 'bold', mb: 1.5, color: PRIMARY }}>Additional Template Fields ({activeTemplate.name})</Typography>
                       <Grid container spacing={2}>
-                        {activeTemplate.profileFields.map(f => {
+                        {nonDuplicateFields.map(f => {
                           if (f.type === 'select') {
                             return (
-                              <Grid item xs={6} key={f.name}>
+                              <Grid item xs={12} sm={6} key={f.name}>
                                 <TextField select fullWidth size="small" label={f.label} name={f.name} defaultValue={savedCustom[f.name] || f.options?.[0] || ''}>
                                   {f.options?.map(opt => <MenuItem key={opt} value={opt}>{opt}</MenuItem>)}
                                 </TextField>
@@ -2138,14 +2580,22 @@ const AncWorkspace = () => {
                             );
                           } else if (f.type === 'boolean') {
                             return (
-                              <Grid item xs={6} key={f.name}>
+                              <Grid item xs={12} sm={6} key={f.name}>
                                 <FormControlLabel control={<Checkbox name={f.name} defaultChecked={!!savedCustom[f.name]} />} label={f.label} />
                               </Grid>
                             );
                           } else {
                             return (
-                              <Grid item xs={6} key={f.name}>
-                                <TextField fullWidth size="small" label={f.label} name={f.name} type={f.type} defaultValue={savedCustom[f.name] || ''} />
+                              <Grid item xs={12} sm={6} key={f.name}>
+                                <TextField
+                                  fullWidth
+                                  size="small"
+                                  label={f.label}
+                                  name={f.name}
+                                  type={f.type}
+                                  defaultValue={savedCustom[f.name] || ''}
+                                  InputLabelProps={f.type === 'date' ? { shrink: true } : undefined}
+                                />
                               </Grid>
                             );
                           }
@@ -2160,7 +2610,9 @@ const AncWorkspace = () => {
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setProfileDialogOpen(false)}>Cancel</Button>
-            <Button type="submit" variant="contained" disabled={loading}>Save Clinical Profile</Button>
+            <Button type="submit" variant="contained" disabled={loading}>
+              {maternityProfile ? 'Save ANC Registration' : 'Complete ANC Registration'}
+            </Button>
           </DialogActions>
         </form>
       </Dialog>
@@ -2189,7 +2641,7 @@ const AncWorkspace = () => {
                 <TextField fullWidth label="Calculated EDD Date" type="date" value={eddDate} InputLabelProps={{ shrink: true }} disabled />
               </Grid>
               <Grid item xs={6}>
-                <TextField fullWidth label="Gestation Number" type="number" value={gestationNum} onChange={(e) => setGestationNum(Number(e.target.value) || 1)} />
+                <TextField fullWidth label="Gestational Age" type="number" value={gestationNum} onChange={(e) => setGestationNum(Number(e.target.value) || 1)} />
               </Grid>
               <Grid item xs={6}>
                 <TextField select fullWidth label="Risk Status Level" value={isHighRisk ? 'true' : 'false'} onChange={(e) => setIsHighRisk(e.target.value === 'true')}>
@@ -2295,18 +2747,37 @@ const AncWorkspace = () => {
               <Grid item xs={6}>
                 <TextField fullWidth label="Fetal Heart Rate (bpm)" type="number" value={visitFhr} onChange={(e) => setVisitFhr(Number(e.target.value) || 0)} required />
               </Grid>
-              <Grid item xs={6}>
+              <Grid item xs={12} sm={4}>
                 <TextField select fullWidth label="Fetal Lie" value={visitFLie} onChange={(e) => setVisitFLie(e.target.value)}>
                   <MenuItem value="Longitudinal">Longitudinal</MenuItem>
                   <MenuItem value="Transverse">Transverse</MenuItem>
                   <MenuItem value="Oblique">Oblique</MenuItem>
                 </TextField>
               </Grid>
-              <Grid item xs={6}>
+              <Grid item xs={12} sm={4}>
                 <TextField select fullWidth label="Fetal Presentation" value={visitFPresentation} onChange={(e) => setVisitFPresentation(e.target.value)}>
                   <MenuItem value="Cephalic">Cephalic (Head)</MenuItem>
                   <MenuItem value="Breech">Breech (Buttocks)</MenuItem>
                   <MenuItem value="Shoulder">Shoulder / Arm</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid item xs={12} sm={4}>
+                <TextField select fullWidth label="Positioning (Fetal Position)" value={visitFPosition} onChange={(e) => setVisitFPosition(e.target.value)}>
+                  <MenuItem value="LOA">LOA — Left Occiput Anterior (Optimal)</MenuItem>
+                  <MenuItem value="ROA">ROA — Right Occiput Anterior</MenuItem>
+                  <MenuItem value="LOT">LOT — Left Occiput Transverse</MenuItem>
+                  <MenuItem value="ROT">ROT — Right Occiput Transverse</MenuItem>
+                  <MenuItem value="LOP">LOP — Left Occiput Posterior</MenuItem>
+                  <MenuItem value="ROP">ROP — Right Occiput Posterior</MenuItem>
+                  <MenuItem value="OA">OA — Direct Occiput Anterior</MenuItem>
+                  <MenuItem value="OP">OP — Direct Occiput Posterior</MenuItem>
+                  <MenuItem value="LSA">LSA — Left Sacrum Anterior (Breech)</MenuItem>
+                  <MenuItem value="RSA">RSA — Right Sacrum Anterior (Breech)</MenuItem>
+                  <MenuItem value="LSP">LSP — Left Sacrum Posterior (Breech)</MenuItem>
+                  <MenuItem value="RSP">RSP — Right Sacrum Posterior (Breech)</MenuItem>
+                  <MenuItem value="LMA">LMA — Left Mentum Anterior (Face)</MenuItem>
+                  <MenuItem value="RMA">RMA — Right Mentum Anterior (Face)</MenuItem>
+                  <MenuItem value="Undetermined">Not Yet Engaged / Undetermined</MenuItem>
                 </TextField>
               </Grid>
               <Grid item xs={6}>
@@ -2359,7 +2830,9 @@ const AncWorkspace = () => {
                 <Grid container spacing={1}>
                   <Grid item xs={4}><FormControlLabel control={<Checkbox name="nutrition" defaultChecked={editingVisitLog ? editingVisitLog.educationTopics?.includes('Nutrition') : true} />} label="ANC Nutrition" /></Grid>
                   <Grid item xs={4}><FormControlLabel control={<Checkbox name="dangerSigns" defaultChecked={editingVisitLog ? editingVisitLog.dangerSigns === 'Yes' : true} />} label="Obstetric Danger Signs" /></Grid>
-                  <Grid item xs={4}><FormControlLabel control={<Checkbox name="birthPrep" defaultChecked={editingVisitLog ? editingVisitLog.educationTopics?.includes('Birth Prep') : true} />} label="Birth Preparedness" /></Grid>
+                  {((activePregnancy?.antenatalVisits?.length || 0) === 0 || Boolean(editingVisitLog?.educationTopics?.includes('Birth Prep'))) && (
+                    <Grid item xs={4}><FormControlLabel control={<Checkbox name="birthPrep" defaultChecked={editingVisitLog ? editingVisitLog.educationTopics?.includes('Birth Prep') : true} />} label="Birth Preparedness (1st Visit)" /></Grid>
+                  )}
                 </Grid>
               </Grid>
 
@@ -2452,19 +2925,110 @@ const AncWorkspace = () => {
                 <MenuItem value="LIFE_THREATENING">Critical / Life Threatening (Immediate Admission)</MenuItem>
               </TextField>
               <TextField fullWidth label="Diagnosis Date" name="diagnosisDate" type="date" defaultValue={editingComplication ? new Date(editingComplication.onsetDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10)} InputLabelProps={{ shrink: true }} required />
-              <TextField select fullWidth label="Referral Required?" name="referral" defaultValue="false">
-                <MenuItem value="false">No (Manage in-house)</MenuItem>
-                <MenuItem value="true">Yes (Refer to obstetrician / specialist)</MenuItem>
+              <TextField select fullWidth label="Refer to Hospital Specialist?" name="referral" defaultValue="true">
+                <MenuItem value="true">Yes — Send to Hospital Specialist Clinic (Recommended)</MenuItem>
+                <MenuItem value="false">No — Monitor in ANC Unit only</MenuItem>
               </TextField>
-              <TextField fullWidth label="Referral Target Facility" name="facility" placeholder="e.g. Teaching Hospital OBGYN ward" />
-              <TextField fullWidth multiline rows={2} label="Management Intervention Notes" name="notes" defaultValue={editingComplication ? editingComplication.managementNotes || '' : ''} placeholder="Outline drug therapy, activity restrictions, or hospitalization plan..." required />
+              <TextField select fullWidth label="Target Hospital Specialist Clinic" name="targetClinic" defaultValue="Obstetrics & Gynaecology Specialist Clinic|OBGYN">
+                <MenuItem value="Obstetrics & Gynaecology Specialist Clinic|OBGYN">Obstetrics &amp; Gynaecology (OBGYN) Specialist</MenuItem>
+                <MenuItem value="Internal Medicine / Physician Clinic (MOPD)|INTERNAL_MEDICINE">Internal Medicine / Physician Clinic (MOPD)</MenuItem>
+                <MenuItem value="Cardiology / Hypertension Specialist Clinic|INTERNAL_MEDICINE">Cardiology / Severe Hypertension Specialist</MenuItem>
+                <MenuItem value="Endocrinology / Gestational Diabetes Clinic|INTERNAL_MEDICINE">Endocrinology / Gestational Diabetes (GDM) Clinic</MenuItem>
+                <MenuItem value="General Surgery Specialist Clinic|SURGERY">General Surgery Specialist Clinic (SOPD)</MenuItem>
+              </TextField>
+              <TextField fullWidth multiline rows={2} label="Midwife Assessment &amp; Referral Notes" name="notes" defaultValue={editingComplication ? editingComplication.managementNotes || '' : ''} placeholder="State BP, urine protein, symptoms, and initial stabilization done..." required />
             </Stack>
           </DialogContent>
           <DialogActions>
             <Button onClick={() => { setComplicationDialogOpen(false); setEditingComplication(null); }}>Cancel</Button>
-            <Button type="submit" variant="contained" color="error" disabled={loading}>{editingComplication ? 'Save Changes' : 'Flag Complication'}</Button>
+            <Button type="submit" variant="contained" color="error" disabled={loading}>{editingComplication ? 'Save Changes' : 'Flag & Route to Specialist'}</Button>
           </DialogActions>
         </form>
+      </Dialog>
+
+      {/* 5b. Direct Midwife -> Hospital Specialist Referral Dialog */}
+      <Dialog open={ancReferDialogOpen} onClose={() => setAncReferDialogOpen(false)} maxWidth="sm" fullWidth>
+        <DialogTitle sx={{ fontWeight: 900, bgcolor: '#581c87', color: '#fff' }}>
+          🩺 Refer High-Risk ANC Mother to Hospital Specialist
+        </DialogTitle>
+        <DialogContent dividers>
+          <Alert severity="info" sx={{ mb: 2, borderRadius: 2 }}>
+            This routes the mother directly to the <strong>Hospital Specialist Clinic</strong> queue. The Specialist Doctor will review, document clinical findings, and decide whether to <strong>manage in-house &amp; return to ANC</strong> or <strong>refer to an external hospital</strong> (which closes this ANC cycle).
+          </Alert>
+          <Stack spacing={2}>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Target Hospital Specialist Clinic *"
+              value={`${ancReferClinic}|${ancReferDepartment}`}
+              onChange={(e) => {
+                const [clinic, dept] = e.target.value.split('|');
+                setAncReferClinic(clinic);
+                setAncReferDepartment(dept || 'OBGYN');
+              }}
+            >
+              <MenuItem value="Obstetrics & Gynaecology Specialist Clinic|OBGYN">Obstetrics &amp; Gynaecology (OBGYN) Specialist</MenuItem>
+              <MenuItem value="Internal Medicine / Physician Clinic (MOPD)|INTERNAL_MEDICINE">Internal Medicine / Physician Clinic (MOPD)</MenuItem>
+              <MenuItem value="Cardiology / Hypertension Specialist Clinic|INTERNAL_MEDICINE">Cardiology / Severe Hypertension Specialist</MenuItem>
+              <MenuItem value="Endocrinology / Gestational Diabetes Clinic|INTERNAL_MEDICINE">Endocrinology / Gestational Diabetes (GDM) Clinic</MenuItem>
+              <MenuItem value="General Surgery Specialist Clinic|SURGERY">General Surgery Specialist Clinic (SOPD)</MenuItem>
+            </TextField>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Primary High-Risk Indication / Complication *"
+              value={ancReferComplication}
+              onChange={(e) => setAncReferComplication(e.target.value)}
+            >
+              <MenuItem value="Severe Pre-Eclampsia">Severe Pre-Eclampsia / Eclampsia Risk</MenuItem>
+              <MenuItem value="Gestational Hypertension">Gestational Hypertension (PIH)</MenuItem>
+              <MenuItem value="Gestational Diabetes Mellitus (GDM)">Gestational Diabetes Mellitus (GDM)</MenuItem>
+              <MenuItem value="Severe Anemia in Pregnancy">Severe Anemia in Pregnancy (Hb &lt; 7g/dL)</MenuItem>
+              <MenuItem value="Antepartum Haemorrhage (APH)">Antepartum Haemorrhage (APH) / Placenta Previa</MenuItem>
+              <MenuItem value="Multiple Gestation">Multiple Gestation (Twins / Triplets)</MenuItem>
+              <MenuItem value="Malpresentation / Breech (>36 wks)">Malpresentation / Breech (&gt;36 weeks)</MenuItem>
+              <MenuItem value="Previous Caesarean Section (VBAC / Elective CS Review)">Previous Caesarean Section (VBAC / Elective CS Review)</MenuItem>
+              <MenuItem value="Decreased Fetal Movement / IUGR">Decreased Fetal Movement / Suspected IUGR</MenuItem>
+              <MenuItem value="Cardiac / Renal / Medical Comorbidity in Pregnancy">Cardiac / Renal / Medical Comorbidity in Pregnancy</MenuItem>
+            </TextField>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="Clinical Severity *"
+              value={ancReferSeverity}
+              onChange={(e) => setAncReferSeverity(e.target.value)}
+            >
+              <MenuItem value="MODERATE">Moderate — Specialist Outpatient Review</MenuItem>
+              <MenuItem value="SEVERE">Severe — Urgent Same-Day Specialist Review</MenuItem>
+              <MenuItem value="LIFE_THREATENING">Critical / Emergency — Immediate Consultant Intervention</MenuItem>
+            </TextField>
+            <TextField
+              fullWidth
+              multiline
+              rows={3}
+              size="small"
+              label="Midwife Clinical Summary &amp; Vitals *"
+              value={ancReferNotes}
+              onChange={(e) => setAncReferNotes(e.target.value)}
+              placeholder="e.g. BP 160/110 mmHg, Urine Protein +3, persistent headache and pedal edema. Initial lab work requested."
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setAncReferDialogOpen(false)}>Cancel</Button>
+          <Button
+            variant="contained"
+            color="secondary"
+            disabled={ancReferSubmitting || !ancReferNotes.trim()}
+            onClick={handleSubmitAncSpecialistReferral}
+            sx={{ fontWeight: 800 }}
+          >
+            {ancReferSubmitting ? 'Routing...' : 'Send to Hospital Specialist'}
+          </Button>
+        </DialogActions>
       </Dialog>
 
       {/* 6. Maternal Death Audit Dialog */}

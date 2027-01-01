@@ -42,6 +42,7 @@ import {
   WaterDrop as FluidIcon,
 } from '@mui/icons-material';
 import { api } from '../services/api';
+import { openHospitalPrintPreview } from '../utils/printPreviewHelper';
 import { VitalSignsChart } from './VitalSignsChart';
 
 export type ClinicalChartTabKey = 'vitals' | 'fluid' | 'sugar' | 'insulin' | 'oxygen' | 'treatment' | 'referral';
@@ -70,44 +71,32 @@ function fmtTime(iso?: string | null) {
 }
 
 function openPrintWindow(title: string, bodyHtml: string) {
-  const win = window.open('', '_blank', 'width=920,height=1100');
-  if (!win) {
+  const ok = openHospitalPrintPreview({
+    title,
+    pdfFileName: title,
+    styles: `
+      .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; border-bottom: 2px solid #222; padding-bottom: 6px; }
+      .header img { width: 62px; height: 62px; object-fit: contain; }
+      .header-center { text-align: center; flex: 1; padding: 0 10px; }
+      .hosp-name { font-size: 19px; font-weight: 700; letter-spacing: 0.4px; }
+      .hosp-addr { font-size: 12.5px; margin-top: 2px; }
+      .sheet-title { font-size: 18px; font-weight: 700; letter-spacing: 1px; margin-top: 5px; text-decoration: underline; }
+      .meta-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 12.5px; margin: 8px 0; }
+      .meta-row span.val { border-bottom: 1px dotted #333; padding: 0 8px; font-weight: 700; }
+      table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
+      th, td { border: 1px solid #222; padding: 4px 5px; text-align: center; height: 21px; }
+      th { background: #f3f4f6; font-weight: 700; font-size: 11.5px; }
+      .footer { margin-top: 10px; display: flex; justify-content: space-between; font-size: 12px; font-style: italic; }
+      .ref-box { border: 1px solid #222; padding: 6px 10px; margin: 10px 0; display: flex; justify-content: space-between; font-size: 13px; }
+      .ref-field { margin: 10px 0; font-size: 13px; line-height: 1.5; }
+      .ref-field strong { display: block; margin-bottom: 2px; }
+      .ref-text { border-bottom: 1px dotted #444; min-height: 24px; white-space: pre-wrap; padding-bottom: 4px; }
+    `,
+    bodyHtml,
+  });
+  if (!ok) {
     window.alert('Please allow pop-ups to print this official hospital form.');
-    return;
   }
-  win.document.write(`
-    <!doctype html>
-    <html>
-      <head>
-        <title>${title}</title>
-        <style>
-          @page { size: A4 portrait; margin: 11mm; }
-          body { font-family: 'Times New Roman', Georgia, serif; color: #111; margin: 0; padding: 0; }
-          .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; border-bottom: 2px solid #222; padding-bottom: 6px; }
-          .header img { width: 62px; height: 62px; object-fit: contain; }
-          .header-center { text-align: center; flex: 1; padding: 0 10px; }
-          .hosp-name { font-size: 19px; font-weight: 700; letter-spacing: 0.4px; }
-          .hosp-addr { font-size: 12.5px; margin-top: 2px; }
-          .sheet-title { font-size: 18px; font-weight: 700; letter-spacing: 1px; margin-top: 5px; text-decoration: underline; }
-          .meta-row { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 12.5px; margin: 8px 0; }
-          .meta-row span.val { border-bottom: 1px dotted #333; padding: 0 8px; font-weight: 700; }
-          table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
-          th, td { border: 1px solid #222; padding: 4px 5px; text-align: center; height: 21px; }
-          th { background: #f3f4f6; font-weight: 700; font-size: 11.5px; }
-          .footer { margin-top: 10px; display: flex; justify-content: space-between; font-size: 12px; font-style: italic; }
-          .ref-box { border: 1px solid #222; padding: 6px 10px; margin: 10px 0; display: flex; justify-content: space-between; font-size: 13px; }
-          .ref-field { margin: 10px 0; font-size: 13px; line-height: 1.5; }
-          .ref-field strong { display: block; margin-bottom: 2px; }
-          .ref-text { border-bottom: 1px dotted #444; min-height: 24px; white-space: pre-wrap; padding-bottom: 4px; }
-        </style>
-      </head>
-      <body>
-        ${bodyHtml}
-        <script>window.onload = function() { setTimeout(function() { window.print(); }, 250); };</script>
-      </body>
-    </html>
-  `);
-  win.document.close();
 }
 
 function hospitalHeaderHtml(title: string, subtitle = 'No. 20 Ogurugu Road Nsukka, Enugu State, Nigeria') {

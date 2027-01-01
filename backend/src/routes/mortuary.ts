@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 
 import { logAudit } from '../utils/auditHelper.js';
+import { authMiddleware } from '../middleware/auth.js';
 import { invoices, billChargeMasterService } from './billing.js';
 import { isHardResetActive } from '../utils/resetState.js';
 
@@ -1549,5 +1550,450 @@ export function resetMortuaryMemoryState() {
 if (isHardResetActive()) {
   resetMortuaryMemoryState();
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ⚖️ OFFICIAL DEATH CERTIFICATES REGISTRY (WHO MCCD — Doctor Certification → Records/Admin Issuance)
+// ─────────────────────────────────────────────────────────────────────────────
+let deathCertTableReady = false;
+async function ensureDeathCertificateTable() {
+  if (deathCertTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS death_certificates_registry (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT UNIQUE NOT NULL,
+      certificate_number TEXT UNIQUE,
+      deceased_name TEXT NOT NULL,
+      mrn TEXT,
+      sex TEXT,
+      age_label TEXT,
+      occupation TEXT,
+      residential_address TEXT,
+      nok_name TEXT,
+      nok_relationship TEXT,
+      date_of_admission TEXT,
+      date_of_death TEXT NOT NULL,
+      time_of_death TEXT NOT NULL,
+      place_of_death TEXT NOT NULL,
+      immediate_cause TEXT,
+      immediate_interval TEXT,
+      antecedent_cause TEXT,
+      antecedent_interval TEXT,
+      underlying_cause TEXT,
+      underlying_interval TEXT,
+      other_conditions TEXT,
+      manner_of_death TEXT NOT NULL DEFAULT 'NATURAL',
+      certified_by_doctor_name TEXT,
+      certified_by_designation TEXT,
+      certified_by_mdcn TEXT,
+      certified_by_id TEXT,
+      certified_at TIMESTAMPTZ,
+      status TEXT NOT NULL DEFAULT 'PENDING_DOCTOR_CERTIFICATION',
+      fee_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+      fee_status TEXT NOT NULL DEFAULT 'EXEMPT',
+      issuing_officer_name TEXT,
+      date_issued TEXT,
+      print_count INTEGER NOT NULL DEFAULT 0,
+      last_printed_at TIMESTAMPTZ,
+      last_printed_by TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  deathCertTableReady = true;
+}
+
+async function getCertificateFee(code: 'BIRTH-CERT-FEE' | 'DEATH-CERT-FEE'): Promise<number> {
+  try {
+    const svc = await prisma.consultationService.findFirst({ where: { code, isActive: true } });
+    return svc ? Number(svc.price || 0) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function isDoctorOrAdminRole(user: any): boolean {
+  const roleStr = `${user?.role || ''} ${user?.designation || ''} ${(user?.roles || []).join(' ')}`.toLowerCase();
+  return (
+    roleStr.includes('doctor') ||
+    roleStr.includes('physician') ||
+    roleStr.includes('surgeon') ||
+    roleStr.includes('consultant') ||
+    roleStr.includes('medical officer') ||
+    roleStr.includes('medical director') ||
+    roleStr.includes('super') ||
+    roleStr.includes('admin')
+  );
+}
+
+// GET /mortuary/death-certificates — List all deceased patients & WHO MCCD certification/issuance status
+router.get('/death-certificates', authMiddleware, async (_req: any, res: Response, next) => {
+  try {
+    await ensureDeathCertificateTable();
+    const configuredFeeNgn = await getCertificateFee('DEATH-CERT-FEE');
+
+    const [deceasedPatients, registryRows] = await Promise.all([
+      prisma.patient.findMany({
+        where: {
+          OR: [
+            { status: 'DECEASED' },
+            { admissions: { some: { clinicalCondition: 'DECEASED' } } },
+          ],
+        },
+        include: {
+          addresses: { take: 1 },
+          admissions: {
+            include: { bed: { include: { ward: true } } },
+            orderBy: { admittedAt: 'desc' },
+            take: 1,
+          },
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 250,
+      }),
+      prisma.$queryRawUnsafe(`SELECT * FROM death_certificates_registry ORDER BY updated_at DESC`) as Promise<any[]>,
+    ]);
+
+    const regByPatId = new Map<string, any>();
+    for (const r of registryRows) {
+      regByPatId.set(r.patient_id, r);
+    }
+
+    const rows = deceasedPatients.map(pat => {
+      const reg = regByPatId.get(pat.id);
+      const latestAdm = pat.admissions?.[0];
+      const fullName = `${pat.firstName} ${pat.lastName}`.trim();
+      const ageYears = pat.birthDate
+        ? Math.max(0, Math.floor((Date.now() - new Date(pat.birthDate).getTime()) / (365.25 * 24 * 60 * 60 * 1000)))
+        : null;
+      const defaultAddr = pat.addresses?.[0]
+        ? [pat.addresses[0].line, pat.addresses[0].city, pat.addresses[0].state].filter(Boolean).join(', ')
+        : pat.nokAddress || '';
+      const defaultPlace = latestAdm?.bed?.ward?.name
+        ? `${latestAdm.bed.ward.name}${latestAdm.bed.number ? ` (Bed ${latestAdm.bed.number})` : ''}`
+        : 'Faith Foundation Mission Hospital, Nsukka';
+      const deathDt = latestAdm?.dischargedAt ? new Date(latestAdm.dischargedAt) : new Date(pat.updatedAt);
+
+      return {
+        id: reg?.id || pat.id,
+        patientId: pat.id,
+        certificateNumber: reg?.certificate_number || null,
+        status: reg?.status || 'PENDING_DOCTOR_CERTIFICATION',
+        deceasedName: reg?.deceased_name || fullName,
+        mrn: reg?.mrn || pat.patientNumber,
+        sex: reg?.sex || pat.gender || '',
+        ageLabel: reg?.age_label || (ageYears != null ? `${ageYears} yrs` : 'N/A'),
+        occupation: reg?.occupation || pat.occupation || '',
+        residentialAddress: reg?.residential_address || defaultAddr,
+        nokName: reg?.nok_name || pat.nokName || '',
+        nokRelationship: reg?.nok_relationship || pat.nokRelationship || '',
+        dateOfAdmission: reg?.date_of_admission || (latestAdm?.admittedAt ? new Date(latestAdm.admittedAt).toLocaleDateString('en-GB') : ''),
+        dateOfDeath: reg?.date_of_death || deathDt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        timeOfDeath: reg?.time_of_death || deathDt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        placeOfDeath: reg?.place_of_death || defaultPlace,
+        immediateCause: reg?.immediate_cause || '',
+        immediateInterval: reg?.immediate_interval || '',
+        antecedentCause: reg?.antecedent_cause || '',
+        antecedentInterval: reg?.antecedent_interval || '',
+        underlyingCause: reg?.underlying_cause || '',
+        underlyingInterval: reg?.underlying_interval || '',
+        otherConditions: reg?.other_conditions || '',
+        mannerOfDeath: reg?.manner_of_death || 'NATURAL',
+        certifiedByDoctorName: reg?.certified_by_doctor_name || null,
+        certifiedByDesignation: reg?.certified_by_designation || null,
+        certifiedByMdcn: reg?.certified_by_mdcn || null,
+        certifiedAt: reg?.certified_at || null,
+        feeAmount: configuredFeeNgn,
+        feeStatus: configuredFeeNgn === 0 ? 'EXEMPT' : (reg?.fee_status || 'UNPAID'),
+        issuingOfficerName: reg?.issuing_officer_name || null,
+        dateIssued: reg?.date_issued || null,
+        printCount: Number(reg?.print_count || 0),
+        lastPrintedAt: reg?.last_printed_at || null,
+      };
+    });
+
+    res.json({
+      success: true,
+      data: rows,
+      configuredFeeNgn,
+      summary: {
+        totalDeceased: rows.length,
+        pendingDoctorCertification: rows.filter(r => r.status === 'PENDING_DOCTOR_CERTIFICATION').length,
+        certifiedReady: rows.filter(r => r.status === 'CERTIFIED_READY').length,
+        issuedCount: rows.filter(r => r.status === 'ISSUED').length,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /mortuary/death-certificates/certify — Step 1: Doctor-ONLY Medical Certification of Cause of Death (WHO MCCD)
+router.post('/death-certificates/certify', authMiddleware, async (req: any, res: Response, next) => {
+  try {
+    await ensureDeathCertificateTable();
+
+    if (!isDoctorOrAdminRole(req.user)) {
+      return res.status(403).json({
+        message: 'Forbidden: Only a licensed Medical Doctor (or Medical Director / Admin) can certify the Medical Cause of Death.',
+      });
+    }
+
+    const {
+      patientId,
+      deceasedName,
+      mrn,
+      sex,
+      ageLabel,
+      occupation,
+      residentialAddress,
+      nokName,
+      nokRelationship,
+      dateOfAdmission,
+      dateOfDeath,
+      timeOfDeath,
+      placeOfDeath,
+      immediateCause,
+      immediateInterval,
+      antecedentCause,
+      antecedentInterval,
+      underlyingCause,
+      underlyingInterval,
+      otherConditions,
+      mannerOfDeath = 'NATURAL',
+      certifiedByMdcn,
+    } = req.body || {};
+
+    if (!patientId || !immediateCause?.trim() || !dateOfDeath?.trim() || !timeOfDeath?.trim()) {
+      return res.status(400).json({
+        message: 'Patient ID, Date of Death, Time of Death, and Immediate Cause of Death (Part Ia) are required.',
+      });
+    }
+
+    const staffRec = req.user?.staffId
+      ? await prisma.staff.findUnique({ where: { id: req.user.staffId } }).catch(() => null)
+      : await prisma.staff.findFirst({ where: { userId: req.user?.id } }).catch(() => null);
+
+    const doctorName = staffRec
+      ? `Dr. ${staffRec.firstName} ${staffRec.lastName}`.trim()
+      : `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'Medical Officer';
+    const doctorDesignation = staffRec?.designation || req.user?.designation || 'Medical Officer';
+    const mdcnNo = String(certifiedByMdcn || '').trim() || staffRec?.employeeId || '';
+
+    const existingRows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM death_certificates_registry WHERE patient_id = $1 LIMIT 1`,
+      patientId
+    )) as any[];
+    const existing = existingRows[0] || null;
+    const id = existing?.id || `dc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nextStatus = existing?.status === 'ISSUED' ? 'ISSUED' : 'CERTIFIED_READY';
+    const configuredFeeNgn = await getCertificateFee('DEATH-CERT-FEE');
+
+    if (existing) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE death_certificates_registry
+         SET deceased_name=$1, mrn=$2, sex=$3, age_label=$4, occupation=$5, residential_address=$6,
+             nok_name=$7, nok_relationship=$8, date_of_admission=$9, date_of_death=$10, time_of_death=$11,
+             place_of_death=$12, immediate_cause=$13, immediate_interval=$14, antecedent_cause=$15,
+             antecedent_interval=$16, underlying_cause=$17, underlying_interval=$18, other_conditions=$19,
+             manner_of_death=$20, certified_by_doctor_name=$21, certified_by_designation=$22,
+             certified_by_mdcn=$23, certified_by_id=$24, certified_at=NOW(), status=$25, updated_at=NOW()
+         WHERE id=$26`,
+        deceasedName || existing.deceased_name,
+        mrn || existing.mrn || '',
+        sex || existing.sex || '',
+        ageLabel || existing.age_label || '',
+        occupation || '',
+        residentialAddress || '',
+        nokName || '',
+        nokRelationship || '',
+        dateOfAdmission || '',
+        dateOfDeath.trim(),
+        timeOfDeath.trim(),
+        placeOfDeath?.trim() || 'Faith Foundation Mission Hospital, Nsukka',
+        immediateCause.trim(),
+        immediateInterval?.trim() || '',
+        antecedentCause?.trim() || '',
+        antecedentInterval?.trim() || '',
+        underlyingCause?.trim() || '',
+        underlyingInterval?.trim() || '',
+        otherConditions?.trim() || '',
+        mannerOfDeath,
+        doctorName,
+        doctorDesignation,
+        mdcnNo,
+        req.user?.staffId || req.user?.id || null,
+        nextStatus,
+        id
+      );
+    } else {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO death_certificates_registry (
+          id, patient_id, deceased_name, mrn, sex, age_label, occupation, residential_address,
+          nok_name, nok_relationship, date_of_admission, date_of_death, time_of_death, place_of_death,
+          immediate_cause, immediate_interval, antecedent_cause, antecedent_interval, underlying_cause,
+          underlying_interval, other_conditions, manner_of_death, certified_by_doctor_name,
+          certified_by_designation, certified_by_mdcn, certified_by_id, certified_at, status,
+          fee_amount, fee_status
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NOW(),$27,$28,$29)`,
+        id,
+        patientId,
+        deceasedName || 'Deceased Patient',
+        mrn || '',
+        sex || '',
+        ageLabel || '',
+        occupation || '',
+        residentialAddress || '',
+        nokName || '',
+        nokRelationship || '',
+        dateOfAdmission || '',
+        dateOfDeath.trim(),
+        timeOfDeath.trim(),
+        placeOfDeath?.trim() || 'Faith Foundation Mission Hospital, Nsukka',
+        immediateCause.trim(),
+        immediateInterval?.trim() || '',
+        antecedentCause?.trim() || '',
+        antecedentInterval?.trim() || '',
+        underlyingCause?.trim() || '',
+        underlyingInterval?.trim() || '',
+        otherConditions?.trim() || '',
+        mannerOfDeath,
+        doctorName,
+        doctorDesignation,
+        mdcnNo,
+        req.user?.staffId || req.user?.id || null,
+        nextStatus,
+        configuredFeeNgn,
+        configuredFeeNgn === 0 ? 'EXEMPT' : 'UNPAID'
+      );
+    }
+
+    await logAudit({
+      userId: req.user?.id,
+      action: 'mortuary.death_certificate_certified',
+      resourceType: 'DeathCertificate',
+      resourceId: id,
+      changes: {
+        patientId,
+        deceasedName,
+        immediateCause: immediateCause.trim(),
+        mannerOfDeath,
+        certifiedBy: `${doctorName} (${doctorDesignation})`,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: `Medical Cause of Death certified by ${doctorName}. Ready for official issuance & printing.`,
+      data: { id, patientId, status: nextStatus, certifiedByDoctorName: doctorName, certifiedByDesignation: doctorDesignation },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /mortuary/death-certificates/issue — Step 2: Records/Admin/Mortuary Official Issuance & Reprint Audit
+router.post('/death-certificates/issue', authMiddleware, async (req: any, res: Response, next) => {
+  try {
+    await ensureDeathCertificateTable();
+    const { patientId, issuingOfficerName, feeWaived } = req.body || {};
+    if (!patientId) {
+      return res.status(400).json({ message: 'patientId is required.' });
+    }
+
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM death_certificates_registry WHERE patient_id = $1 LIMIT 1`,
+      patientId
+    )) as any[];
+    const existing = rows[0];
+    if (!existing || !existing.certified_by_doctor_name || !existing.immediate_cause) {
+      return res.status(400).json({
+        message: 'A licensed Medical Doctor must certify the Cause of Death before the Death Certificate can be issued.',
+      });
+    }
+
+    const configuredFeeNgn = await getCertificateFee('DEATH-CERT-FEE');
+    const feeCleared = configuredFeeNgn <= 0 || Boolean(feeWaived) || existing.fee_status === 'PAID' || existing.fee_status === 'EXEMPT';
+    if (!feeCleared) {
+      // Auto-bill if configured > ₦0 and not yet paid/waived
+      let billRes: any = null;
+      try {
+        billRes = billChargeMasterService({
+          patientId,
+          patientName: existing.deceased_name,
+          serviceCode: 'DEATH-CERT-FEE',
+          notes: `Official Medical Death Certificate (MCCD) — ${existing.deceased_name}`,
+          userId: req.user?.id,
+        });
+      } catch {
+        billRes = null;
+      }
+      return res.status(402).json({
+        message: `Official Death Certificate fee of ₦${configuredFeeNgn.toLocaleString()} is configured in Charge Master. Please settle at Cashier (or waive as Admin) before printing.`,
+        feeAmount: configuredFeeNgn,
+        invoice: billRes,
+      });
+    }
+
+    const year = new Date().getFullYear();
+    let certificateNumber = existing.certificate_number;
+    if (!certificateNumber) {
+      const cntRes = (await prisma.$queryRawUnsafe(
+        `SELECT COUNT(*)::int AS cnt FROM death_certificates_registry WHERE certificate_number IS NOT NULL`
+      )) as any[];
+      const nextSeq = (Number(cntRes?.[0]?.cnt || 0) + 1).toString().padStart(4, '0');
+      certificateNumber = `FFH-DC-${year}-${nextSeq}`;
+    }
+
+    const officerName =
+      String(issuingOfficerName || '').trim() ||
+      `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() ||
+      req.user?.username ||
+      'Records Officer';
+    const nextPrintCount = Number(existing.print_count || 0) + 1;
+    const dateIssued =
+      existing.date_issued ||
+      new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE death_certificates_registry
+       SET certificate_number=$1, status='ISSUED', issuing_officer_name=$2, date_issued=$3,
+           fee_status=$4, print_count=$5, last_printed_at=NOW(), last_printed_by=$2, updated_at=NOW()
+       WHERE id=$6`,
+      certificateNumber,
+      officerName,
+      dateIssued,
+      configuredFeeNgn <= 0 ? 'EXEMPT' : (feeWaived ? 'WAIVED' : 'PAID'),
+      nextPrintCount,
+      existing.id
+    );
+
+    await logAudit({
+      userId: req.user?.id,
+      action: nextPrintCount > 1 ? 'mortuary.death_certificate_reprinted' : 'mortuary.death_certificate_issued',
+      resourceType: 'DeathCertificate',
+      resourceId: existing.id,
+      changes: {
+        certificateNumber,
+        deceasedName: existing.deceased_name,
+        issuingOfficerName: officerName,
+        printCount: nextPrintCount,
+      },
+    });
+
+    res.json({
+      success: true,
+      data: {
+        ...existing,
+        certificateNumber,
+        status: 'ISSUED',
+        issuingOfficerName: officerName,
+        dateIssued,
+        printCount: nextPrintCount,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 export default router;

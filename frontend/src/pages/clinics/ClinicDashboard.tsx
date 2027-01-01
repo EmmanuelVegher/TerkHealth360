@@ -7,6 +7,7 @@ import { Search, ArrowBack, ChevronRight, SwapHoriz } from '@mui/icons-material'
 import { AreaChart, Area, XAxis, YAxis, Tooltip as RTooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar, PieChart, Pie, Cell } from 'recharts';
 import { api } from '../../services/api';
 import { PROGRAM_ICONS, gradient, glass, fmtDate } from './clinicTheme';
+import { ImmunizationChildRegistryPanel } from '../../components/ImmunizationChildRegistryPanel';
 
 const TONES: Record<string, string> = { success: '#059669', danger: '#e11d48', warning: '#d97706' };
 const PALETTE = ['#6366f1', '#ec4899', '#14b8a6', '#f59e0b', '#3b82f6', '#8b5cf6', '#ef4444', '#22c55e'];
@@ -20,9 +21,16 @@ const ClinicDashboard: React.FC = () => {
   const [patients, setPatients] = useState<any[]>([]);
   const [loadingP, setLoadingP] = useState(true);
 
+  const loadDashboard = () => {
+    setError('');
+    api.get(`/disease-clinics/${program}/dashboard`)
+      .then((r) => setData(r.data.data))
+      .catch((e) => setError(e?.response?.data?.message || 'Failed to load clinic'));
+  };
+
   useEffect(() => {
-    setData(null); setError('');
-    api.get(`/disease-clinics/${program}/dashboard`).then((r) => setData(r.data.data)).catch((e) => setError(e?.response?.data?.message || 'Failed to load clinic'));
+    setData(null);
+    loadDashboard();
   }, [program]);
 
   useEffect(() => {
@@ -34,9 +42,17 @@ const ClinicDashboard: React.FC = () => {
     return () => clearTimeout(t);
   }, [program, term]);
 
-  const color = data?.program?.color || '#6366f1';
+  const color = data?.program?.color || (program === 'immunization' ? '#2563eb' : '#6366f1');
 
-  if (error) return <Box p={4}><Typography color="error">{error}</Typography><Button onClick={() => nav('/clinics')}>Back to clinics</Button></Box>;
+  if (error && program !== 'immunization') {
+    return (
+      <Box p={4}>
+        <Typography color="error" fontWeight={700} mb={1}>{error}</Typography>
+        <Button variant="outlined" onClick={() => { setError(''); api.get(`/disease-clinics/${program}/dashboard`).then((r) => setData(r.data.data)).catch((e) => setError(e?.response?.data?.message || 'Failed to load clinic')); }} sx={{ mr: 1 }}>Retry</Button>
+        <Button onClick={() => nav('/clinics')}>Back to clinics</Button>
+      </Box>
+    );
+  }
 
   return (
     <Box sx={{ p: { xs: 2, md: 4 }, minHeight: '100%', background: 'linear-gradient(160deg,#f8fafc,#eef2ff 60%,#fdf2f8)' }}>
@@ -52,6 +68,17 @@ const ClinicDashboard: React.FC = () => {
           {data && <Chip label={data.program.standards} sx={{ bgcolor: 'rgba(255,255,255,0.22)', color: '#fff', fontWeight: 700 }} />}
         </Box>
       </Box>
+
+      {program === 'immunization' && (
+        <ImmunizationChildRegistryPanel
+          onChildRegistered={() => {
+            loadDashboard();
+            api.get(`/disease-clinics/${program}/patients`, { params: { search: term } })
+              .then((r) => setPatients(r.data.data || []))
+              .catch(() => {});
+          }}
+        />
+      )}
 
       <Grid container spacing={2} sx={{ mb: 3 }}>
         {(data ? data.kpis : Array.from({ length: 6 })).map((k: any, i: number) => (
@@ -70,18 +97,20 @@ const ClinicDashboard: React.FC = () => {
       <Grid container spacing={3} sx={{ mb: 3 }}>
         <Grid item xs={12} lg={7}>
           <Box sx={{ ...glass, p: 3, height: 320 }}>
-            <Typography fontWeight={700} mb={1}>Encounters & patients — last 12 months</Typography>
+            <Typography fontWeight={700} mb={1}>
+              {program === 'immunization' ? 'Vaccine doses & children — last 12 months' : 'Encounters & patients — last 12 months'}
+            </Typography>
             {data?.trend?.length ? (
               <ResponsiveContainer width="100%" height="90%">
                 <AreaChart data={data.trend}>
                   <defs><linearGradient id="tr" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={color} stopOpacity={0.5} /><stop offset="100%" stopColor={color} stopOpacity={0} /></linearGradient></defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="month" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><RTooltip />
-                  <Area type="monotone" dataKey="encounters" stroke={color} strokeWidth={3} fill="url(#tr)" />
-                  <Area type="monotone" dataKey="patients" stroke="#0ea5e9" strokeWidth={2} fill="none" />
+                  <XAxis dataKey="month" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} allowDecimals={false} /><RTooltip />
+                  <Area type="monotone" dataKey="encounters" name={program === 'immunization' ? 'Doses given' : 'Encounters'} stroke={color} strokeWidth={3} fill="url(#tr)" />
+                  <Area type="monotone" dataKey="patients" name={program === 'immunization' ? 'Children' : 'Patients'} stroke="#0ea5e9" strokeWidth={2} fill="none" />
                 </AreaChart>
               </ResponsiveContainer>
-            ) : <Empty text="No encounters recorded yet. Open a patient and fill the first form." />}
+            ) : <Empty text={program === 'immunization' ? 'No vaccine doses recorded yet. Open a child card and tick vaccines given.' : 'No encounters recorded yet. Open a patient and fill the first form.'} />}
           </Box>
         </Grid>
         <Grid item xs={12} lg={5}>
@@ -100,15 +129,15 @@ const ClinicDashboard: React.FC = () => {
         </Grid>
         <Grid item xs={12} lg={7}>
           <Box sx={{ ...glass, p: 3, height: 320 }}>
-            <Typography fontWeight={700} mb={1}>Most used forms</Typography>
+            <Typography fontWeight={700} mb={1}>{data?.barChartTitle || (program === 'immunization' ? 'Antigens administered' : 'Most used forms')}</Typography>
             {data?.topForms?.length ? (
               <ResponsiveContainer width="100%" height="90%">
                 <BarChart data={data.topForms} layout="vertical" margin={{ left: 40 }}>
-                  <XAxis type="number" tick={{ fontSize: 11 }} /><YAxis type="category" dataKey="name" width={170} tick={{ fontSize: 10 }} /><RTooltip />
-                  <Bar dataKey="value" fill={color} radius={[0, 8, 8, 0]} />
+                  <XAxis type="number" tick={{ fontSize: 11 }} allowDecimals={false} /><YAxis type="category" dataKey="name" width={170} tick={{ fontSize: 10 }} /><RTooltip />
+                  <Bar dataKey="value" name={program === 'immunization' ? 'Doses' : 'Count'} fill={color} radius={[0, 8, 8, 0]} />
                 </BarChart>
               </ResponsiveContainer>
-            ) : <Empty text="No forms filled yet" />}
+            ) : <Empty text={program === 'immunization' ? 'No vaccine antigens administered yet' : 'No forms filled yet'} />}
           </Box>
         </Grid>
         <Grid item xs={12} lg={5}>

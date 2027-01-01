@@ -27,6 +27,7 @@ import {
 } from '@mui/icons-material';
 import { NairaIcon, NairaCircleIcon } from '../components/NairaIcon';
 import { api } from '../services/api';
+import { CashierDrugReturnsPanel } from '../components/CashierDrugReturnsPanel';
 import { useLiveDataRefresh } from '../utils/liveDataEvents';
 import { useSnackbar } from 'notistack';
 import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
@@ -390,6 +391,24 @@ const Billing = () => {
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
+  const [emergencyCreditBanner, setEmergencyCreditBanner] = useState<any>(null);
+
+  useEffect(() => {
+    if (!paymentDialogOpen || !selectedInvoice?.patientId) {
+      setEmergencyCreditBanner(null);
+      return;
+    }
+    api
+      .get(`/emergency/credit-status/${selectedInvoice.patientId}`)
+      .then((res) => {
+        if (res.data?.data?.isEmergencyActive) {
+          setEmergencyCreditBanner(res.data.data);
+        } else {
+          setEmergencyCreditBanner(null);
+        }
+      })
+      .catch(() => setEmergencyCreditBanner(null));
+  }, [paymentDialogOpen, selectedInvoice?.patientId]);
   const [chargeItemDialogOpen, setChargeItemDialogOpen] = useState(false);
 
   // Live Data Dictionary search when adding Laboratory, Pharmacy, or Radiology services in Charge Master
@@ -2144,6 +2163,7 @@ const Billing = () => {
         {/* ── 15.1.3 Refunds & Reversals ── */}
         {billingSubTab === 2 && (
           <Box>
+            <CashierDrugReturnsPanel />
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
               <Typography variant="h6" sx={{ fontWeight: 800, color: PRIMARY }}>Refunds, Reversals & Billing Adjustments</Typography>
               <Button variant="outlined" color="warning" startIcon={<Cancel />} onClick={() => { setSelectedInvoice(null); setRefundForm({ paymentId: '', amount: '', reason: '', refundMethod: 'CASH' }); setRefundDialogOpen(true); }}>New Refund Request</Button>
@@ -5393,6 +5413,26 @@ const Billing = () => {
                 Invoice: <strong>{selectedInvoice.invoiceNo}</strong> · Patient: <strong>{selectedInvoice.patientName}</strong>
                 <br />Outstanding: <strong>{formatNGN(selectedInvoice.outstanding)}</strong>
               </Alert>
+
+              {/* Live 24-Hour / ₦50,000 Emergency Stabilization Credit Shield Banner for Cashier */}
+              {emergencyCreditBanner?.isEmergencyActive && (
+                <Alert
+                  severity={!emergencyCreditBanner.shieldActive ? 'error' : emergencyCreditBanner.status === 'WARNING_80' ? 'warning' : 'success'}
+                  sx={{ mb: 2, borderRadius: 2 }}
+                >
+                  <Typography variant="caption" fontWeight={900} display="block">
+                    {!emergencyCreditBanner.shieldActive ? '🔒' : '🛡️'} {emergencyCreditBanner.statusLabel}
+                  </Typography>
+                  <Typography variant="caption" display="block">
+                    Unpaid Emergency Balance: <strong>{formatNGN(emergencyCreditBanner.unpaidEmergencyAmount || 0)}</strong> / Cap: <strong>{formatNGN(emergencyCreditBanner.creditLimitNgn || 50000)}</strong>
+                    {emergencyCreditBanner.status === 'CAP_REACHED'
+                      ? ' — Accepting a part-payment that reduces unpaid balance below the cap will immediately re-open the 24h emergency shield.'
+                      : emergencyCreditBanner.status === 'WINDOW_EXPIRED'
+                      ? ' — 24h stabilization window expired; Pay-As-You-Go settlement applies.'
+                      : ' — Deferred emergency billing active; full or partial payment can be collected and receipted now.'}
+                  </Typography>
+                </Alert>
+              )}
 
               {/* Real-Time Patient Insurance / HMO Coverage Banner for Cashier */}
               {checkingCoverage && <LinearProgress sx={{ borderRadius: 1, mb: 1.5 }} />}

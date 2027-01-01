@@ -637,12 +637,14 @@ router.put('/charge-master/:id', async (req: Request, res: Response) => {
       const updatedPharm = await prisma.pharmacyInventoryItem.update({
         where: { id: dbPharm.id },
         data: {
-          ...(name !== undefined ? { genericName: name } : {}),
+          ...(name !== undefined ? { genericName: name, brandName: name } : {}),
           ...(basePrice !== undefined ? { price: Number(basePrice) } : {}),
           ...(unit !== undefined ? { unitOfMeasure: unit } : {}),
           ...(unitsPerPackVal !== undefined ? { unitsPerPack: unitsPerPackVal } : {}),
           ...(allowSplitVal !== undefined ? { allowSplitDispensing: allowSplitVal } : {}),
           ...(req.body?.baseDispensingUnit !== undefined ? { baseDispensingUnit: String(req.body.baseDispensingUnit) } : {}),
+          ...(req.body?.dosageForm !== undefined ? { dosageForm: String(req.body.dosageForm) } : {}),
+          ...(req.body?.strength !== undefined ? { strength: String(req.body.strength) } : {}),
           ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
         },
       });

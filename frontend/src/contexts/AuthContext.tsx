@@ -15,6 +15,9 @@ interface User {
   twoFactorType: 'EMAIL' | 'TOTP' | 'NONE';
   profilePicture: string | null;
   designation?: string;
+  unitLeadershipRole?: string;
+  isRotational?: boolean;
+  additionalDepartments?: string[];
   staffId: string;
 }
 

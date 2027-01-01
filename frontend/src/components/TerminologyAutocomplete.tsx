@@ -14,6 +14,77 @@ export interface TerminologyConceptOption {
   isOfflineFallback?: boolean;
 }
 
+/**
+ * Auto-resolves a free-text diagnosis or presenting complaint against the ICD-10/ICD-11 Data Dictionary
+ * so transfers, referrals, and discharge diagnoses save with canonical codes for interoperability.
+ * Falls back to the cleaned free-text if no dictionary match is found.
+ */
+export async function resolveDiagnosisFromDictionary(rawText?: string | null): Promise<string> {
+  const cleaned = String(rawText || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  // Already has a canonical code like [R10.0] or B50.9 — ...
+  if (/\[[A-Z0-9]{2,8}(\.[A-Z0-9]+)?\]/.test(cleaned) || /^[A-Z][0-9]{2}(\.[0-9A-Z]+)?\s*[—–-]/.test(cleaned)) {
+    return cleaned;
+  }
+
+  // Build candidate search queries (full text + key clinical phrases)
+  const lower = cleaned.toLowerCase();
+  const candidates: string[] = [cleaned];
+  const keywordHints: Array<[RegExp, string]> = [
+    [/lower\s+abdom|abdom.*pain|acute\s+abdom/, 'Abdominal pain'],
+    [/appendic/, 'Acute appendicitis'],
+    [/malaria/, 'Malaria'],
+    [/typhoid|enteric/, 'Typhoid fever'],
+    [/hypertens|high\s+bp/, 'Essential hypertension'],
+    [/diabet/, 'Type 2 diabetes mellitus'],
+    [/pneumon|chest\s+infect/, 'Pneumonia'],
+    [/asthma|wheez/, 'Asthma'],
+    [/sickle\s+cell|vaso.?occlusive/, 'Sickle-cell'],
+    [/pre.?eclamp|eclamp/, 'Pre-eclampsia'],
+    [/fractur|trauma|rta/, 'Fracture'],
+    [/gastroenter|diarrh|vomit/, 'Gastroenteritis'],
+    [/sepsis|septic/, 'Sepsis'],
+    [/anaemi|anemi/, 'Anaemia'],
+    [/uti|urinary\s+tract/, 'Urinary tract infection'],
+    [/meningit/, 'Meningitis'],
+    [/stroke|cva/, 'Stroke'],
+    [/fever|pyrexia/, 'Fever'],
+  ];
+  for (const [rx, term] of keywordHints) {
+    if (rx.test(lower) && !candidates.includes(term)) {
+      candidates.push(term);
+    }
+  }
+
+  for (const q of candidates.slice(0, 3)) {
+    try {
+      const res = await api.get('/terminology/search', {
+        params: { query: q, system: 'ICD10', limit: 5 },
+      });
+      const list = Array.isArray(res.data?.results) ? res.data.results : (Array.isArray(res.data) ? res.data : []);
+      if (list.length > 0 && list[0]?.code && list[0]?.display) {
+        return `${list[0].display} [${list[0].code}]`;
+      }
+    } catch {
+      // Fall through to offline dictionary
+    }
+  }
+
+  // Fallback check against built-in offline ICD-10/ICD-11 dictionary
+  const diagDict = BUILTIN_OFFLINE_DICTIONARY.filter((d) => d.category === 'DIAGNOSIS');
+  for (const q of candidates) {
+    const ql = q.toLowerCase();
+    const hit = diagDict.find(
+      (d) => d.display.toLowerCase().includes(ql) || ql.includes(d.display.toLowerCase().split(',')[0])
+    );
+    if (hit) {
+      return `${hit.display} [${hit.code}]`;
+    }
+  }
+
+  return cleaned;
+}
+
 interface TerminologyAutocompleteProps {
   system: 'ICD10' | 'ICD11' | 'LOINC' | 'RXNORM' | 'ATC' | 'CPT' | 'ISBT128' | 'SNOMED' | 'ALL';
   label: string;

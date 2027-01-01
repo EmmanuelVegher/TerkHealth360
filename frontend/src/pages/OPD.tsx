@@ -32,6 +32,7 @@ import { useNavigate } from 'react-router-dom';
 import { QuickAppointmentModal } from '../components/QuickAppointmentModal';
 import { TerminologyAutocomplete } from '../components/TerminologyAutocomplete';
 import { PhysioReferralModal } from '../components/PhysioReferralModal';
+import { SpecialistReferralModal, SpecialistReferralPatient } from '../components/SpecialistReferralModal';
 import { EMRHistoryDialog } from '../components/EMRHistoryDialog';
 import { startOfflineVoiceSession, OfflineVoiceSession } from '../utils/offlineVoiceDictation';
 
@@ -262,6 +263,15 @@ const OPD = () => {
   const { enqueueSnackbar } = useSnackbar();
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const canDeclareDeceased = (() => {
+    const role = String(user?.role || '').toUpperCase();
+    const roles: string[] = Array.isArray(user?.roles) ? user.roles.map((r: any) => String(r).toUpperCase()) : [];
+    const desig = String(user?.designation || '').toLowerCase();
+    const isAdmin = role === 'SUPER_ADMIN' || role === 'ADMIN' || roles.includes('SUPER_ADMIN') || roles.includes('ADMIN') || desig.includes('admin');
+    const isDoctor = role === 'DOCTOR' || roles.includes('DOCTOR') || desig.includes('doctor') || desig.includes('physician') || desig.includes('consultant') || desig.includes('surgeon') || desig.includes('medical officer');
+    const isNurse = !isAdmin && !isDoctor && (role === 'NURSE' || roles.includes('NURSE') || desig.includes('nurse') || desig.includes('matron') || desig.includes('midwife'));
+    return !isNurse;
+  })();
   const userRole = ((user as any)?.role || '').toUpperCase();
   const isAdminOrSuperAdmin = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN';
 
@@ -297,6 +307,11 @@ const OPD = () => {
   // Physiotherapy Electronic Referral Modal state
   const [physioReferralOpen, setPhysioReferralOpen] = useState(false);
   const [physioReferralPatient, setPhysioReferralPatient] = useState<any | null>(null);
+
+  // Specialist Clinic Referral Modal & Queue Filter state
+  const [specialistReferralOpen, setSpecialistReferralOpen] = useState(false);
+  const [specialistReferralPatient, setSpecialistReferralPatient] = useState<SpecialistReferralPatient | null>(null);
+  const [clinicQueueFilter, setClinicQueueFilter] = useState<'ALL' | 'GENERAL_GP' | 'SPECIALIST'>('ALL');
 
   // Longitudinal EMR History Dialog Modal state
   const [emrHistoryDialogOpen, setEmrHistoryDialogOpen] = useState(false);
@@ -2224,8 +2239,13 @@ const OPD = () => {
 
       const s = enc.status?.toLowerCase();
       const isFinished = s === 'finished' || s === 'completed' || s === 'closed' || s === 'discharged' || s === 'cancelled';
-      if (statusFilter === 'active') return !isFinished;
-      if (statusFilter === 'finished') return isFinished;
+      if (statusFilter === 'active' && isFinished) return false;
+      if (statusFilter === 'finished' && !isFinished) return false;
+
+      const reasonTxt = String(enc.reasonCode?.[0]?.text || '');
+      const isSpecialistTagged = reasonTxt.includes('[SPECIALIST:');
+      if (clinicQueueFilter === 'SPECIALIST' && !isSpecialistTagged) return false;
+      if (clinicQueueFilter === 'GENERAL_GP' && isSpecialistTagged) return false;
       return true;
     }) || [];
 
@@ -2241,7 +2261,7 @@ const OPD = () => {
       if (!map.has(patKey)) map.set(patKey, enc);
     }
     return Array.from(map.values());
-  }, [encounters, search, statusFilter, doctorFilterMode, user]);
+  }, [encounters, search, statusFilter, doctorFilterMode, clinicQueueFilter, user]);
 
   const handleSaveSOAP = async () => {
     if (!selectedEncounter) {
@@ -2519,6 +2539,31 @@ const OPD = () => {
               </Button>
             </Stack>
 
+            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ bgcolor: '#f1f5f9', p: 0.4, borderRadius: 2 }}>
+              {[
+                { key: 'ALL', label: 'All Clinics' },
+                { key: 'GENERAL_GP', label: 'General GP' },
+                { key: 'SPECIALIST', label: '🏥 Specialist Clinics' },
+              ].map((cf) => (
+                <Button
+                  key={cf.key}
+                  size="small"
+                  variant={clinicQueueFilter === cf.key ? 'contained' : 'text'}
+                  onClick={() => setClinicQueueFilter(cf.key as any)}
+                  sx={{
+                    textTransform: 'none',
+                    fontWeight: 800,
+                    fontSize: '0.75rem',
+                    borderRadius: 1.5,
+                    bgcolor: clinicQueueFilter === cf.key ? '#4f46e5' : 'transparent',
+                    color: clinicQueueFilter === cf.key ? '#fff' : 'text.secondary',
+                  }}
+                >
+                  {cf.label}
+                </Button>
+              ))}
+            </Stack>
+
             <Chip
               label={`${activeEncounters.length} Patients Waiting`}
               color="primary"
@@ -2564,8 +2609,26 @@ const OPD = () => {
                   <TableCell sx={{ minWidth: 260, maxWidth: 340 }}>
                     {renderIcd10Pills(getIcd10(enc))}
                   </TableCell>
-                  <TableCell sx={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.82rem', color: 'text.primary' }}>
-                    {enc.reasonCode?.[0]?.text || 'General Ambulatory Consultation'}
+                  <TableCell sx={{ maxWidth: 260, fontSize: '0.82rem', color: 'text.primary' }}>
+                    {(() => {
+                      const raw = String(enc.reasonCode?.[0]?.text || 'General Ambulatory Consultation');
+                      const match = raw.match(/^\[SPECIALIST:\s*([^\]]+)\]\s*(.*)$/);
+                      if (match) {
+                        return (
+                          <Stack spacing={0.4}>
+                            <Chip
+                              label={`🏥 ${match[1]}`}
+                              size="small"
+                              sx={{ bgcolor: '#eef2ff', color: '#3730a3', border: '1px solid #c7d2fe', fontWeight: 800, fontSize: '0.68rem', alignSelf: 'flex-start', maxWidth: '100%' }}
+                            />
+                            <Typography variant="caption" noWrap sx={{ color: 'text.secondary', fontWeight: 600 }}>
+                              {match[2] || 'Scheduled Specialist Consultation'}
+                            </Typography>
+                          </Stack>
+                        );
+                      }
+                      return <Typography variant="body2" noWrap sx={{ fontSize: '0.82rem' }}>{raw}</Typography>;
+                    })()}
                   </TableCell>
                   <TableCell>
                     {isSentToInternalBanking(enc) ? (
@@ -2642,7 +2705,7 @@ const OPD = () => {
                         </Tooltip>
                         {(enc.status?.toLowerCase() === 'deceased' || !!localDeceasedIds[enc.id]) ? (
                           <Chip label="DECEASED" color="error" size="small" sx={{ fontWeight: 800, fontSize: '0.68rem' }} />
-                        ) : (
+                        ) : canDeclareDeceased ? (
                           <Tooltip title="Declare Outpatient Deceased & Transfer to Mortuary">
                             <Button
                               size="small"
@@ -2654,7 +2717,7 @@ const OPD = () => {
                               Mark Deceased
                             </Button>
                           </Tooltip>
-                        )}
+                        ) : null}
                         <Button
                           size="small"
                           variant="contained"
@@ -2912,8 +2975,8 @@ const OPD = () => {
                 Transfer Patient
               </Button>
 
-              {/* Declare Deceased Button */}
-              {selectedEncounter?.status?.toLowerCase() !== 'deceased' && (
+              {/* Declare Deceased Button (Excluded for Nursing roles) */}
+              {canDeclareDeceased && selectedEncounter?.status?.toLowerCase() !== 'deceased' && (
                 <Button
                   size="small"
                   variant="outlined"
@@ -3371,6 +3434,25 @@ const OPD = () => {
                         sx={{ py: 1.2, fontWeight: 800, borderRadius: 2, bgcolor: '#0284c7', '&:hover': { bgcolor: '#0369a1' } }}
                       >
                         🏃 Refer to Physiotherapy
+                      </Button>
+
+                      <Button
+                        variant="contained"
+                        onClick={() => {
+                          setSpecialistReferralPatient({
+                            id: selectedEncounter?.subject?.reference?.replace('Patient/', '') || (selectedEncounter as any)?.patient?.id || '',
+                            mrn: (selectedEncounter as any)?.patient?.patientNumber || (selectedEncounter as any)?.patient?.mrn || '',
+                            name: selectedEncounter?.subject?.display || `${(selectedEncounter as any)?.patient?.firstName || ''} ${(selectedEncounter as any)?.patient?.lastName || ''}`.trim(),
+                            diagnosis: soapAssessments?.join(', ') || lastSavedAssessment?.join(', ') || '',
+                            soapSummary: [soapSubjective, soapObjective, soapPlan].filter(Boolean).join('\n'),
+                            sourceUnit: 'OPD',
+                          });
+                          setSpecialistReferralOpen(true);
+                        }}
+                        startIcon={<EventNote />}
+                        sx={{ py: 1.2, fontWeight: 800, borderRadius: 2, bgcolor: '#1e3a8a', '&:hover': { bgcolor: '#1e40af' } }}
+                      >
+                        📅 Refer to Specialist Clinic
                       </Button>
 
                       <Button
@@ -5067,6 +5149,13 @@ const OPD = () => {
         open={physioReferralOpen}
         onClose={() => setPhysioReferralOpen(false)}
         patient={physioReferralPatient}
+      />
+
+      {/* ── Specialist Clinic Referral & Clinic-Day Booking Modal ── */}
+      <SpecialistReferralModal
+        open={specialistReferralOpen}
+        onClose={() => setSpecialistReferralOpen(false)}
+        patient={specialistReferralPatient}
       />
 
       {/* ── Longitudinal Patient EMR History Workspace Dialog ── */}

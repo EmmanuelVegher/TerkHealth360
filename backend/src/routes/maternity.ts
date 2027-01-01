@@ -1183,6 +1183,7 @@ router.post('/delivery', authMiddleware, async (req: any, res, next) => {
       birthWeight,
       birthLength,
       headCircumference,
+      chestCircumference,
       sex,
       apgar1Min,
       apgar5Min,
@@ -1198,6 +1199,7 @@ router.post('/delivery', authMiddleware, async (req: any, res, next) => {
       birthWeight: z.number(),
       birthLength: z.number().optional().nullable(),
       headCircumference: z.number().optional().nullable(),
+      chestCircumference: z.number().optional().nullable(),
       sex: z.enum(['MALE', 'FEMALE']),
       apgar1Min: z.number().min(0).max(10),
       apgar5Min: z.number().min(0).max(10),
@@ -1251,6 +1253,11 @@ router.post('/delivery', authMiddleware, async (req: any, res, next) => {
         }
       });
 
+      const combinedExamNotes = [
+        chestCircumference !== undefined && chestCircumference !== null ? `Chest Circumference: ${chestCircumference} cm` : null,
+        examinationNotes ? String(examinationNotes).trim() : null,
+      ].filter(Boolean).join(' | ') || null;
+
       const newborn = await tx.neonatalRecord.create({
         data: {
           deliveryRecordId: delivery.id,
@@ -1262,7 +1269,7 @@ router.post('/delivery', authMiddleware, async (req: any, res, next) => {
           sex,
           apgar1Min,
           apgar5Min,
-          examinationNotes,
+          examinationNotes: combinedExamNotes,
         }
       });
 
@@ -2359,6 +2366,1147 @@ router.get('/gynaecology/patient/:patientId/procedures', authMiddleware, async (
       orderBy: { createdAt: 'desc' }
     });
     res.json(procedures);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 📜 BIRTH CERTIFICATE REGISTRY & ISSUANCE (Labour Ward → Records / Admin / Matron)
+// ─────────────────────────────────────────────────────────────────────────────
+let birthCertTableReady = false;
+async function ensureBirthCertificateTable() {
+  if (birthCertTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS birth_certificates_registry (
+      id TEXT PRIMARY KEY,
+      neonatal_record_id TEXT UNIQUE,
+      certificate_number TEXT UNIQUE NOT NULL,
+      child_name TEXT NOT NULL,
+      date_of_birth TEXT NOT NULL,
+      time_of_birth TEXT NOT NULL,
+      birth_weight TEXT NOT NULL,
+      sex TEXT NOT NULL,
+      father_name TEXT,
+      mother_name TEXT NOT NULL,
+      mother_mrn TEXT,
+      place_of_birth TEXT NOT NULL DEFAULT 'Faith Foundation Mission Hospital, Nsukka',
+      present_address TEXT,
+      date_issued TEXT NOT NULL,
+      issuing_officer_name TEXT NOT NULL,
+      issuing_officer_id TEXT,
+      print_count INTEGER NOT NULL DEFAULT 1,
+      last_printed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_printed_by TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  birthCertTableReady = true;
+}
+
+// GET /maternity/birth-certificates — List all live births from Labour Ward + issued Birth Certificates
+router.get('/birth-certificates', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureBirthCertificateTable();
+
+    const [neonatalRecords, registryRows] = await Promise.all([
+      prisma.neonatalRecord.findMany({
+        include: {
+          delivery: {
+            include: {
+              attendant: { select: { id: true, firstName: true, lastName: true, designation: true } },
+            },
+          },
+          mother: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              patientNumber: true,
+              nokName: true,
+              nokRelationship: true,
+              nokAddress: true,
+              addresses: { take: 1 },
+            },
+          },
+          birthNotification: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 250,
+      }),
+      prisma.$queryRawUnsafe(`
+        SELECT * FROM birth_certificates_registry ORDER BY updated_at DESC
+      `) as Promise<any[]>,
+    ]);
+
+    const regByNeoId = new Map<string, any>();
+    const manualOnly: any[] = [];
+    for (const row of registryRows) {
+      if (row.neonatal_record_id) {
+        regByNeoId.set(row.neonatal_record_id, row);
+      } else {
+        manualOnly.push(row);
+      }
+    }
+
+    const fromDeliveries = neonatalRecords.map(nr => {
+      const reg = regByNeoId.get(nr.id);
+      const birthDt = nr.delivery?.birthTimestamp ? new Date(nr.delivery.birthTimestamp) : new Date(nr.createdAt);
+      const motherName = nr.mother ? `${nr.mother.firstName} ${nr.mother.lastName}`.trim() : 'Mother';
+      const defaultAddr =
+        nr.mother?.addresses?.[0]
+          ? [nr.mother.addresses[0].line, nr.mother.addresses[0].city, nr.mother.addresses[0].state]
+              .filter(Boolean)
+              .join(', ')
+          : nr.mother?.nokAddress || '';
+      const defaultFather =
+        nr.mother?.nokRelationship && ['SPOUSE', 'HUSBAND', 'PARTNER'].includes(nr.mother.nokRelationship.toUpperCase())
+          ? nr.mother.nokName || ''
+          : '';
+
+      return {
+        id: reg?.id || nr.id,
+        neonatalRecordId: nr.id,
+        deliveryRecordId: nr.deliveryRecordId,
+        source: 'LABOUR_WARD',
+        isIssued: Boolean(reg || nr.birthNotification?.birthCertNumber),
+        certificateNumber: reg?.certificate_number || nr.birthNotification?.birthCertNumber || null,
+        childName: reg?.child_name || nr.babyName || '',
+        dateOfBirth: reg?.date_of_birth || birthDt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        timeOfBirth: reg?.time_of_birth || birthDt.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        birthWeight: reg?.birth_weight || (nr.birthWeight ? `${nr.birthWeight} kg` : ''),
+        sex: reg?.sex || nr.sex || 'MALE',
+        fatherName: reg?.father_name || defaultFather,
+        motherName: reg?.mother_name || motherName,
+        motherMrn: reg?.mother_mrn || nr.mother?.patientNumber || '',
+        placeOfBirth: reg?.place_of_birth || 'Faith Foundation Mission Hospital, Nsukka',
+        presentAddress: reg?.present_address || defaultAddr,
+        dateIssued: reg?.date_issued || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+        issuingOfficerName: reg?.issuing_officer_name || '',
+        printCount: Number(reg?.print_count || 0),
+        lastPrintedAt: reg?.last_printed_at || null,
+        lastPrintedBy: reg?.last_printed_by || null,
+        deliveryType: nr.delivery?.deliveryType || 'VAGINAL',
+        birthAttendant: nr.delivery?.attendant
+          ? `${nr.delivery.attendant.firstName} ${nr.delivery.attendant.lastName}`.trim()
+          : 'Labour Ward Team',
+        createdAt: nr.createdAt,
+      };
+    });
+
+    const manualMapped = manualOnly.map(reg => ({
+      id: reg.id,
+      neonatalRecordId: null,
+      deliveryRecordId: null,
+      source: 'MANUAL_REGISTRY',
+      isIssued: true,
+      certificateNumber: reg.certificate_number,
+      childName: reg.child_name,
+      dateOfBirth: reg.date_of_birth,
+      timeOfBirth: reg.time_of_birth,
+      birthWeight: reg.birth_weight,
+      sex: reg.sex,
+      fatherName: reg.father_name || '',
+      motherName: reg.mother_name,
+      motherMrn: reg.mother_mrn || '',
+      placeOfBirth: reg.place_of_birth,
+      presentAddress: reg.present_address || '',
+      dateIssued: reg.date_issued,
+      issuingOfficerName: reg.issuing_officer_name,
+      printCount: Number(reg.print_count || 1),
+      lastPrintedAt: reg.last_printed_at,
+      lastPrintedBy: reg.last_printed_by,
+      deliveryType: 'HOSPITAL DELIVERY',
+      birthAttendant: 'Medical Records Registry',
+      createdAt: reg.created_at,
+    }));
+
+    const combined = [...fromDeliveries, ...manualMapped].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    res.json({
+      success: true,
+      data: combined,
+      summary: {
+        totalBirths: combined.length,
+        issuedCount: combined.filter(c => c.isIssued).length,
+        pendingCount: combined.filter(c => !c.isIssued).length,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /maternity/birth-certificates/issue — Issue, Reprint, or Save Details (with MPI Sync & Correction Audit Trail)
+router.post('/birth-certificates/issue', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureBirthCertificateTable();
+    const {
+      neonatalRecordId,
+      childName,
+      dateOfBirth,
+      timeOfBirth,
+      birthWeight,
+      sex,
+      fatherName,
+      motherName,
+      motherMrn,
+      placeOfBirth,
+      presentAddress,
+      dateIssued,
+      issuingOfficerName,
+      saveOnly = false,
+      correctionReason = '',
+      clinicalFactsModified = false,
+    } = req.body || {};
+
+    if (!childName?.trim() || !motherName?.trim()) {
+      return res.status(400).json({ message: 'Child name and Mother name are required.' });
+    }
+    if (clinicalFactsModified && !String(correctionReason || '').trim()) {
+      return res.status(400).json({ message: 'A Correction Reason is required when modifying clinical delivery facts (DOB, Time, Weight, or Sex).' });
+    }
+
+    // Resolve real officer name from Staff/User
+    let officerName = String(issuingOfficerName || '').trim();
+    if (!officerName) {
+      const uid = req.user?.staffId || req.user?.userId || req.user?.id;
+      if (uid) {
+        const st = await prisma.staff.findFirst({
+          where: { OR: [{ id: uid }, { userId: uid }] },
+          select: { firstName: true, lastName: true },
+        }).catch(() => null);
+        if (st) officerName = `${st.firstName || ''} ${st.lastName || ''}`.trim();
+      }
+      officerName = officerName || req.user?.username || 'Records Officer';
+    }
+
+    // Helper: Sync newborn's official name back to MPI Patient record if a newborn MPI record exists
+    let mpiSyncedPatientNumber: string | null = null;
+    const syncNewbornNameToMpi = async (prevBabyName: string | null, newFullName: string, newSex?: string) => {
+      const cleanNew = newFullName.trim();
+      if (!cleanNew || /^baby\s+of\b/i.test(cleanNew)) return;
+      try {
+        const mrnMatch = String(prevBabyName || '').match(/\(([A-Z]{2,6}-\d{4}-\d+)\)/i);
+        let babyPatient: any = null;
+        if (mrnMatch?.[1]) {
+          babyPatient = await prisma.patient.findFirst({
+            where: { patientNumber: { equals: mrnMatch[1], mode: 'insensitive' } },
+          });
+        }
+        if (babyPatient) {
+          const tokens = cleanNew.split(/\s+/).filter(Boolean);
+          const nextFirst = tokens.length > 1 ? tokens.slice(0, -1).join(' ') : tokens[0];
+          const nextLast = tokens.length > 1 ? tokens[tokens.length - 1] : babyPatient.lastName;
+          await prisma.patient.update({
+            where: { id: babyPatient.id },
+            data: {
+              firstName: nextFirst,
+              lastName: nextLast,
+              ...(newSex ? { gender: String(newSex).toUpperCase() === 'FEMALE' ? 'FEMALE' : 'MALE' } : {}),
+            },
+          });
+          mpiSyncedPatientNumber = babyPatient.patientNumber;
+        }
+      } catch (syncErr) {
+        console.warn('[BirthCertificate] Non-fatal MPI newborn name sync warning:', syncErr);
+      }
+    };
+
+    const existingNeonatal = neonatalRecordId
+      ? await prisma.neonatalRecord.findUnique({ where: { id: neonatalRecordId } }).catch(() => null)
+      : null;
+
+    let existing: any = null;
+    if (neonatalRecordId) {
+      const rows = (await prisma.$queryRawUnsafe(
+        `SELECT * FROM birth_certificates_registry WHERE neonatal_record_id = $1 LIMIT 1`,
+        neonatalRecordId
+      )) as any[];
+      existing = rows[0] || null;
+    }
+
+    // Parse numeric weight if clinical weight was corrected
+    const parsedWeight = parseFloat(String(birthWeight || '').replace(/[^0-9.]/g, ''));
+
+    // If saveOnly is true, update NeonatalRecord + MPI + existing registry row WITHOUT issuing/incrementing printCount
+    if (saveOnly) {
+      if (neonatalRecordId && existingNeonatal) {
+        await prisma.neonatalRecord.update({
+          where: { id: neonatalRecordId },
+          data: {
+            babyName: childName.trim(),
+            ...(clinicalFactsModified && !Number.isNaN(parsedWeight) && parsedWeight > 0 ? { birthWeight: parsedWeight } : {}),
+            ...(clinicalFactsModified && sex ? { sex: String(sex).toUpperCase() } : {}),
+          },
+        }).catch(() => {});
+      }
+
+      if (existing) {
+        await prisma.$executeRawUnsafe(
+          `UPDATE birth_certificates_registry
+           SET child_name = $1, date_of_birth = $2, time_of_birth = $3, birth_weight = $4, sex = $5,
+               father_name = $6, mother_name = $7, mother_mrn = $8, place_of_birth = $9, present_address = $10,
+               date_issued = $11, issuing_officer_name = $12, updated_at = NOW()
+           WHERE id = $13`,
+          childName.trim(),
+          dateOfBirth || existing.date_of_birth || '',
+          timeOfBirth || existing.time_of_birth || '',
+          birthWeight || existing.birth_weight || '',
+          sex || existing.sex || 'MALE',
+          fatherName?.trim() || '',
+          motherName.trim(),
+          motherMrn || existing.mother_mrn || '',
+          String(placeOfBirth || '').trim() || existing.place_of_birth || 'Faith Foundation Mission Hospital, Nsukka',
+          presentAddress?.trim() || '',
+          dateIssued || existing.date_issued || '',
+          officerName,
+          existing.id
+        );
+      }
+
+      await syncNewbornNameToMpi(existingNeonatal?.babyName || existing?.child_name || null, childName, clinicalFactsModified ? sex : undefined);
+
+      await logAudit({
+        userId: req.user?.id,
+        action: 'maternity.birth_certificate_details_updated',
+        resourceType: 'BirthCertificate',
+        resourceId: existing?.id || neonatalRecordId || 'manual',
+        changes: {
+          previousChildName: existing?.child_name || existingNeonatal?.babyName || null,
+          childName: childName.trim(),
+          fatherName: fatherName?.trim() || '',
+          motherName: motherName.trim(),
+          clinicalFactsModified: Boolean(clinicalFactsModified),
+          correctionReason: String(correctionReason || '').trim() || null,
+          mpiSyncedPatientNumber,
+          updatedBy: officerName,
+        },
+      });
+
+      return res.json({
+        success: true,
+        savedOnly: true,
+        mpiSyncedPatientNumber,
+        data: {
+          id: existing?.id || neonatalRecordId,
+          childName: childName.trim(),
+          mpiSyncedPatientNumber,
+        },
+      });
+    }
+
+    const year = new Date().getFullYear();
+    let certificateNumber = existing?.certificate_number;
+    if (!certificateNumber) {
+      const countRes = (await prisma.$queryRawUnsafe(
+        `SELECT COUNT(*)::int AS cnt FROM birth_certificates_registry`
+      )) as any[];
+      const nextSeq = (Number(countRes?.[0]?.cnt || 0) + 1).toString().padStart(4, '0');
+      certificateNumber = `FFH-BC-${year}-${nextSeq}`;
+    }
+
+    const id = existing?.id || `bc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nextPrintCount = existing ? Number(existing.print_count || 1) + 1 : 1;
+    const finalDateIssued =
+      String(dateIssued || '').trim() ||
+      new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    const finalPlace = String(placeOfBirth || '').trim() || 'Faith Foundation Mission Hospital, Nsukka';
+
+    if (existing) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE birth_certificates_registry
+         SET child_name = $1, date_of_birth = $2, time_of_birth = $3, birth_weight = $4, sex = $5,
+             father_name = $6, mother_name = $7, mother_mrn = $8, place_of_birth = $9, present_address = $10,
+             date_issued = $11, issuing_officer_name = $12, issuing_officer_id = $13,
+             print_count = $14, last_printed_at = NOW(), last_printed_by = $15, updated_at = NOW()
+         WHERE id = $16`,
+        childName.trim(),
+        dateOfBirth || '',
+        timeOfBirth || '',
+        birthWeight || '',
+        sex || 'MALE',
+        fatherName?.trim() || '',
+        motherName.trim(),
+        motherMrn || '',
+        finalPlace,
+        presentAddress?.trim() || '',
+        finalDateIssued,
+        officerName,
+        req.user?.staffId || req.user?.id || null,
+        nextPrintCount,
+        officerName,
+        id
+      );
+    } else {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO birth_certificates_registry (
+          id, neonatal_record_id, certificate_number, child_name, date_of_birth, time_of_birth,
+          birth_weight, sex, father_name, mother_name, mother_mrn, place_of_birth, present_address,
+          date_issued, issuing_officer_name, issuing_officer_id, print_count, last_printed_at, last_printed_by
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,NOW(),$18)`,
+        id,
+        neonatalRecordId || null,
+        certificateNumber,
+        childName.trim(),
+        dateOfBirth || '',
+        timeOfBirth || '',
+        birthWeight || '',
+        sex || 'MALE',
+        fatherName?.trim() || '',
+        motherName.trim(),
+        motherMrn || '',
+        finalPlace,
+        presentAddress?.trim() || '',
+        finalDateIssued,
+        officerName,
+        req.user?.staffId || req.user?.id || null,
+        nextPrintCount,
+        officerName
+      );
+    }
+
+    // Sync child name & corrected clinical facts back to NeonatalRecord, BirthNotification & MPI Patient Record
+    if (neonatalRecordId) {
+      await prisma.neonatalRecord.update({
+        where: { id: neonatalRecordId },
+        data: {
+          babyName: childName.trim(),
+          ...(clinicalFactsModified && !Number.isNaN(parsedWeight) && parsedWeight > 0 ? { birthWeight: parsedWeight } : {}),
+          ...(clinicalFactsModified && sex ? { sex: String(sex).toUpperCase() } : {}),
+        },
+      }).catch(() => {});
+
+      await prisma.birthNotification.upsert({
+        where: { neonatalRecordId },
+        create: {
+          neonatalRecordId,
+          birthCertRequested: true,
+          birthCertNumber: certificateNumber,
+          status: 'ISSUED',
+        },
+        update: {
+          birthCertRequested: true,
+          birthCertNumber: certificateNumber,
+          status: 'ISSUED',
+        },
+      }).catch(() => {});
+    }
+
+    await syncNewbornNameToMpi(existingNeonatal?.babyName || existing?.child_name || null, childName, clinicalFactsModified ? sex : undefined);
+
+    await logAudit({
+      userId: req.user?.id,
+      action: existing ? 'maternity.birth_certificate_reprinted' : 'maternity.birth_certificate_issued',
+      resourceType: 'BirthCertificate',
+      resourceId: id,
+      changes: {
+        certificateNumber,
+        childName: childName.trim(),
+        motherName: motherName.trim(),
+        issuingOfficerName: officerName,
+        printCount: nextPrintCount,
+        clinicalFactsModified: Boolean(clinicalFactsModified),
+        correctionReason: String(correctionReason || '').trim() || null,
+        mpiSyncedPatientNumber,
+      },
+    });
+
+    res.json({
+      success: true,
+      data: {
+        id,
+        neonatalRecordId: neonatalRecordId || null,
+        certificateNumber,
+        childName: childName.trim(),
+        dateOfBirth: dateOfBirth || '',
+        timeOfBirth: timeOfBirth || '',
+        birthWeight: birthWeight || '',
+        sex: sex || 'MALE',
+        fatherName: fatherName?.trim() || '',
+        motherName: motherName.trim(),
+        placeOfBirth: finalPlace,
+        presentAddress: presentAddress?.trim() || '',
+        dateIssued: finalDateIssued,
+        issuingOfficerName: officerName,
+        printCount: nextPrintCount,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ANC HIGH-RISK REFERRALS (MIDWIFE -> HOSPITAL SPECIALIST -> RETURN TO ANC OR EXTERNAL REFERRAL)
+// ═══════════════════════════════════════════════════════════════════════════════
+let ancSpecialistReferralsReady = false;
+async function ensureAncSpecialistReferralsTable() {
+  if (ancSpecialistReferralsReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS anc_specialist_referrals (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT NOT NULL,
+      patient_name TEXT NOT NULL,
+      patient_number TEXT,
+      pregnancy_id TEXT,
+      gestational_weeks INTEGER,
+      complication_type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'MODERATE',
+      target_clinic_name TEXT NOT NULL DEFAULT 'Obstetrics & Gynaecology Specialist Clinic',
+      target_department TEXT NOT NULL DEFAULT 'OBGYN',
+      specialist_doctor_name TEXT,
+      midwife_notes TEXT,
+      referred_by_name TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING_SPECIALIST',
+      specialist_assessment TEXT,
+      specialist_bp TEXT,
+      specialist_diagnosis TEXT,
+      management_plan TEXT,
+      disposition TEXT,
+      external_hospital_name TEXT,
+      external_referral_reason TEXT,
+      next_anc_return_date TEXT,
+      reviewed_by_name TEXT,
+      reviewed_at TIMESTAMP,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  ancSpecialistReferralsReady = true;
+}
+
+// GET /api/maternity/specialist-referrals
+router.get('/specialist-referrals', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureAncSpecialistReferralsTable();
+    const patientId = req.query.patientId ? String(req.query.patientId) : null;
+    const status = req.query.status ? String(req.query.status).toUpperCase() : null;
+
+    let rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM anc_specialist_referrals ORDER BY created_at DESC LIMIT 150`
+    )) as any[];
+    if (patientId) rows = rows.filter((r) => r.patient_id === patientId);
+    if (status && status !== 'ALL') rows = rows.filter((r) => String(r.status || '').toUpperCase() === status);
+
+    res.json({
+      success: true,
+      data: rows.map((r) => ({
+        id: r.id,
+        patientId: r.patient_id,
+        patientName: r.patient_name,
+        patientNumber: r.patient_number || '',
+        pregnancyId: r.pregnancy_id || null,
+        gestationalWeeks: r.gestational_weeks !== null ? Number(r.gestational_weeks) : null,
+        complicationType: r.complication_type,
+        severity: r.severity,
+        targetClinicName: r.target_clinic_name,
+        targetDepartment: r.target_department,
+        specialistDoctorName: r.specialist_doctor_name || '',
+        midwifeNotes: r.midwife_notes || '',
+        referredByName: r.referred_by_name || 'ANC Midwife',
+        status: r.status,
+        specialistAssessment: r.specialist_assessment || '',
+        specialistBp: r.specialist_bp || '',
+        specialistDiagnosis: r.specialist_diagnosis || '',
+        managementPlan: r.management_plan || '',
+        disposition: r.disposition || '',
+        externalHospitalName: r.external_hospital_name || '',
+        externalReferralReason: r.external_referral_reason || '',
+        nextAncReturnDate: r.next_anc_return_date || '',
+        reviewedByName: r.reviewed_by_name || '',
+        reviewedAt: r.reviewed_at,
+        createdAt: r.created_at,
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/maternity/specialist-referrals — Midwife refers high-risk ANC case to Hospital Specialist
+router.post('/specialist-referrals', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureAncSpecialistReferralsTable();
+    const {
+      patientId,
+      pregnancyId,
+      gestationalWeeks,
+      complicationType,
+      severity = 'SEVERE',
+      targetClinicName = 'Obstetrics & Gynaecology Specialist Clinic',
+      targetDepartment = 'OBGYN',
+      specialistDoctorName = '',
+      midwifeNotes = '',
+    } = req.body || {};
+
+    if (!patientId || !complicationType) {
+      return res.status(400).json({ success: false, message: 'patientId and complicationType are required.' });
+    }
+
+    const pat = await prisma.patient.findUnique({
+      where: { id: String(patientId) },
+      select: { firstName: true, lastName: true, patientNumber: true },
+    });
+    const patientName = pat ? `${pat.firstName} ${pat.lastName}`.trim() : 'ANC Mother';
+    const referredByName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'ANC Midwife';
+    const id = `ancref-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO anc_specialist_referrals (
+        id, patient_id, patient_name, patient_number, pregnancy_id, gestational_weeks,
+        complication_type, severity, target_clinic_name, target_department,
+        specialist_doctor_name, midwife_notes, referred_by_name, status
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'PENDING_SPECIALIST')`,
+      id,
+      String(patientId),
+      patientName,
+      pat?.patientNumber || '',
+      pregnancyId || null,
+      gestationalWeeks !== undefined && gestationalWeeks !== null ? Number(gestationalWeeks) : null,
+      String(complicationType),
+      String(severity),
+      String(targetClinicName),
+      String(targetDepartment),
+      String(specialistDoctorName || ''),
+      String(midwifeNotes || ''),
+      referredByName
+    );
+
+    res.status(201).json({
+      success: true,
+      message: `${patientName} referred to ${targetClinicName} for Specialist review (${complicationType}).`,
+      data: { id, patientId, patientName, targetClinicName, status: 'PENDING_SPECIALIST' },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/maternity/specialist-referrals/:id/review — Specialist Doctor documents review & decides: Return to ANC or External Hospital Referral (Ends ANC Cycle)
+router.post('/specialist-referrals/:id/review', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureAncSpecialistReferralsTable();
+    const {
+      specialistAssessment = '',
+      specialistBp = '',
+      specialistDiagnosis = '',
+      managementPlan = '',
+      disposition = 'RETURN_TO_ANC', // 'RETURN_TO_ANC' | 'EXTERNAL_REFERRAL'
+      externalHospitalName = '',
+      externalReferralReason = '',
+      nextAncReturnDate = '',
+    } = req.body || {};
+
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM anc_specialist_referrals WHERE id = $1 LIMIT 1`,
+      req.params.id
+    )) as any[];
+    const ref = rows[0];
+    if (!ref) return res.status(404).json({ success: false, message: 'ANC Specialist referral not found.' });
+
+    if (disposition === 'EXTERNAL_REFERRAL' && !String(externalHospitalName || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Please enter the receiving External Hospital Name.' });
+    }
+
+    const reviewedByName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'Specialist Doctor';
+    const nextStatus = disposition === 'EXTERNAL_REFERRAL' ? 'REFERRED_EXTERNALLY' : 'RETURNED_TO_ANC';
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE anc_specialist_referrals SET
+        status = $1,
+        specialist_assessment = $2,
+        specialist_bp = $3,
+        specialist_diagnosis = $4,
+        management_plan = $5,
+        disposition = $6,
+        external_hospital_name = $7,
+        external_referral_reason = $8,
+        next_anc_return_date = $9,
+        reviewed_by_name = $10,
+        reviewed_at = NOW(),
+        updated_at = NOW()
+      WHERE id = $11`,
+      nextStatus,
+      String(specialistAssessment),
+      String(specialistBp),
+      String(specialistDiagnosis),
+      String(managementPlan),
+      String(disposition),
+      String(externalHospitalName || '').trim(),
+      String(externalReferralReason || '').trim(),
+      String(nextAncReturnDate || ''),
+      reviewedByName,
+      ref.id
+    );
+
+    // If Specialist Doctor refers patient to an External Hospital, END the active ANC pregnancy cycle in this hospital
+    let endedAncCycle = false;
+    if (disposition === 'EXTERNAL_REFERRAL') {
+      try {
+        if (ref.pregnancy_id) {
+          await prisma.pregnancyRecord.update({
+            where: { id: ref.pregnancy_id },
+            data: { status: 'REFERRED_OUT' },
+          });
+          endedAncCycle = true;
+        } else {
+          const upd = await prisma.pregnancyRecord.updateMany({
+            where: { patientId: ref.patient_id, status: 'ACTIVE' },
+            data: { status: 'REFERRED_OUT' },
+          });
+          endedAncCycle = upd.count > 0;
+        }
+      } catch (pregErr) {
+        console.warn('[ANC External Referral] Pregnancy cycle close warning:', pregErr);
+      }
+    }
+
+    res.json({
+      success: true,
+      endedAncCycle,
+      message:
+        disposition === 'EXTERNAL_REFERRAL'
+          ? `${ref.patient_name} referred externally to ${externalHospitalName.trim()}. Active ANC cycle in this hospital has been ended.`
+          : `Specialist consultation documented for ${ref.patient_name}. Patient scheduled to return to ANC unit${nextAncReturnDate ? ` on ${nextAncReturnDate}` : ''}.`,
+      data: { id: ref.id, status: nextStatus, endedAncCycle },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/maternity/labour/transfer-to-maternity — Transfer mother out of Labour Ward into Maternity & Postnatal Ward (/ipd/maternity)
+router.post('/labour/transfer-to-maternity', authMiddleware, async (req: any, res, next) => {
+  try {
+    const { patientId, pregnancyId, clinicalCondition = 'STABLE', transferNotes = '' } = req.body || {};
+    if (!patientId) {
+      return res.status(400).json({ success: false, message: 'patientId is required.' });
+    }
+
+    const pat = await prisma.patient.findUnique({
+      where: { id: String(patientId) },
+      select: { id: true, firstName: true, lastName: true, patientNumber: true },
+    });
+    if (!pat) {
+      return res.status(404).json({ success: false, message: 'Patient not found.' });
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      // 1. Find Maternity & Postnatal Ward (excluding Labour & Delivery Ward)
+      const allWards = await tx.ward.findMany({ where: { isActive: true }, include: { beds: true } });
+      let maternityWard = allWards.find((w) => {
+        const name = (w.name || '').toUpperCase();
+        const cat = (w.wardCategory || '').toUpperCase();
+        return (cat === 'MATERNITY' || name.includes('MATERNITY') || name.includes('POSTNATAL'))
+          && !name.includes('LABOUR')
+          && !name.includes('DELIVERY');
+      });
+
+      if (!maternityWard) {
+        const created = await tx.ward.create({
+          data: {
+            name: 'Maternity & Postnatal Ward',
+            type: 'MATERNITY',
+            wardCategory: 'MATERNITY',
+            capacity: 12,
+            gender: 'FEMALE',
+            color: '#c2255c',
+            description: 'Postnatal recovery and maternity inpatient ward',
+            isActive: true,
+          },
+          include: { beds: true },
+        });
+        maternityWard = created;
+      }
+
+      // 2. Find an AVAILABLE bed in Maternity & Postnatal Ward (or create one if none exist)
+      let targetBed = maternityWard.beds.find((b) => (b.status || '').toUpperCase() === 'AVAILABLE');
+      if (!targetBed) {
+        const nextIdx = maternityWard.beds.length + 1;
+        targetBed = await tx.bed.create({
+          data: {
+            wardId: maternityWard.id,
+            number: `MAT-${String(nextIdx).padStart(2, '0')}`,
+            status: 'AVAILABLE',
+            bedType: 'POSTNATAL',
+          },
+        });
+      }
+
+      // 3. Close any active LabourRecord for this mother so she is moved out of Labour Ward
+      if (pregnancyId) {
+        await tx.labourRecord.updateMany({
+          where: { pregnancyId: String(pregnancyId), status: 'ACTIVE' },
+          data: { status: 'COMPLETED' },
+        });
+      }
+      await tx.labourRecord.updateMany({
+        where: { pregnancy: { patientId: pat.id }, status: 'ACTIVE' },
+        data: { status: 'COMPLETED' },
+      });
+
+      // 4. Move existing active Admission (freeing old Labour Ward bed) OR create a new Maternity Ward Admission
+      const existingAdmissions = await tx.admission.findMany({
+        where: { patientId: pat.id, status: 'ADMITTED' },
+        include: { bed: true },
+      });
+
+      let admission: any;
+      if (existingAdmissions.length > 0) {
+        const currentAdm = existingAdmissions[0];
+        const oldBedId = currentAdm.bedId;
+        const oldWardId = currentAdm.bed?.wardId;
+
+        if (oldBedId && oldBedId !== targetBed.id) {
+          await tx.bed.update({ where: { id: oldBedId }, data: { status: 'AVAILABLE' } });
+        }
+        // Free any duplicate active admissions' beds
+        for (let i = 1; i < existingAdmissions.length; i++) {
+          const dup = existingAdmissions[i];
+          if (dup.bedId && dup.bedId !== targetBed.id) {
+            await tx.bed.update({ where: { id: dup.bedId }, data: { status: 'AVAILABLE' } });
+          }
+          await tx.admission.update({
+            where: { id: dup.id },
+            data: { status: 'TRANSFERRED', dischargedAt: new Date(), dischargeReason: 'Transferred to Maternity & Postnatal Ward' },
+          });
+        }
+
+        admission = await tx.admission.update({
+          where: { id: currentAdm.id },
+          data: {
+            bedId: targetBed.id,
+            clinicalCondition: String(clinicalCondition || 'STABLE'),
+            clinicalDesignation: transferNotes
+              ? `Postnatal Transfer from Labour Ward: ${String(transferNotes).slice(0, 120)}`
+              : 'Transferred from Labour & Delivery Ward',
+          },
+        });
+
+        if (oldWardId && oldWardId !== maternityWard.id && oldBedId) {
+          await tx.wardTransfer.create({
+            data: {
+              admissionId: admission.id,
+              fromWardId: oldWardId,
+              toWardId: maternityWard.id,
+              fromBedId: oldBedId,
+              toBedId: targetBed.id,
+              transferredById: req.user?.staffId || req.user?.id || null,
+              transferReason: transferNotes || 'Transferred from Labour & Delivery Ward to Maternity & Postnatal Ward',
+              transferType: 'POSTNATAL_TRANSFER',
+              clinicalDesignation: 'Maternity & Postnatal Care',
+              notes: transferNotes || 'Transferred from Labour & Delivery Ward',
+            },
+          });
+        }
+      } else {
+        admission = await tx.admission.create({
+          data: {
+            patientId: pat.id,
+            bedId: targetBed.id,
+            admittingStaffId: req.user?.staffId || null,
+            status: 'ADMITTED',
+            clinicalCondition: String(clinicalCondition || 'STABLE'),
+            clinicalDesignation: transferNotes
+              ? `Postnatal Transfer from Labour Ward: ${String(transferNotes).slice(0, 120)}`
+              : 'Transferred from Labour & Delivery Ward',
+          },
+        });
+      }
+
+      // 5. Occupy the new Maternity & Postnatal Ward bed
+      await tx.bed.update({
+        where: { id: targetBed.id },
+        data: { status: 'OCCUPIED' },
+      });
+
+      return {
+        admissionId: admission.id,
+        wardName: maternityWard.name,
+        bedNumber: targetBed.number,
+      };
+    });
+
+    res.json({
+      success: true,
+      message: `${pat.firstName} ${pat.lastName} moved out of Labour Ward and admitted to ${result.wardName} (Bed ${result.bedNumber}).`,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// WHO LABOUR CARE GUIDE (LCG) — 7-SECTION STANDARD (REPLACING LEGACY PARTOGRAPH)
+// ═══════════════════════════════════════════════════════════════════════════════
+let lcgTableReady = false;
+async function ensureLcgTable() {
+  if (lcgTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS who_labour_care_guides (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT NOT NULL,
+      pregnancy_id TEXT,
+      labour_record_id TEXT,
+      parity TEXT DEFAULT '',
+      labour_onset TEXT DEFAULT 'Spontaneous',
+      active_labour_date TEXT DEFAULT '',
+      ruptured_membranes_date TEXT DEFAULT '',
+      ruptured_membranes_time TEXT DEFAULT '',
+      risk_factors TEXT DEFAULT '',
+      entries_json TEXT NOT NULL DEFAULT '[]',
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  lcgTableReady = true;
+}
+
+// GET /api/maternity/lcg/:patientId — Get or initialize patient's WHO Labour Care Guide
+router.get('/lcg/:patientId', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureLcgTable();
+    const patientId = String(req.params.patientId);
+    const pregnancyId = req.query.pregnancyId ? String(req.query.pregnancyId) : null;
+
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM who_labour_care_guides WHERE patient_id = $1 ORDER BY updated_at DESC LIMIT 10`,
+      patientId
+    )) as any[];
+
+    let record = pregnancyId
+      ? rows.find((r) => r.pregnancy_id === pregnancyId) || rows[0]
+      : rows[0];
+
+    if (!record) {
+      // Auto-populate default header from MaternityProfile if available
+      const profile = await prisma.maternityProfile.findUnique({ where: { patientId } }).catch(() => null);
+      const id = `lcg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const parityStr = profile ? `G${profile.gravidity || 1} P${profile.parity || 0}` : '';
+      const todayDate = new Date().toISOString().slice(0, 10);
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO who_labour_care_guides (id, patient_id, pregnancy_id, parity, labour_onset, active_labour_date, entries_json)
+         VALUES ($1,$2,$3,$4,'Spontaneous',$5,'[]')`,
+        id,
+        patientId,
+        pregnancyId,
+        parityStr,
+        todayDate
+      );
+      record = {
+        id,
+        patient_id: patientId,
+        pregnancy_id: pregnancyId,
+        labour_record_id: null,
+        parity: parityStr,
+        labour_onset: 'Spontaneous',
+        active_labour_date: todayDate,
+        ruptured_membranes_date: '',
+        ruptured_membranes_time: '',
+        risk_factors: '',
+        entries_json: '[]',
+      };
+    }
+
+    let entries: any[] = [];
+    try {
+      entries = JSON.parse(record.entries_json || '[]');
+      if (!Array.isArray(entries)) entries = [];
+    } catch {
+      entries = [];
+    }
+
+    res.json({
+      success: true,
+      data: {
+        id: record.id,
+        patientId: record.patient_id,
+        pregnancyId: record.pregnancy_id,
+        labourRecordId: record.labour_record_id,
+        header: {
+          parity: record.parity || '',
+          labourOnset: record.labour_onset || 'Spontaneous',
+          activeLabourDate: record.active_labour_date || '',
+          rupturedMembranesDate: record.ruptured_membranes_date || '',
+          rupturedMembranesTime: record.ruptured_membranes_time || '',
+          riskFactors: record.risk_factors || '',
+        },
+        entries,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// PUT /api/maternity/lcg/:patientId/header — Update Section 1 Header Info
+router.put('/lcg/:patientId/header', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureLcgTable();
+    const patientId = String(req.params.patientId);
+    const {
+      lcgId,
+      parity = '',
+      labourOnset = 'Spontaneous',
+      activeLabourDate = '',
+      rupturedMembranesDate = '',
+      rupturedMembranesTime = '',
+      riskFactors = '',
+    } = req.body || {};
+
+    if (lcgId) {
+      await prisma.$executeRawUnsafe(
+        `UPDATE who_labour_care_guides SET
+          parity = $1, labour_onset = $2, active_labour_date = $3,
+          ruptured_membranes_date = $4, ruptured_membranes_time = $5, risk_factors = $6,
+          updated_at = NOW()
+        WHERE id = $7`,
+        String(parity),
+        String(labourOnset),
+        String(activeLabourDate),
+        String(rupturedMembranesDate),
+        String(rupturedMembranesTime),
+        String(riskFactors),
+        String(lcgId)
+      );
+    } else {
+      await prisma.$executeRawUnsafe(
+        `UPDATE who_labour_care_guides SET
+          parity = $1, labour_onset = $2, active_labour_date = $3,
+          ruptured_membranes_date = $4, ruptured_membranes_time = $5, risk_factors = $6,
+          updated_at = NOW()
+        WHERE patient_id = $7`,
+        String(parity),
+        String(labourOnset),
+        String(activeLabourDate),
+        String(rupturedMembranesDate),
+        String(rupturedMembranesTime),
+        String(riskFactors),
+        patientId
+      );
+    }
+
+    res.json({ success: true, message: 'WHO Labour Care Guide Section 1 header saved.' });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/maternity/lcg/:patientId/entry — Add or update a WHO LCG column observation
+router.post('/lcg/:patientId/entry', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureLcgTable();
+    const patientId = String(req.params.patientId);
+    const { lcgId, pregnancyId, labourRecordId, entry } = req.body || {};
+    if (!entry) return res.status(400).json({ success: false, message: 'entry payload is required.' });
+
+    const rows = (await prisma.$queryRawUnsafe(
+      lcgId
+        ? `SELECT * FROM who_labour_care_guides WHERE id = $1 LIMIT 1`
+        : `SELECT * FROM who_labour_care_guides WHERE patient_id = $1 ORDER BY updated_at DESC LIMIT 1`,
+      lcgId ? String(lcgId) : patientId
+    )) as any[];
+
+    let record = rows[0];
+    if (!record) {
+      const newId = `lcg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO who_labour_care_guides (id, patient_id, pregnancy_id, labour_record_id, entries_json)
+         VALUES ($1,$2,$3,$4,'[]')`,
+        newId,
+        patientId,
+        pregnancyId || null,
+        labourRecordId || null
+      );
+      record = { id: newId, entries_json: '[]' };
+    }
+
+    let entries: any[] = [];
+    try {
+      entries = JSON.parse(record.entries_json || '[]');
+      if (!Array.isArray(entries)) entries = [];
+    } catch {
+      entries = [];
+    }
+
+    const clinicianName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'MW';
+    const defaultInitials = clinicianName
+      .split(/\s+/)
+      .map((p: string) => p[0]?.toUpperCase() || '')
+      .join('')
+      .slice(0, 3);
+
+    const normalizedEntry = {
+      ...entry,
+      id: entry.id || `lcge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      initials: entry.initials || defaultInitials,
+      recordedAt: entry.recordedAt || new Date().toISOString(),
+    };
+
+    const idx = entries.findIndex((e: any) => e.id === normalizedEntry.id);
+    if (idx >= 0) {
+      entries[idx] = normalizedEntry;
+    } else {
+      entries.push(normalizedEntry);
+    }
+
+    // Sort by stage (ACTIVE_FIRST before SECOND) then hourSlot then recordedTime
+    entries.sort((a: any, b: any) => {
+      const stageA = a.stage === 'SECOND' ? 2 : 1;
+      const stageB = b.stage === 'SECOND' ? 2 : 1;
+      if (stageA !== stageB) return stageA - stageB;
+      if (Number(a.hourSlot || 0) !== Number(b.hourSlot || 0)) return Number(a.hourSlot || 0) - Number(b.hourSlot || 0);
+      return String(a.recordedTime || '').localeCompare(String(b.recordedTime || ''));
+    });
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE who_labour_care_guides SET entries_json = $1, labour_record_id = COALESCE($2, labour_record_id), updated_at = NOW() WHERE id = $3`,
+      JSON.stringify(entries),
+      labourRecordId || null,
+      record.id
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'WHO Labour Care Guide observation logged.',
+      data: { id: record.id, entries },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// DELETE /api/maternity/lcg/:patientId/entry/:entryId — Delete an LCG entry
+router.delete('/lcg/:patientId/entry/:entryId', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureLcgTable();
+    const patientId = String(req.params.patientId);
+    const entryId = String(req.params.entryId);
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM who_labour_care_guides WHERE patient_id = $1 ORDER BY updated_at DESC LIMIT 1`,
+      patientId
+    )) as any[];
+    const record = rows[0];
+    if (!record) return res.status(404).json({ success: false, message: 'LCG record not found.' });
+
+    let entries: any[] = [];
+    try {
+      entries = JSON.parse(record.entries_json || '[]');
+    } catch {
+      entries = [];
+    }
+    entries = entries.filter((e: any) => e.id !== entryId);
+    await prisma.$executeRawUnsafe(
+      `UPDATE who_labour_care_guides SET entries_json = $1, updated_at = NOW() WHERE id = $2`,
+      JSON.stringify(entries),
+      record.id
+    );
+    res.json({ success: true, data: { entries } });
   } catch (error) {
     next(error);
   }

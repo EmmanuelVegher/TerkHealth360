@@ -376,14 +376,20 @@ const Layout = () => {
                         <AccessTime sx={{ fontSize: 36 }} />
                       </Box>
                       <Typography variant="h5" fontWeight={850} color="#9a3412" gutterBottom>
-                        {attendance.shiftAccess.reason === 'SHIFT_REASSIGNED'
+                        {attendance.shiftAccess.reason === 'PENDING_MATRON_APPROVAL'
+                          ? 'Shift Awaiting Unit Lead / Matron Approval'
+                          : attendance.shiftAccess.reason === 'SHIFT_REASSIGNED'
                           ? 'Your Shift Has Been Reassigned'
                           : attendance.shiftAccess.reason === 'NO_ASSIGNED_SHIFT'
                           ? 'No Active Shift Assigned'
                           : 'You Are Not Yet On Your Shift'}
                       </Typography>
-                      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 500, mx: 'auto', lineHeight: 1.6 }}>
-                        {attendance.shiftAccess.reason === 'SHIFT_REASSIGNED' ? (
+                      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 520, mx: 'auto', lineHeight: 1.6 }}>
+                        {attendance.shiftAccess.reason === 'PENDING_MATRON_APPROVAL' ? (
+                          <>
+                            Your duty shift (<strong>{attendance.shiftAccess.assignedShift?.label || 'Scheduled Nursing/Midwifery Shift'}</strong>) has been configured by your Deputy Unit Lead / Ward Head and is <strong>awaiting final approval from the Nursing Unit Lead (Matron / Director of Nursing)</strong>. Biometric clock-in and workspace access will unlock automatically once approved.
+                          </>
+                        ) : attendance.shiftAccess.reason === 'SHIFT_REASSIGNED' ? (
                           <>
                             Your scheduled shift (<strong>{attendance.shiftAccess.assignedShift?.label}</strong>) has been reassigned to{' '}
                             <strong>{attendance.shiftAccess.reassignedTo}</strong>. You cannot access the application during a reassigned shift.

@@ -151,6 +151,30 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
   const navigate = useNavigate();
   const { enqueueSnackbar } = useSnackbar();
   const attendance = useAttendanceStatus();
+  const isPendingMatronApproval =
+    !attendance.isClockedIn &&
+    !attendance.isOnApprovedLeave &&
+    (attendance.shiftAccess?.reason === 'PENDING_MATRON_APPROVAL' ||
+      attendance.scheduledShift?.status === 'PENDING_MATRON_APPROVAL');
+  const isClockInLockedByShift =
+    !attendance.isClockedIn &&
+    !attendance.isOnApprovedLeave &&
+    !isPendingMatronApproval &&
+    (attendance.shiftAccess?.allowedToClockIn === false ||
+      (!attendance.scheduledShift && attendance.shiftName === 'No Shift Scheduled Today'));
+  const shiftLockReason = attendance.shiftAccess?.reason || (attendance.shiftName === 'No Shift Scheduled Today' ? 'NO_ASSIGNED_SHIFT' : '');
+  const shiftLockLabel =
+    shiftLockReason === 'SHIFT_REASSIGNED'
+      ? 'Shift Reassigned'
+      : shiftLockReason === 'NO_ASSIGNED_SHIFT'
+      ? 'No Shift Assigned'
+      : 'Shift Not Active';
+  const shiftLockTooltip =
+    shiftLockReason === 'SHIFT_REASSIGNED'
+      ? `Your shift has been reassigned${attendance.shiftAccess?.reassignedTo ? ` to ${attendance.shiftAccess.reassignedTo}` : ''}.`
+      : shiftLockReason === 'NO_ASSIGNED_SHIFT'
+      ? 'No duty shift has been assigned to you for today. Contact your Unit Lead or Hospital Administrator to assign your shift in Duty Roster Schedules.'
+      : 'Clock-in is locked outside your assigned duty shift window.';
 
   const [actionLoading, setActionLoading] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
@@ -921,6 +945,30 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
                 </Button>
               </span>
             </Tooltip>
+          ) : isClockInLockedByShift ? (
+            <Tooltip title={shiftLockTooltip} arrow>
+              <span>
+                <Button
+                  variant="contained"
+                  size="small"
+                  fullWidth
+                  disabled
+                  startIcon={<Lock sx={{ fontSize: '0.85rem !important', color: '#fecaca !important' }} />}
+                  sx={{
+                    borderRadius: 2,
+                    fontWeight: 800,
+                    fontSize: '0.7rem',
+                    textTransform: 'none',
+                    py: 0.6,
+                    bgcolor: 'rgba(220, 38, 38, 0.35) !important',
+                    color: '#fecaca !important',
+                    border: '1px solid rgba(248, 113, 113, 0.4)',
+                  }}
+                >
+                  {shiftLockLabel}
+                </Button>
+              </span>
+            </Tooltip>
           ) : (
             <Button
               variant="contained"
@@ -1231,6 +1279,54 @@ export const ActiveDutySessionCard: React.FC<ActiveDutySessionCardProps> = ({
                     }}
                   >
                     🔒 Locked (On Approved Leave)
+                  </Button>
+                </span>
+              </Tooltip>
+            ) : isPendingMatronApproval ? (
+              <Tooltip title="Your nursing/midwifery duty roster is awaiting final approval from the Nursing Unit Lead (Matron / Director) before biometric clock-in unlocks." arrow>
+                <span>
+                  <Button
+                    variant="contained"
+                    size="small"
+                    disabled
+                    startIcon={<Lock sx={{ fontSize: '0.9rem !important' }} />}
+                    sx={{
+                      borderRadius: 2,
+                      fontWeight: 800,
+                      fontSize: '0.72rem',
+                      textTransform: 'none',
+                      px: 1.8,
+                      bgcolor: '#fef3c7 !important',
+                      color: '#92400e !important',
+                      border: '1px solid #f59e0b',
+                      pointerEvents: 'auto !important',
+                    }}
+                  >
+                    🔒 Awaiting Matron / Unit Lead Approval
+                  </Button>
+                </span>
+              </Tooltip>
+            ) : isClockInLockedByShift ? (
+              <Tooltip title={shiftLockTooltip} arrow>
+                <span>
+                  <Button
+                    variant="contained"
+                    size="small"
+                    disabled
+                    startIcon={<Lock sx={{ fontSize: '0.9rem !important' }} />}
+                    sx={{
+                      borderRadius: 2,
+                      fontWeight: 800,
+                      fontSize: '0.72rem',
+                      textTransform: 'none',
+                      px: 1.8,
+                      bgcolor: '#fee2e2 !important',
+                      color: '#991b1b !important',
+                      border: '1px solid #fca5a5',
+                      pointerEvents: 'auto !important',
+                    }}
+                  >
+                    🔒 {shiftLockLabel}
                   </Button>
                 </span>
               </Tooltip>

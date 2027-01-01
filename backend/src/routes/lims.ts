@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { authMiddleware } from '../middleware/auth.js';
 import { autoAdvanceVisitToStatus, autoAdvanceVisitTask } from './workflow.js';
 import { isHardResetActive } from '../utils/resetState.js';
+import { evaluateEmergencyCreditStatus } from '../services/emergencyCreditPolicy.js';
 
 const router = Router();
 import { prisma } from '../prisma.js';
@@ -33,11 +34,98 @@ router.get('/catalog', authMiddleware, async (req, res, next) => {
     if (category) where.category = category;
     if (isActive !== undefined) where.isActive = isActive === 'true';
     if (search) where.testName = { contains: String(search) };
-    const tests = await prisma.labTestCatalog.findMany({
-      where,
-      orderBy: [{ category: 'asc' }, { testName: 'asc' }],
+
+    const [tests, reagents] = await Promise.all([
+      prisma.labTestCatalog.findMany({
+        where,
+        orderBy: [{ category: 'asc' }, { testName: 'asc' }],
+      }),
+      prisma.labInventoryItem.findMany({
+        where: { isActive: true, category: 'REAGENT' },
+        select: {
+          id: true,
+          itemCode: true,
+          itemName: true,
+          department: true,
+          currentStock: true,
+          minimumStock: true,
+          unit: true,
+          expiryDate: true,
+        },
+      }).catch(() => [] as any[]),
+    ]);
+
+    const now = new Date();
+    const mapCategoryToDept = (cat: string) => {
+      const c = String(cat || '').toUpperCase();
+      if (c.includes('HAEM') || c.includes('HEM')) return 'HAEMATOLOGY';
+      if (c.includes('CHEM') || c.includes('BIOCHEM')) return 'CHEMICAL_PATHOLOGY';
+      if (c.includes('MICRO') || c.includes('PARA') || c.includes('BACT')) return 'MICROBIOLOGY';
+      if (c.includes('IMMUN') || c.includes('SERO') || c.includes('VIROL')) return 'IMMUNOLOGY_SEROLOGY';
+      if (c.includes('BLOOD')) return 'BLOOD_BANK';
+      return '';
+    };
+
+    const enriched = tests.map((t) => {
+      const nameLower = `${t.testName} ${t.testCode} ${t.subCategory || ''}`.toLowerCase();
+      const keywords: string[] = [];
+      if (nameLower.includes('glucose') || nameLower.includes('fbs') || nameLower.includes('rbs') || nameLower.includes('blood sugar')) keywords.push('glucose');
+      if (nameLower.includes('hba1c') || nameLower.includes('glycated')) keywords.push('hba1c', 'a1c');
+      if (nameLower.includes('widal') || nameLower.includes('typhoid')) keywords.push('widal');
+      if (nameLower.includes('hiv') || nameLower.includes('retroviral') || nameLower.includes('rvs')) keywords.push('hiv', 'determine', 'unigold');
+      if (nameLower.includes('malaria') || nameLower.includes('mp')) keywords.push('malaria', 'giemsa', 'rdt');
+      if (nameLower.includes('blood group') || nameLower.includes('abo') || nameLower.includes('rhesus')) keywords.push('blood grouping', 'anti-a');
+      if (nameLower.includes('fbc') || nameLower.includes('cbc') || nameLower.includes('full blood') || nameLower.includes('haemoglobin')) keywords.push('sysmex', 'cellpack', 'stromatolyser', 'diluent');
+      if (nameLower.includes('tb') || nameLower.includes('genexpert') || nameLower.includes('mtb') || nameLower.includes('afb')) keywords.push('genexpert', 'mtb', 'ziehl');
+      if (nameLower.includes('culture') || nameLower.includes('mcs') || nameLower.includes('m/c/s') || nameLower.includes('swab')) keywords.push('agar');
+      if (nameLower.includes('hepatitis') || nameLower.includes('hbsag') || nameLower.includes('hcv')) keywords.push('hbsag', 'hepatitis', 'hcv');
+      if (nameLower.includes('pregnancy') || nameLower.includes('pt') || nameLower.includes('hcg')) keywords.push('hcg', 'pregnancy');
+      if (nameLower.includes('urinalysis') || nameLower.includes('urine')) keywords.push('urinalysis', 'combi', 'strip');
+
+      let matched = keywords.length > 0
+        ? reagents.filter((r: any) => keywords.some((kw) => String(r.itemName || '').toLowerCase().includes(kw)))
+        : [];
+
+      // Fallback: check if specific test words appear in any reagent name
+      if (matched.length === 0) {
+        const words = t.testName.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+        matched = reagents.filter((r: any) => words.some((w) => String(r.itemName || '').toLowerCase().includes(w)));
+      }
+
+      // If still no specific reagent linked, check if ALL reagents in that department are depleted
+      const deptKey = mapCategoryToDept(t.category);
+      const deptReagents = deptKey ? reagents.filter((r: any) => String(r.department || '').toUpperCase() === deptKey) : [];
+
+      let reagentStatus: 'AVAILABLE' | 'LOW_STOCK' | 'OUT_OF_STOCK' = 'AVAILABLE';
+      let reagentNote = 'Reagent Available';
+
+      const targetReagents = matched.length > 0 ? matched : [];
+      const outOfStock = targetReagents.find((r: any) => Number(r.currentStock ?? 0) <= 0);
+      const expired = targetReagents.find((r: any) => r.expiryDate && new Date(r.expiryDate) < now);
+      const lowStock = targetReagents.find((r: any) => Number(r.currentStock ?? 0) > 0 && Number(r.currentStock ?? 0) <= Number(r.minimumStock ?? 0));
+
+      if (outOfStock) {
+        reagentStatus = 'OUT_OF_STOCK';
+        reagentNote = `Reagent Finished: ${outOfStock.itemName} (0 ${outOfStock.unit || 'units'})`;
+      } else if (expired) {
+        reagentStatus = 'OUT_OF_STOCK';
+        reagentNote = `Reagent Expired: ${expired.itemName}`;
+      } else if (lowStock) {
+        reagentStatus = 'LOW_STOCK';
+        reagentNote = `Low Reagent: ${lowStock.itemName} (${lowStock.currentStock} ${lowStock.unit || 'left'})`;
+      } else if (deptReagents.length > 0 && deptReagents.every((r: any) => Number(r.currentStock ?? 0) <= 0)) {
+        reagentStatus = 'OUT_OF_STOCK';
+        reagentNote = `Department Reagents Out of Stock (${deptKey})`;
+      }
+
+      return {
+        ...t,
+        reagentStatus,
+        reagentNote,
+      };
     });
-    res.json(tests);
+
+    res.json(enriched);
   } catch (e) { next(e); }
 });
 
@@ -233,6 +321,10 @@ router.post('/orders', authMiddleware, async (req: any, res, next) => {
 
     if (!patientId || !rawTests || rawTests.length === 0) {
       return res.status(400).json({ error: 'patientId and at least one test are required' });
+    }
+    const patStatusCheck = await prisma.patient.findUnique({ where: { id: patientId }, select: { status: true } }).catch(() => null);
+    if (String(patStatusCheck?.status || '').toUpperCase() === 'DECEASED') {
+      return res.status(400).json({ error: 'Cannot create laboratory orders for a DECEASED patient.' });
     }
     if (rawTests.length > 50) {
       return res.status(400).json({ error: 'A single order cannot contain more than 50 tests' });
@@ -453,6 +545,18 @@ router.post('/specimens', authMiddleware, async (req, res, next) => {
     const order = await prisma.labOrder.findUnique({ where: { id: orderId } });
     if (!order) return res.status(404).json({ error: 'Lab order not found' });
     if (order.status === 'CANCELLED') return res.status(400).json({ error: 'Cannot collect specimen for a cancelled order' });
+
+    // ── Emergency Stabilization Credit Shield Gate Check (24h / ₦50,000 Cap) ──
+    if (['UNPAID', 'PENDING'].includes(String(order.paymentStatus || '').toUpperCase()) && Number(order.totalAmount || 0) > 0) {
+      const creditStatus = await evaluateEmergencyCreditStatus(order.patientId);
+      if (creditStatus.isEmergencyActive && !creditStatus.shieldActive) {
+        return res.status(402).json({
+          error: creditStatus.reason,
+          code: creditStatus.status,
+          emergencyCreditStatus: creditStatus,
+        });
+      }
+    }
 
     // Generate barcode
     const barcodeId = `SPC-${Date.now()}-${Math.random().toString(36).substr(2, 5).toUpperCase()}`;

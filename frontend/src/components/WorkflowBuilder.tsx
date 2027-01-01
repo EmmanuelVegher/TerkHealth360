@@ -1,7 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { Card, CardContent, Typography, Box, Select, MenuItem, Button, Grid, Chip } from '@mui/material';
+import {
+  Card,
+  CardContent,
+  Typography,
+  Box,
+  Select,
+  MenuItem,
+  Button,
+  Grid,
+  Chip,
+  Switch,
+  FormControlLabel,
+  TextField,
+  Stack,
+  Alert,
+  Divider,
+} from '@mui/material';
 import { DragDropContext, Droppable, Draggable, DropResult } from '@hello-pangea/dnd';
-import { AccountTree, Save, DragIndicator } from '@mui/icons-material';
+import { AccountTree, Save, DragIndicator, Shield } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
 
@@ -33,11 +49,62 @@ export const WorkflowBuilder = () => {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
   const [activeSteps, setActiveSteps] = useState<any[]>([]);
   const [configs, setConfigs] = useState<Record<string, boolean>>({});
+  const [emPolicy, setEmPolicy] = useState({
+    enabled: true,
+    windowHours: 24,
+    creditLimitNgn: 50000,
+    warningThresholdPercent: 80,
+    coveredDepartments: {
+      pharmacy: true,
+      laboratory: true,
+      radiology: true,
+      emar: true,
+      procedures: true,
+    },
+  });
+  const [savingEmPolicy, setSavingEmPolicy] = useState(false);
 
   useEffect(() => {
     fetchConfigs();
     fetchTemplates();
+    fetchEmergencyPolicy();
   }, []);
+
+  const fetchEmergencyPolicy = async () => {
+    try {
+      const res = await api.get('/workflow/emergency-credit-policy');
+      if (res.data?.data) {
+        setEmPolicy(prev => ({
+          ...prev,
+          ...res.data.data,
+          coveredDepartments: {
+            ...prev.coveredDepartments,
+            ...(res.data.data.coveredDepartments || {}),
+          },
+        }));
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleSaveEmergencyPolicy = async () => {
+    setSavingEmPolicy(true);
+    try {
+      await api.put('/workflow/emergency-credit-policy', {
+        enabled: emPolicy.enabled,
+        windowHours: Number(emPolicy.windowHours) || 24,
+        creditLimitNgn: Number(emPolicy.creditLimitNgn) || 50000,
+        warningThresholdPercent: Number(emPolicy.warningThresholdPercent) || 80,
+        coveredDepartments: emPolicy.coveredDepartments,
+      });
+      enqueueSnackbar('🛡️ Emergency Stabilization Credit Shield policy saved!', { variant: 'success' });
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to save Emergency Credit policy', { variant: 'error' });
+    } finally {
+      setSavingEmPolicy(false);
+    }
+  };
 
   const fetchConfigs = async () => {
     try {
@@ -169,6 +236,118 @@ export const WorkflowBuilder = () => {
   };
 
   return (
+    <Stack spacing={3}>
+      {/* Configurable 24-Hour / ₦50,000 Emergency Stabilization Credit Shield Policy */}
+      <Card elevation={0} sx={{ borderRadius: 3, border: '1.5px solid #a7f3d0', bgcolor: '#f0fdf4' }}>
+        <CardContent sx={{ p: 3 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5, mb: 1.5 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.2 }}>
+              <Shield sx={{ color: '#059669' }} />
+              <Box>
+                <Typography variant="h6" fontWeight={800} sx={{ color: '#065f46' }}>
+                  Emergency Stabilization Credit Shield Policy (Unblocked A&amp;E Window)
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Allows Emergency patients (from Records check-in or A&amp;E Quick Admit) to receive prescriptions, labs &amp; eMAR care without billing blocks during the stabilization window until the credit cap or time limit is reached.
+                </Typography>
+              </Box>
+            </Box>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={emPolicy.enabled}
+                  color="success"
+                  onChange={e => setEmPolicy(prev => ({ ...prev, enabled: e.target.checked }))}
+                />
+              }
+              label={<Typography variant="body2" fontWeight={800}>{emPolicy.enabled ? 'Shield Enabled' : 'Disabled (Pay-As-You-Go)'}</Typography>}
+            />
+          </Box>
+
+          <Grid container spacing={2} sx={{ mt: 0.5 }}>
+            <Grid item xs={12} sm={4}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Stabilization Window (Hours)"
+                value={emPolicy.windowHours}
+                onChange={e => setEmPolicy(prev => ({ ...prev, windowHours: Number(e.target.value) }))}
+                helperText="Default: 24 hours. After expiry, switches to Pay-As-You-Go."
+                sx={{ bgcolor: '#fff', borderRadius: 1 }}
+              />
+            </Grid>
+            <Grid item xs={12} sm={4}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Unblocked Credit Cap (₦)"
+                value={emPolicy.creditLimitNgn}
+                onChange={e => setEmPolicy(prev => ({ ...prev, creditLimitNgn: Number(e.target.value) }))}
+                helperText="Default: ₦50,000. Locks when unpaid emergency bills reach cap."
+                sx={{ bgcolor: '#fff', borderRadius: 1 }}
+              />
+            </Grid>
+            <Grid item xs={12} sm={4}>
+              <TextField
+                fullWidth
+                size="small"
+                type="number"
+                label="Early Warning Alert (%)"
+                value={emPolicy.warningThresholdPercent}
+                onChange={e => setEmPolicy(prev => ({ ...prev, warningThresholdPercent: Number(e.target.value) }))}
+                helperText="Turns amber at e.g. 80% (₦40,000) to notify relatives."
+                sx={{ bgcolor: '#fff', borderRadius: 1 }}
+              />
+            </Grid>
+          </Grid>
+
+          <Divider sx={{ my: 2 }} />
+
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
+            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+              <Typography variant="caption" fontWeight={800} color="text.secondary">UNBLOCKED DURING WINDOW:</Typography>
+              {(['pharmacy', 'laboratory', 'radiology', 'emar', 'procedures'] as const).map(dept => (
+                <Chip
+                  key={dept}
+                  size="small"
+                  label={dept.toUpperCase()}
+                  color={emPolicy.coveredDepartments[dept] ? 'success' : 'default'}
+                  variant={emPolicy.coveredDepartments[dept] ? 'filled' : 'outlined'}
+                  onClick={() =>
+                    setEmPolicy(prev => ({
+                      ...prev,
+                      coveredDepartments: {
+                        ...prev.coveredDepartments,
+                        [dept]: !prev.coveredDepartments[dept],
+                      },
+                    }))
+                  }
+                  sx={{ fontWeight: 700, cursor: 'pointer' }}
+                />
+              ))}
+            </Stack>
+            <Button
+              variant="contained"
+              color="success"
+              startIcon={<Save />}
+              disabled={savingEmPolicy}
+              onClick={handleSaveEmergencyPolicy}
+              sx={{ fontWeight: 800, bgcolor: '#059669', '&:hover': { bgcolor: '#047857' } }}
+            >
+              {savingEmPolicy ? 'Saving...' : 'Save Emergency Policy'}
+            </Button>
+          </Box>
+
+          <Alert severity="info" sx={{ mt: 2, borderRadius: 2, py: 0.5 }}>
+            <Typography variant="caption">
+              <strong>How it works:</strong> Paying part of the balance at Cashier within the {emPolicy.windowHours}h window automatically re-opens the shield if unpaid balance drops below ₦{Number(emPolicy.creditLimitNgn || 50000).toLocaleString()}. Once {emPolicy.windowHours} hours elapse, standard Pay-As-You-Go applies regardless of balance, and Cashier generates one consolidated receipt.
+            </Typography>
+          </Alert>
+        </CardContent>
+      </Card>
+
     <Card elevation={0} sx={{ border: '1px solid rgba(0,0,0,0.08)', borderRadius: 3, mb: 3 }}>
       <CardContent sx={{ p: 3 }}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
@@ -279,5 +458,6 @@ export const WorkflowBuilder = () => {
         </DragDropContext>
       </CardContent>
     </Card>
+    </Stack>
   );
 };

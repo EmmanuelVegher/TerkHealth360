@@ -1612,29 +1612,73 @@ export const BiometricAttendanceClock: React.FC = () => {
                             fullWidth
                             variant="contained"
                             color={isClockedIn ? 'error' : isOnApprovedLeave ? 'warning' : 'success'}
-                            disabled={actionLoading || (isOnApprovedLeave && !isClockedIn)}
+                            disabled={
+                              actionLoading ||
+                              (!isClockedIn && (
+                                isOnApprovedLeave ||
+                                serverStatus?.shiftAccess?.allowedToClockIn === false ||
+                                serverStatus?.shiftAccess?.reason === 'PENDING_MATRON_APPROVAL' ||
+                                serverStatus?.scheduledShift?.status === 'PENDING_MATRON_APPROVAL'
+                              ))
+                            }
                             onClick={() => {
                               if (isOnApprovedLeave && !isClockedIn) {
                                 enqueueSnackbar(`🚫 Clock-In Disabled: You are currently on Approved ${activeApprovedLeave?.type || 'Annual'} Leave (${activeApprovedLeave?.startDate} to ${activeApprovedLeave?.endDate}). Duty assigned to relief officer ${activeApprovedLeave?.reliefOfficer || 'Reliever'}.`, { variant: 'warning' });
                                 return;
                               }
+                              const pendingMatron =
+                                serverStatus?.shiftAccess?.reason === 'PENDING_MATRON_APPROVAL' ||
+                                serverStatus?.scheduledShift?.status === 'PENDING_MATRON_APPROVAL';
+                              if (!isClockedIn && pendingMatron) {
+                                enqueueSnackbar('🔒 Clock-In Locked: Your duty roster is awaiting final approval from the Nursing Unit Lead (Matron / Director of Nursing).', { variant: 'warning' });
+                                return;
+                              }
+                              if (!isClockedIn && serverStatus?.shiftAccess?.allowedToClockIn === false) {
+                                enqueueSnackbar('🔒 Clock-In Locked: No approved active duty shift is scheduled for you right now. Contact your Unit Lead or Hospital Administrator.', { variant: 'warning' });
+                                return;
+                              }
                               openPunchModal(isClockedIn ? 'OUT' : 'IN');
                             }}
-                            startIcon={actionLoading ? <CircularProgress size={18} color="inherit" /> : isClockedIn ? <Stop /> : isOnApprovedLeave ? <Lock sx={{ color: '#fff !important' }} /> : <PlayArrow />}
+                            startIcon={
+                              actionLoading ? (
+                                <CircularProgress size={18} color="inherit" />
+                              ) : isClockedIn ? (
+                                <Stop />
+                              ) : (isOnApprovedLeave || serverStatus?.shiftAccess?.allowedToClockIn === false || serverStatus?.shiftAccess?.reason === 'PENDING_MATRON_APPROVAL' || serverStatus?.scheduledShift?.status === 'PENDING_MATRON_APPROVAL') ? (
+                                <Lock sx={{ color: '#fff !important' }} />
+                              ) : (
+                                <PlayArrow />
+                              )
+                            }
                             sx={{
                               fontWeight: 800,
                               textTransform: 'none',
                               borderRadius: 2,
                               py: 1,
-                              ...(isOnApprovedLeave && !isClockedIn ? {
+                              ...(!isClockedIn && (isOnApprovedLeave || serverStatus?.shiftAccess?.reason === 'PENDING_MATRON_APPROVAL' || serverStatus?.scheduledShift?.status === 'PENDING_MATRON_APPROVAL') ? {
                                 bgcolor: '#d97706 !important',
+                                color: '#ffffff !important',
+                                cursor: 'not-allowed',
+                                pointerEvents: 'auto !important'
+                              } : !isClockedIn && serverStatus?.shiftAccess?.allowedToClockIn === false ? {
+                                bgcolor: '#dc2626 !important',
                                 color: '#ffffff !important',
                                 cursor: 'not-allowed',
                                 pointerEvents: 'auto !important'
                               } : {})
                             }}
                           >
-                            {actionLoading ? 'Processing...' : isClockedIn ? 'Clock Out Now' : isOnApprovedLeave ? '🔒 Locked (On Approved Leave)' : 'Clock In Now'}
+                            {actionLoading
+                              ? 'Processing...'
+                              : isClockedIn
+                              ? 'Clock Out Now'
+                              : isOnApprovedLeave
+                              ? '🔒 Locked (On Approved Leave)'
+                              : (serverStatus?.shiftAccess?.reason === 'PENDING_MATRON_APPROVAL' || serverStatus?.scheduledShift?.status === 'PENDING_MATRON_APPROVAL')
+                              ? '🔒 Awaiting Matron / Unit Lead Approval'
+                              : serverStatus?.shiftAccess?.allowedToClockIn === false
+                              ? (serverStatus?.shiftAccess?.reason === 'NO_ASSIGNED_SHIFT' ? '🔒 No Shift Assigned' : '🔒 Shift Not Active')
+                              : 'Clock In Now'}
                           </Button>
                         </span>
                       </Tooltip>

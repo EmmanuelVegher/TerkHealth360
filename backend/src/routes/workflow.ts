@@ -3,6 +3,10 @@ import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth.js';
 import { logAudit } from '../utils/auditHelper.js';
 import { prisma } from '../prisma.js';
+import {
+  getEmergencyCreditPolicy,
+  updateEmergencyCreditPolicy,
+} from '../services/emergencyCreditPolicy.js';
 
 const router = Router();
 
@@ -34,7 +38,7 @@ export const DEFAULT_TEMPLATES = [
   {
     name: 'Quick Admit Patient to A&E',
     visitType: 'EMERGENCY',
-    description: 'Emergency A&E Quick Intake — Immediate nursing triage, resus/trolley bed allocation, STAT labs/meds, retrospective billing after stabilization.',
+    description: 'Emergency A&E Quick Intake — 24-Hour / ₦50,000 Unblocked Stabilization Credit Shield (labs, pharmacy & eMAR unblocked during window until cap or 24h expiry, then Pay-As-You-Go & Consolidated Cashier Receipt).',
     isDefault: true,
     steps: [
       { stepOrder: 1, statusCode: 'REGISTERED', label: 'A&E Quick Intake Registered', description: 'Emergency arrival registered at A&E desk or triage bay', assignedRole: 'NURSE', isBillingGate: false, isOptional: false, skipForEmergency: false, module: 'emergency', moduleRoute: '/ipd/emergency' },
@@ -221,6 +225,20 @@ export const DEFAULT_CONSULTATION_SERVICES = [
   { code: 'ANC-VISIT', name: 'Antenatal Care Visit', category: 'ANC', price: 2500, description: 'Antenatal care routine visit', duration: 30, requiresDoctor: false },
   { code: 'EMERGENCY', name: 'Emergency Consultation', category: 'EMERGENCY', price: 0, description: 'Emergency triage and consultation (billed post-treatment)', duration: 60, requiresDoctor: true },
   { code: 'TELEMEDICINE', name: 'Telemedicine Consultation', category: 'GENERAL', price: 1500, description: 'Remote video consultation', duration: 15, requiresDoctor: true },
+  { code: 'BIRTH-CERT-FEE', name: 'Official Birth Certificate Issuance Fee', category: 'GENERAL', price: 0, description: 'Configurable administrative fee for generating/issuing hospital Birth Certificate (₦0 = free)', duration: 10, requiresDoctor: false },
+  { code: 'DEATH-CERT-FEE', name: 'Official Medical Death Certificate (MCCD) Fee', category: 'GENERAL', price: 0, description: 'Configurable administrative fee for issuing WHO Medical Certificate of Cause of Death (₦0 = free)', duration: 15, requiresDoctor: false },
+  // Nursing Procedures & Respiratory Equipment Therapy (Oxygen, Nebulizer, Suction, Wound Dressing, Circumcision)
+  { code: 'OXY-HOURLY', name: 'Oxygen Therapy (Per Hour)', category: 'PROCEDURE', price: 1500, description: 'Continuous bedside medical oxygen therapy billed per hour of use', duration: 60, requiresDoctor: false },
+  { code: 'OXY-CYLINDER', name: 'Oxygen Cylinder (Full Bedside Cylinder)', category: 'PROCEDURE', price: 12000, description: 'Full bedside medical oxygen cylinder allocation', duration: 60, requiresDoctor: false },
+  { code: 'NEB-SESSION', name: 'Nebulization Therapy (Per Session)', category: 'PROCEDURE', price: 2000, description: 'Respiratory nebulizer medication inhalation session', duration: 20, requiresDoctor: false },
+  { code: 'SUCTION-USE', name: 'Airway Suctioning (Suction Machine)', category: 'PROCEDURE', price: 2500, description: 'Bedside electric/manual suction machine airway clearance', duration: 15, requiresDoctor: false },
+  { code: 'PROC-WOUND-MINOR', name: 'Wound Dressing (Minor / Simple)', category: 'PROCEDURE', price: 2000, description: 'Sterile minor wound cleaning and dressing change', duration: 20, requiresDoctor: false },
+  { code: 'PROC-WOUND-MAJOR', name: 'Wound Dressing (Major / Post-Op / Infected)', category: 'PROCEDURE', price: 4500, description: 'Extensive sterile wound debridement and post-op dressing', duration: 35, requiresDoctor: false },
+  { code: 'PROC-CIRCUMCISION', name: 'Circumcision (Paediatric / Adult)', category: 'PROCEDURE', price: 15000, description: 'Hospital circumcision procedure with sterile dressing', duration: 40, requiresDoctor: true },
+  { code: 'PROC-CATHETER', name: 'Urinary Catheterization / Removal', category: 'PROCEDURE', price: 3500, description: 'Sterile Foley urethral catheter insertion or removal', duration: 20, requiresDoctor: false },
+  { code: 'PROC-SUTURE', name: 'Suturing / Suture Removal', category: 'PROCEDURE', price: 4000, description: 'Minor laceration suturing or post-op stitch removal', duration: 25, requiresDoctor: false },
+  { code: 'PROC-IV-CANNULA', name: 'IV Cannulation / Infusion Line Setup', category: 'PROCEDURE', price: 1500, description: 'Peripheral intravenous cannula insertion & infusion setup', duration: 15, requiresDoctor: false },
+  { code: 'PROC-FOREIGN-BODY', name: 'Foreign Body Removal (Ear / Nose / Skin)', category: 'PROCEDURE', price: 5000, description: 'Clinical extraction of foreign body from ear, nose, or soft tissue', duration: 25, requiresDoctor: false },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1326,6 +1344,35 @@ router.delete('/consultation-services/:id', authMiddleware, async (req, res, nex
   try {
     await prisma.consultationService.update({ where: { id: req.params.id }, data: { isActive: false } });
     res.json({ success: true, message: 'Service deactivated' });
+  } catch (e) { next(e); }
+});
+
+// ── Emergency Stabilization Credit Shield Policy (Configurable 24h / ₦50,000 Cap) ──
+router.get('/emergency-credit-policy', authMiddleware, async (_req, res, next) => {
+  try {
+    const policy = await getEmergencyCreditPolicy();
+    res.json({ success: true, data: policy });
+  } catch (e) { next(e); }
+});
+
+router.put('/emergency-credit-policy', authMiddleware, async (req: any, res, next) => {
+  try {
+    const schema = z.object({
+      enabled: z.boolean().optional(),
+      windowHours: z.number().min(1).max(168).optional(),
+      creditLimitNgn: z.number().min(0).max(10000000).optional(),
+      warningThresholdPercent: z.number().min(50).max(99).optional(),
+      coveredDepartments: z.object({
+        pharmacy: z.boolean().optional(),
+        laboratory: z.boolean().optional(),
+        radiology: z.boolean().optional(),
+        emar: z.boolean().optional(),
+        procedures: z.boolean().optional(),
+      }).optional(),
+    });
+    const payload = schema.parse(req.body || {});
+    const updated = await updateEmergencyCreditPolicy(payload as any);
+    res.json({ success: true, data: updated, message: 'Emergency Stabilization Credit Policy updated successfully.' });
   } catch (e) { next(e); }
 });
 

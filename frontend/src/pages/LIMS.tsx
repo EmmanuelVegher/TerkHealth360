@@ -41,6 +41,7 @@ import { OpenMedUnitCoPilot } from '../components/OpenMedUnitCoPilot';
 import { lookupLabTestMetadata, analyzeLabResultWithOpenMed, draftLabNarrativeReport, deriveLabInterpretation, LAB_DATA_DICTIONARY, LAB_INVENTORY_DICTIONARY, lookupLabInventoryItem, LAB_EQUIPMENT_DICTIONARY, lookupLabEquipmentItem, LAB_QC_CONTROL_DICTIONARY, LAB_STAFF_LIST, lookupLabQcControl } from '../utils/labDictionary';
 import { isUserLabStaff } from '../utils/roleUtils';
 import { API_BASE_URL } from '../services/api';
+import { useLiveDataRefresh } from '../utils/liveDataEvents';
 
 const API = `${API_BASE_URL}/lims`;
 
@@ -1584,6 +1585,15 @@ const LIMS = () => {
     }
   }, []);
 
+  useLiveDataRefresh(
+    () => {
+      fetchOrders(true);
+      fetchCriticalAlerts();
+    },
+    ['lims', 'billing', 'visits', 'patients', 'ipd', 'emergency', 'opd', 'nursing', 'general'],
+    350
+  );
+
   useEffect(() => {
     fetchOrders();
     fetchCatalog();
@@ -2455,7 +2465,29 @@ const LIMS = () => {
           {['STAT', 'CRITICAL', 'URGENT', 'ROUTINE'].map(p => <MenuItem key={p} value={p}>{p}</MenuItem>)}
         </TextField>
         <Button variant="outlined" startIcon={<Refresh />} onClick={() => fetchOrders()} size="small">Refresh</Button>
-        <Button variant="contained" startIcon={<Add />} onClick={openNewOrderBlank} sx={{ ml: 'auto' }}>New Lab Order</Button>
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ ml: { xs: 0, md: 'auto' } }}>
+          <Tooltip title="For outside clients who do NOT have a hospital folder yet (no registration fee charged — register, pick tests & send to Cashier)">
+            <Button
+              variant="outlined"
+              color="secondary"
+              startIcon={<PersonAdd />}
+              onClick={() => setOpenExternalModal(true)}
+              sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+            >
+              External Client (No Folder)
+            </Button>
+          </Tooltip>
+          <Tooltip title="For existing hospital patients who already have a folder and came directly for lab tests (no doctor consultation needed — sent straight to Cashier)">
+            <Button
+              variant="contained"
+              startIcon={<Add />}
+              onClick={openNewOrderBlank}
+              sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2 }}
+            >
+              New Lab Order (Hospital Patient)
+            </Button>
+          </Tooltip>
+        </Stack>
       </Box>
 
       {loading && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
@@ -2509,55 +2541,97 @@ const LIMS = () => {
         </Box>
       )}
 
-      <TableContainer component={Paper} sx={{ boxShadow: '0 2px 20px rgba(0,0,0,0.06)', borderRadius: 3 }}>
-        <Table size="small">
+      {/* Desktop & Tablet Wrapped Table (Zero Horizontal Scroll) */}
+      <TableContainer
+        component={Paper}
+        sx={{
+          display: { xs: 'none', md: 'block' },
+          boxShadow: '0 2px 20px rgba(0,0,0,0.06)',
+          borderRadius: 3,
+          overflowX: 'hidden',
+        }}
+      >
+        <Table size="small" sx={{ tableLayout: 'fixed', width: '100%' }}>
           <TableHead>
-            <TableRow sx={{ '& th': { fontWeight: 700, color: 'text.secondary', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: 0.5, bgcolor: alpha(theme.palette.primary.main, 0.04) } }}>
-              <TableCell>Order No.</TableCell>
-              <TableCell>Patient</TableCell>
-              <TableCell>Tests</TableCell>
-              <TableCell>Priority</TableCell>
-              <TableCell>Status</TableCell>
-              <TableCell>Payment</TableCell>
-              <TableCell>Amount (₦)</TableCell>
-              <TableCell>Ordered</TableCell>
-              <TableCell align="right">Actions</TableCell>
+            <TableRow
+              sx={{
+                '& th': {
+                  fontWeight: 800,
+                  color: 'text.secondary',
+                  fontSize: '0.7rem',
+                  textTransform: 'uppercase',
+                  letterSpacing: 0.3,
+                  bgcolor: alpha(theme.palette.primary.main, 0.04),
+                  whiteSpace: 'normal',
+                  wordBreak: 'break-word',
+                  lineHeight: 1.25,
+                  px: 1,
+                  py: 1.25,
+                },
+              }}
+            >
+              <TableCell sx={{ width: '13%' }}>Order No.</TableCell>
+              <TableCell sx={{ width: '16%' }}>Patient</TableCell>
+              <TableCell sx={{ width: '22%' }}>Tests</TableCell>
+              <TableCell sx={{ width: '9%' }}>Priority</TableCell>
+              <TableCell sx={{ width: '11%' }}>Status</TableCell>
+              <TableCell sx={{ width: '9%' }}>Payment</TableCell>
+              <TableCell sx={{ width: '8%' }}>Amount</TableCell>
+              <TableCell sx={{ width: '12%' }} align="right">Actions</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
             {filteredOrders.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={9} align="center" sx={{ py: 6, color: 'text.secondary' }}>
+                <TableCell colSpan={8} align="center" sx={{ py: 6, color: 'text.secondary' }}>
                   <Science sx={{ fontSize: 48, opacity: 0.3, mb: 1, display: 'block', mx: 'auto' }} />
                   No lab orders found
                 </TableCell>
               </TableRow>
             ) : filteredOrders.map(order => (
-              <TableRow key={order.id} hover sx={{ '&:last-child td': { border: 0 } }}>
+              <TableRow
+                key={order.id}
+                hover
+                sx={{
+                  '&:last-child td': { border: 0 },
+                  '& td': { px: 1, py: 1, verticalAlign: 'middle', wordBreak: 'break-word', whiteSpace: 'normal' },
+                }}
+              >
                 <TableCell>
-                  <Stack direction="row" spacing={1} alignItems="center">
-                    <Typography variant="body2" fontWeight={800} color="primary.main">{order.orderNumber}</Typography>
+                  <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap">
+                    <Typography variant="caption" fontWeight={800} color="primary.main" sx={{ fontSize: '0.74rem', lineHeight: 1.2 }}>
+                      {order.orderNumber}
+                    </Typography>
                     {order.criticalAlerts?.length > 0 && (
                       <Tooltip title="Critical value alert!">
-                        <NotificationsActive sx={{ fontSize: 16, color: 'error.main' }} />
+                        <NotificationsActive sx={{ fontSize: 15, color: 'error.main' }} />
                       </Tooltip>
                     )}
                   </Stack>
-                  <Typography variant="caption" color="text.secondary">{order.department}</Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: '0.64rem' }}>
+                    {order.department}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" display="block" sx={{ fontSize: '0.62rem' }}>
+                    {new Date(order.orderedAt).toLocaleDateString('en-GB')} · {new Date(order.orderedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </Typography>
                 </TableCell>
                 <TableCell>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <Avatar sx={{ width: 32, height: 32, fontSize: '0.72rem', bgcolor: alpha('#3b5bdb', 0.12), color: '#3b5bdb', fontWeight: 800 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                    <Avatar sx={{ width: 28, height: 28, fontSize: '0.68rem', bgcolor: alpha('#3b5bdb', 0.12), color: '#3b5bdb', fontWeight: 800, flexShrink: 0 }}>
                       {order.patient.firstName[0]}{order.patient.lastName[0]}
                     </Avatar>
-                    <Box>
-                      <Typography variant="body2" fontWeight={700}>{order.patient.firstName} {order.patient.lastName}</Typography>
-                      <Typography variant="caption" color="text.secondary">{order.patient.patientNumber}</Typography>
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography variant="body2" fontWeight={700} sx={{ fontSize: '0.76rem', lineHeight: 1.2 }}>
+                        {order.patient.firstName} {order.patient.lastName}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.66rem', display: 'block' }}>
+                        {order.patient.patientNumber}
+                      </Typography>
                     </Box>
                   </Box>
                 </TableCell>
                 <TableCell>
-                  <Stack spacing={0.3}>
+                  <Stack spacing={0.4}>
                     {order.items.slice(0, 2).map(item => (
                       <Chip
                         key={item.id}
@@ -2565,20 +2639,26 @@ const LIMS = () => {
                         size="small"
                         icon={item.result?.isCritical ? <Warning sx={{ fontSize: 12 }} /> : undefined}
                         sx={{
-                          fontSize: '0.65rem', fontWeight: 600, height: 20,
+                          fontSize: '0.64rem',
+                          fontWeight: 600,
+                          height: 'auto',
+                          maxWidth: '100%',
+                          '& .MuiChip-label': { whiteSpace: 'normal', py: 0.3, lineHeight: 1.2 },
                           bgcolor: item.result ? alpha('#2f9e44', 0.1) : alpha('#868e96', 0.1),
-                          color: item.result ? '#2f9e44' : '#868e96',
+                          color: item.result ? '#2f9e44' : '#475569',
                         }}
                       />
                     ))}
                     {order.items.length > 2 && (
-                      <Typography variant="caption" color="text.secondary">+{order.items.length - 2} more</Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.66rem', fontWeight: 700 }}>
+                        +{order.items.length - 2} more test(s)
+                      </Typography>
                     )}
                   </Stack>
                 </TableCell>
                 <TableCell>
                   <Chip label={order.priority} size="small" color={PRIORITY_COLORS[order.priority] || 'default'}
-                    sx={{ fontWeight: 700, fontSize: '0.7rem' }} />
+                    sx={{ fontWeight: 700, fontSize: '0.64rem', maxWidth: '100%' }} />
                 </TableCell>
                 <TableCell><StatusChip status={order.status} /></TableCell>
                 <TableCell>
@@ -2586,29 +2666,25 @@ const LIMS = () => {
                     label={order.paymentStatus}
                     size="small"
                     sx={{
-                      fontSize: '0.7rem', fontWeight: 700,
+                      fontSize: '0.64rem', fontWeight: 700, maxWidth: '100%',
                       bgcolor: order.paymentStatus === 'PAID' ? alpha('#2f9e44', 0.1) : alpha('#f59f00', 0.1),
-                      color: order.paymentStatus === 'PAID' ? '#2f9e44' : '#f59f00',
+                      color: order.paymentStatus === 'PAID' ? '#2f9e44' : '#d97706',
                     }}
                   />
                 </TableCell>
                 <TableCell>
-                  <Typography variant="body2" fontWeight={700}>₦{Number(order.totalAmount).toLocaleString()}</Typography>
-                </TableCell>
-                <TableCell>
-                  <Typography variant="caption">{new Date(order.orderedAt).toLocaleDateString()}</Typography>
-                  <Typography variant="caption" display="block" color="text.secondary">
-                    {new Date(order.orderedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  <Typography variant="body2" fontWeight={800} sx={{ fontSize: '0.76rem' }}>
+                    ₦{Number(order.totalAmount).toLocaleString()}
                   </Typography>
                 </TableCell>
                 <TableCell align="right">
-                  <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                  <Stack direction="row" spacing={0.25} justifyContent="flex-end" flexWrap="wrap">
                     {isLabStaff && order.status === 'PENDING' && (
                       <Tooltip title={order.paymentStatus === 'PAID' ? "Collect Specimen" : "Client needs to make payments to the cashier before samples can be collected"}>
                         <span>
                           <IconButton
                             size="small"
-                            sx={{ color: order.paymentStatus === 'PAID' ? '#1c7ed6' : 'text.disabled' }}
+                            sx={{ p: 0.4, color: order.paymentStatus === 'PAID' ? '#1c7ed6' : 'text.disabled' }}
                             disabled={order.paymentStatus !== 'PAID'}
                             onClick={() => {
                               setSelectedOrder(order);
@@ -2622,7 +2698,7 @@ const LIMS = () => {
                     )}
                     {isLabStaff && ['SPECIMEN_COLLECTED', 'IN_PROGRESS'].includes(order.status) && order.items.some(i => !i.result) && (
                       <Tooltip title="Enter Results">
-                        <IconButton size="small" sx={{ color: '#ae3ec9' }} onClick={() => {
+                        <IconButton size="small" sx={{ p: 0.4, color: '#ae3ec9' }} onClick={() => {
                           const item = order.items.find(i => !i.result);
                           if (item) {
                             setSelectedOrder(order);
@@ -2634,13 +2710,13 @@ const LIMS = () => {
                       </Tooltip>
                     )}
                     <Tooltip title="View Details">
-                      <IconButton size="small" sx={{ color: '#3b5bdb' }} onClick={() => setSelectedOrder(order)}>
+                      <IconButton size="small" sx={{ p: 0.4, color: '#3b5bdb' }} onClick={() => setSelectedOrder(order)}>
                         <Visibility fontSize="small" />
                       </IconButton>
                     </Tooltip>
                     {order.status !== 'CANCELLED' && order.status !== 'COMPLETED' && (
                       <Tooltip title="Cancel Order">
-                        <IconButton size="small" sx={{ color: '#e03131' }} onClick={() => handleCancelOrder(order.id)}>
+                        <IconButton size="small" sx={{ p: 0.4, color: '#e03131' }} onClick={() => handleCancelOrder(order.id)}>
                           <Cancel fontSize="small" />
                         </IconButton>
                       </Tooltip>
@@ -2652,6 +2728,101 @@ const LIMS = () => {
           </TableBody>
         </Table>
       </TableContainer>
+
+      {/* Mobile & Small Tablet Responsive Card List */}
+      <Stack spacing={1.5} sx={{ display: { xs: 'flex', md: 'none' } }}>
+        {filteredOrders.length === 0 ? (
+          <Paper sx={{ p: 4, textAlign: 'center', borderRadius: 3, color: 'text.secondary' }}>
+            <Science sx={{ fontSize: 44, opacity: 0.3, mb: 1 }} />
+            <Typography variant="body2">No lab orders found</Typography>
+          </Paper>
+        ) : filteredOrders.map(order => (
+          <Paper key={order.id} variant="outlined" sx={{ p: 1.75, borderRadius: 2.5, bgcolor: '#fff' }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
+              <Box sx={{ minWidth: 0 }}>
+                <Typography variant="subtitle2" fontWeight={800} color="primary.main">{order.orderNumber}</Typography>
+                <Typography variant="body2" fontWeight={800}>{order.patient.firstName} {order.patient.lastName}</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {order.patient.patientNumber} · {order.department} · {new Date(order.orderedAt).toLocaleDateString('en-GB')}
+                </Typography>
+              </Box>
+              <Typography variant="subtitle2" fontWeight={900} color="#0f172a">
+                ₦{Number(order.totalAmount).toLocaleString()}
+              </Typography>
+            </Stack>
+
+            <Stack direction="row" spacing={0.6} flexWrap="wrap" useFlexGap sx={{ my: 1 }}>
+              <Chip label={order.priority} size="small" color={PRIORITY_COLORS[order.priority] || 'default'} sx={{ fontWeight: 700, fontSize: '0.68rem' }} />
+              <StatusChip status={order.status} />
+              <Chip
+                label={order.paymentStatus}
+                size="small"
+                sx={{
+                  fontSize: '0.68rem', fontWeight: 700,
+                  bgcolor: order.paymentStatus === 'PAID' ? alpha('#2f9e44', 0.1) : alpha('#f59f00', 0.1),
+                  color: order.paymentStatus === 'PAID' ? '#2f9e44' : '#d97706',
+                }}
+              />
+            </Stack>
+
+            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mb: 1.25 }}>
+              {order.items.map(item => (
+                <Chip
+                  key={item.id}
+                  label={item.test.testName}
+                  size="small"
+                  sx={{ fontSize: '0.68rem', fontWeight: 600, height: 'auto', '& .MuiChip-label': { whiteSpace: 'normal', py: 0.25 } }}
+                />
+              ))}
+            </Stack>
+
+            <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap>
+              <Button size="small" variant="outlined" startIcon={<Visibility />} onClick={() => setSelectedOrder(order)} sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5 }}>
+                View
+              </Button>
+              {isLabStaff && order.status === 'PENDING' && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  disabled={order.paymentStatus !== 'PAID'}
+                  startIcon={<Colorize />}
+                  onClick={() => {
+                    setSelectedOrder(order);
+                    setSpecimenForm(p => ({ ...p, collectedBy: user ? `${user.firstName} ${user.lastName}` : '' }));
+                    setSpecimenOpen(true);
+                  }}
+                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5 }}
+                >
+                  Collect
+                </Button>
+              )}
+              {isLabStaff && ['SPECIMEN_COLLECTED', 'IN_PROGRESS'].includes(order.status) && order.items.some(i => !i.result) && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="secondary"
+                  startIcon={<Edit />}
+                  onClick={() => {
+                    const item = order.items.find(i => !i.result);
+                    if (item) {
+                      setSelectedOrder(order);
+                      handleOpenResultDialog(item);
+                    }
+                  }}
+                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 1.5 }}
+                >
+                  Enter Results
+                </Button>
+              )}
+              {order.status !== 'CANCELLED' && order.status !== 'COMPLETED' && (
+                <Button size="small" color="error" startIcon={<Cancel />} onClick={() => handleCancelOrder(order.id)} sx={{ textTransform: 'none', fontWeight: 700 }}>
+                  Cancel
+                </Button>
+              )}
+            </Stack>
+          </Paper>
+        ))}
+      </Stack>
 
       {/* Order Detail Side Panel */}
       {selectedOrder && (
@@ -4651,12 +4822,6 @@ const LIMS = () => {
           </Box>
           <Stack direction="row" spacing={1.5} alignItems="center">
             {loading && <LinearProgress sx={{ width: 80, borderRadius: 2 }} />}
-            <Button variant="contained" sx={{ bgcolor: 'rgba(255,255,255,0.2)', '&:hover': { bgcolor: 'rgba(255,255,255,0.3)' } }} startIcon={<EventNote />} onClick={() => setOpenApptModal(true)}>
-              Schedule Appt
-            </Button>
-            <Button variant="contained" sx={{ bgcolor: 'rgba(255,255,255,0.2)', '&:hover': { bgcolor: 'rgba(255,255,255,0.3)' } }} startIcon={<PersonAdd />} onClick={() => setOpenExternalModal(true)}>
-              Walk-in Client
-            </Button>
             <Tooltip title="Refresh LIMS Orders">
               <IconButton onClick={() => fetchOrders()} sx={{ color: '#fff', bgcolor: 'rgba(255,255,255,0.15)' }}>
                 <Refresh />
@@ -4720,7 +4885,7 @@ const LIMS = () => {
         <DialogContent sx={{ pt: '16px !important' }}>
           <Grid container spacing={2}>
             {/* Patient — show name badge when pre-filled, autocomplete search otherwise */}
-            <Grid item xs={12} sm={6}>
+            <Grid item xs={12}>
               {orderForm.visitId && selectedPatientName ? (
                 <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, px: 1.5, py: 1.25, bgcolor: 'action.hover' }}>
                   <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.25 }}>Patient</Typography>
@@ -4829,11 +4994,11 @@ const LIMS = () => {
                   renderInput={(params) => (
                     <TextField
                       {...params}
-                      label="Search Patient (name or MRN) *"
+                      label="Search Existing Hospital Patient (Name or MRN) *"
                       fullWidth
                       required
-                      placeholder="Click to select from recent 50 patients or type to search…"
-                      helperText="Select from recent 50 patients or type name / MRN to search"
+                      placeholder="Click to select from recent 50 patients or type name / MRN…"
+                      helperText="For patients who already have a hospital folder (no doctor visit required — sent straight to Cashier)"
                       InputProps={{
                         ...params.InputProps,
                         endAdornment: (
@@ -4847,25 +5012,6 @@ const LIMS = () => {
                   )}
                 />
               )}
-            </Grid>
-
-            {/* Requesting Clinician Dropdown */}
-            <Grid item xs={12} sm={6}>
-              <TextField
-                select
-                label="Requesting Clinician"
-                fullWidth
-                value={orderForm.requestedById}
-                onChange={e => setOrderForm(p => ({ ...p, requestedById: e.target.value }))}
-                helperText="Select the requesting doctor"
-              >
-                {labStaff.length === 0 && <MenuItem value=""><em>No staff found</em></MenuItem>}
-                {labStaff.map((s: any) => (
-                  <MenuItem key={s.id} value={s.id}>
-                    {s.firstName} {s.lastName} {s.designation ? `— ${s.designation}` : ''}
-                  </MenuItem>
-                ))}
-              </TextField>
             </Grid>
 
             {/* Department */}
@@ -4884,104 +5030,139 @@ const LIMS = () => {
               </TextField>
             </Grid>
 
-            {/* Diagnosis / ICD-10 dropdown */}
+            {/* Searchable Laboratory Tests Dropdown (Live Reagent Availability Status) */}
             <Grid item xs={12}>
-              <TextField
-                select
-                label="Diagnosis / ICD-10 Code"
-                fullWidth
-                value={orderForm.diagnosis}
-                onChange={e => setOrderForm(p => ({ ...p, diagnosis: e.target.value }))}
-                helperText="Select the most applicable diagnosis"
-                SelectProps={{ MenuProps: { PaperProps: { sx: { maxHeight: 280 } } } }}
-              >
-                <MenuItem value=""><em>— Select Diagnosis —</em></MenuItem>
-                {[
-                  { code: 'Z00.0', label: 'General medical examination' },
-                  { code: 'R50.9', label: 'Fever, unspecified' },
-                  { code: 'J06.9', label: 'Acute upper respiratory infection, unspecified' },
-                  { code: 'A09', label: 'Diarrhoea and gastroenteritis' },
-                  { code: 'B54', label: 'Malaria, unspecified' },
-                  { code: 'B50', label: 'Plasmodium falciparum malaria' },
-                  { code: 'B01.9', label: 'Chickenpox, unspecified' },
-                  { code: 'J18.9', label: 'Pneumonia, unspecified' },
-                  { code: 'N39.0', label: 'Urinary tract infection' },
-                  { code: 'I10', label: 'Essential (primary) hypertension' },
-                  { code: 'E11', label: 'Type 2 diabetes mellitus' },
-                  { code: 'E10', label: 'Type 1 diabetes mellitus' },
-                  { code: 'K29.7', label: 'Gastritis, unspecified' },
-                  { code: 'A01.0', label: 'Typhoid fever' },
-                  { code: 'B20', label: 'HIV disease' },
-                  { code: 'K80.2', label: 'Calculus of gallbladder' },
-                  { code: 'K92.1', label: 'Melaena (GI bleed)' },
-                  { code: 'D50.9', label: 'Anaemia, unspecified' },
-                  { code: 'E66.9', label: 'Obesity, unspecified' },
-                  { code: 'M79.3', label: 'Panniculitis, unspecified' },
-                  { code: 'R05', label: 'Cough' },
-                  { code: 'R10.4', label: 'Abdominal pain' },
-                  { code: 'R11', label: 'Nausea and vomiting' },
-                  { code: 'R55', label: 'Syncope and collapse' },
-                  { code: 'Z12.9', label: 'Screening for malignant neoplasm, unspecified' },
-                  { code: 'Z13.6', label: 'Screening for cardiovascular disorders' },
-                  { code: 'OTHER', label: 'Other (type manually below)' },
-                ].map(d => (
-                  <MenuItem key={d.code} value={`${d.code} – ${d.label}`}>
-                    <Typography variant="body2"><strong>{d.code}</strong> – {d.label}
-                    </Typography>
-                  </MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-
-            {/* Clinical Notes */}
-            <Grid item xs={12}>
-              <TextField label="Clinical Notes / History" multiline rows={2} fullWidth value={orderForm.clinicalNotes}
-                onChange={e => setOrderForm(p => ({ ...p, clinicalNotes: e.target.value }))} />
-            </Grid>
-
-            {/* Test selection */}
-            <Grid item xs={12}>
-              <Typography variant="subtitle2" fontWeight={700} mb={1}>Select Tests (from catalog)</Typography>
               {(!Array.isArray(catalog) || catalog.length === 0) ? (
-                <Alert severity="info">No tests in catalog. Add tests to the catalog first.</Alert>
-              ) : (
-                <Box sx={{ maxHeight: 220, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 1 }}>
-                  {(Array.isArray(catalog) ? catalog : []).filter(t => t.isActive).map(test => (
-                    <FormControlLabel
-                      key={test.id}
-                      control={
-                        <Checkbox
-                          size="small"
-                          checked={orderForm.tests.includes(test.id)}
-                          onChange={e => setOrderForm(p => ({
-                            ...p,
-                            tests: e.target.checked ? [...p.tests, test.id] : p.tests.filter(id => id !== test.id),
-                          }))}
+                <Alert severity="info">No tests in catalog. Add tests to the laboratory catalog first.</Alert>
+              ) : (() => {
+                const activeCatalogTests = (Array.isArray(catalog) ? catalog : []).filter((t: any) => t.isActive);
+                const selectedTestObjs = activeCatalogTests.filter((t: any) => orderForm.tests.includes(t.id));
+                const outOfStockSelected = selectedTestObjs.filter((t: any) => t.reagentStatus === 'OUT_OF_STOCK');
+
+                return (
+                  <Stack spacing={1.5}>
+                    <Autocomplete
+                      multiple
+                      disableCloseOnSelect
+                      options={activeCatalogTests}
+                      value={selectedTestObjs}
+                      getOptionLabel={(o: any) => `${o.testName || ''} (${o.category || ''})`}
+                      isOptionEqualToValue={(option: any, value: any) => option.id === value.id}
+                      onChange={(_e, newValues: any[]) => {
+                        setOrderForm(p => ({
+                          ...p,
+                          tests: newValues.map(v => v.id),
+                        }));
+                      }}
+                      renderTags={(value: any[], getTagProps) =>
+                        value.map((option: any, index: number) => {
+                          const isOut = option.reagentStatus === 'OUT_OF_STOCK';
+                          const isLow = option.reagentStatus === 'LOW_STOCK';
+                          return (
+                            <Chip
+                              {...getTagProps({ index })}
+                              key={option.id}
+                              size="small"
+                              color={isOut ? 'error' : isLow ? 'warning' : 'primary'}
+                              variant={isOut ? 'filled' : 'outlined'}
+                              label={`${option.testName} · ₦${Number(option.price).toLocaleString()}${isOut ? ' (Reagent Finished)' : isLow ? ' (Low Reagent)' : ''}`}
+                              sx={{ fontWeight: 700, maxWidth: '100%' }}
+                            />
+                          );
+                        })
+                      }
+                      renderOption={(props, option: any, { selected }) => {
+                        const isOut = option.reagentStatus === 'OUT_OF_STOCK';
+                        const isLow = option.reagentStatus === 'LOW_STOCK';
+                        return (
+                          <Box
+                            component="li"
+                            {...props}
+                            key={option.id}
+                            sx={{
+                              borderBottom: '1px solid',
+                              borderColor: 'divider',
+                              py: 0.75,
+                              bgcolor: isOut ? 'rgba(239,68,68,0.06)' : undefined,
+                            }}
+                          >
+                            <Checkbox size="small" checked={selected} sx={{ mr: 1, p: 0.25 }} />
+                            <Box sx={{ flex: 1, minWidth: 0 }}>
+                              <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
+                                <Typography variant="body2" fontWeight={700} color={isOut ? 'error.main' : 'text.primary'}>
+                                  {option.testName}
+                                </Typography>
+                                <Chip label={option.category} size="small" sx={{ fontSize: '0.62rem', height: 18 }} />
+                                <Typography variant="caption" fontWeight={800} color="text.secondary">
+                                  ₦{Number(option.price).toLocaleString()}
+                                </Typography>
+                                {option.requiresFasting && (
+                                  <Chip label="Fasting" size="small" color="warning" sx={{ fontSize: '0.6rem', height: 18 }} />
+                                )}
+                                {isOut ? (
+                                  <Chip
+                                    label="Reagent Out of Stock"
+                                    size="small"
+                                    color="error"
+                                    sx={{ fontSize: '0.62rem', height: 18, fontWeight: 800 }}
+                                  />
+                                ) : isLow ? (
+                                  <Chip
+                                    label="Low Reagent"
+                                    size="small"
+                                    color="warning"
+                                    variant="outlined"
+                                    sx={{ fontSize: '0.62rem', height: 18, fontWeight: 800 }}
+                                  />
+                                ) : (
+                                  <Chip
+                                    label="Available"
+                                    size="small"
+                                    color="success"
+                                    variant="outlined"
+                                    sx={{ fontSize: '0.62rem', height: 18, fontWeight: 700 }}
+                                  />
+                                )}
+                              </Stack>
+                              {(isOut || isLow) && option.reagentNote && (
+                                <Typography variant="caption" display="block" color={isOut ? 'error.main' : 'warning.dark'} sx={{ mt: 0.25, fontWeight: 600 }}>
+                                  ⚠ {option.reagentNote}
+                                </Typography>
+                              )}
+                            </Box>
+                          </Box>
+                        );
+                      }}
+                      renderInput={(params) => (
+                        <TextField
+                          {...params}
+                          label="Search & Select Laboratory Tests (from Lab Catalog) *"
+                          placeholder="Type test name (e.g. HIV, Malaria, FBS, Widal, FBC)..."
+                          helperText="Shows only tests conducted in this laboratory with live reagent availability status"
                         />
-                      }
-                      label={
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                          <Typography variant="body2" fontWeight={600}>{test.testName}</Typography>
-                          <Chip label={test.category} size="small" sx={{ fontSize: '0.6rem' }} />
-                          <Typography variant="caption" color="text.secondary">₦{Number(test.price).toLocaleString()}</Typography>
-                          {test.requiresFasting && <Chip label="Fasting" size="small" color="warning" sx={{ fontSize: '0.6rem', height: 16 }} />}
-                        </Box>
-                      }
-                      sx={{ display: 'flex', m: 0, py: 0.5, borderBottom: '1px solid', borderColor: 'divider' }}
+                      )}
                     />
-                  ))}
-                </Box>
-              )}
-              {orderForm.tests.length > 0 && (
-                <Box sx={{ mt: 1, p: 1.5, bgcolor: 'primary.50', borderRadius: 2, border: '1px solid', borderColor: 'primary.200' }}>
-                  <Typography variant="body2" fontWeight={700} color="primary.main">
-                    ✅ {orderForm.tests.length} test(s) selected &nbsp;·&nbsp; Total: ₦{
-                      (Array.isArray(catalog) ? catalog : []).filter(t => orderForm.tests.includes(t.id)).reduce((s, t) => s + Number(t.price), 0).toLocaleString()
-                    }
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">An invoice will be auto-generated and sent to the cashier</Typography>
-                </Box>
-              )}
+
+                    {outOfStockSelected.length > 0 && (
+                      <Alert severity="error" sx={{ borderRadius: 2 }}>
+                        <strong>Reagent Finished / Unavailable:</strong>{' '}
+                        {outOfStockSelected.map((t: any) => `${t.testName} (${t.reagentNote || 'Reagent out of stock'})`).join('; ')}. Please inform the client or restock reagent before billing.
+                      </Alert>
+                    )}
+
+                    {selectedTestObjs.length > 0 && (
+                      <Box sx={{ p: 1.5, bgcolor: 'primary.50', borderRadius: 2, border: '1px solid', borderColor: 'primary.200' }}>
+                        <Typography variant="body2" fontWeight={700} color="primary.main">
+                          ✅ {selectedTestObjs.length} test(s) selected &nbsp;·&nbsp; Total: ₦{
+                            selectedTestObjs.reduce((s: number, t: any) => s + Number(t.price), 0).toLocaleString()
+                          }
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">An invoice will be auto-generated and sent to the cashier</Typography>
+                      </Box>
+                    )}
+                  </Stack>
+                );
+              })()}
             </Grid>
           </Grid>
         </DialogContent>

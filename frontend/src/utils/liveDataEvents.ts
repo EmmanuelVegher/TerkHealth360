@@ -113,9 +113,20 @@ export function useLiveDataRefresh(
       }, debounceMs);
     };
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          callbackRef.current();
+        }, debounceMs);
+      }
+    };
+
     window.addEventListener(LIVE_DATA_EVENT, handler);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener(LIVE_DATA_EVENT, handler);
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (timer) clearTimeout(timer);
     };
   }, [domainsKey, debounceMs]);

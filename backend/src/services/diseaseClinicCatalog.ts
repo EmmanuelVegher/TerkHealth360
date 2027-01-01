@@ -123,29 +123,6 @@ export const NEW_SCHEMAS = [
         radio('IPTp-SP dose number', ['Dose 1', 'Dose 2', 'Dose 3', 'Dose 4+'], true), yn('Given as directly observed therapy'),
         yn('ITN issued'), radio('Fever test result', ['Positive', 'Negative', 'Not done']), area('Treatment / notes')]),
     ]),
-  schema('NG_EPI_VACCINATION_SESSION', 'Routine Immunization Card (NPHCDA)', 'IMMUNIZATION_EPI',
-    'Per-visit child immunization record per NPHCDA RI card', [
-      sec('Child details', [date('Date registered', true), txt('Immunization serial no.'), txt("Mother's / caregiver name", true), txt('Caregiver phone')]),
-      sec('Vaccines given this visit', [multi('Antigens administered', ANTIGENS), ...ANTIGENS.slice(0, 0),
-        sel('Injection / route site', SIDES), txt('Batch / lot no.'),
-        radio('VVM stage', ['Stage 1 (usable)', 'Stage 2 (usable)', 'Stage 3 (discard)', 'Stage 4 (discard)']),
-        date('Next appointment date'), radio('Child age group', ['Birth', '6 weeks', '10 weeks', '14 weeks', '6 months', '9 months', '12 months', '15 months', 'Catch-up'])]),
-    ]),
-  schema('NG_EPI_CHILD_GROWTH_CARD', 'Child Health & Growth Card', 'IMMUNIZATION_EPI', 'Weight, MUAC and supplementation', [
-    sec('Growth', [date('Visit date', true), num('Weight (kg)', 0, 30), num('Length / height (cm)', 20, 130), num('MUAC (mm)', 50, 250),
-      radio('Nutritional status', ['Normal', 'Moderate acute malnutrition', 'Severe acute malnutrition']),
-      yn('Vitamin A given'), yn('Deworming given'), radio('Feeding', ['Exclusive breastfeeding', 'Mixed', 'Complementary', 'Other'])]),
-  ]),
-  schema('NG_EPI_AEFI_REPORT', 'AEFI Case Report Form', 'IMMUNIZATION_EPI', 'Adverse event following immunization', [
-    sec('Event', [date('Date of vaccination', true), date('Date of onset', true), txt('Vaccine suspected', true), txt('Batch / lot no.'),
-      multi('Reaction', ['Fever', 'Injection-site abscess', 'Severe local reaction', 'Convulsion', 'Anaphylaxis', 'Other']),
-      radio('Seriousness', ['Non-serious', 'Serious - hospitalised', 'Serious - death'], true), radio('Outcome', ['Recovered', 'Recovering', 'Not recovered', 'Died']), area('Description')]),
-  ]),
-  schema('NG_EPI_DEFAULTER_TRACING', 'Immunization Defaulter Tracing', 'IMMUNIZATION_EPI', 'Defaulter follow-up log', [
-    sec('Tracing', [date('Date traced', true), txt('Antigen(s) missed', true), radio('Method', ['Phone', 'Home visit', 'Community volunteer']),
-      radio('Reason for default', ['Child sick', 'Caregiver away', 'Vaccine stock-out', 'Fear of side effects', 'Unaware of schedule', 'Other']),
-      date('Rescheduled date'), radio('Outcome', ['Returned', 'Not found', 'Migrated', 'Refused'])]),
-  ]),
   schema('NG_AFP_CASE_INVESTIGATION', 'AFP Case Investigation Form (CIF)', 'POLIO_AFP', 'Acute flaccid paralysis case investigation', [
     sec('Onset', [date('Date of onset of paralysis', true), yn('Fever at onset', true), num('Days from onset to maximum paralysis', 0, 60),
       yn('Asymmetric paralysis'), multi('Affected limbs', ['Left arm', 'Right arm', 'Left leg', 'Right leg'])]),
@@ -194,5 +171,10 @@ export async function ensureDiseaseClinicSchemas() {
     if (!existing) await prisma.nmrsFormSchema.create({ data: { formCode: s.formCode, ...data } });
     else if (existing.version !== s.version) await prisma.nmrsFormSchema.update({ where: { id: existing.id }, data });
   }
+  // Deactivate legacy static immunization forms now replaced by the interactive NPHCDA Child Card & Schedule Matrix
+  await prisma.nmrsFormSchema.updateMany({
+    where: { category: 'IMMUNIZATION_EPI', isActive: true },
+    data: { isActive: false },
+  }).catch(() => {});
   seeded = true;
 }

@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth.js';
 import { logAudit } from '../utils/auditHelper.js';
 import { isHardResetActive } from '../utils/resetState.js';
+import { billChargeMasterService } from './billing.js';
+import { evaluateEmergencyCreditStatus } from '../services/emergencyCreditPolicy.js';
 
 const router = Router();
 import { prisma } from '../prisma.js';
@@ -916,6 +918,565 @@ router.post('/tasks/update/:id', authMiddleware, async (req: any, res, next) => 
     });
 
     res.json(task);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 🫁 NURSING PROCEDURES & RESPIRATORY EQUIPMENT DESK (Oxygen, Nebulizer, Suction, Wound Dressing, Circumcision)
+// ─────────────────────────────────────────────────────────────────────────────
+let nursingProcTableReady = false;
+async function ensureNursingProceduresTable() {
+  if (nursingProcTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS nursing_procedure_orders (
+      id TEXT PRIMARY KEY,
+      patient_id TEXT NOT NULL,
+      patient_name TEXT NOT NULL,
+      patient_mrn TEXT,
+      ward_name TEXT,
+      service_code TEXT NOT NULL,
+      procedure_name TEXT NOT NULL,
+      procedure_type TEXT NOT NULL DEFAULT 'PROCEDURE',
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      ordered_by_name TEXT NOT NULL,
+      ordered_by_role TEXT,
+      performed_by_name TEXT,
+      flow_rate_lpm TEXT,
+      delivery_device TEXT,
+      quantity DOUBLE PRECISION NOT NULL DEFAULT 1,
+      unit_price DOUBLE PRECISION NOT NULL DEFAULT 0,
+      total_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+      invoice_no TEXT,
+      billing_status TEXT NOT NULL DEFAULT 'PENDING_BILLING',
+      clinical_notes TEXT,
+      started_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  nursingProcTableReady = true;
+}
+
+// GET /nursing/procedures/catalog — Live Charge Master Nursing Procedure & Equipment items
+router.get('/procedures/catalog', authMiddleware, async (_req, res, next) => {
+  try {
+    const services = await prisma.consultationService.findMany({
+      where: {
+        isActive: true,
+        OR: [
+          { category: 'PROCEDURE' },
+          { code: { startsWith: 'OXY-' } },
+          { code: { startsWith: 'NEB-' } },
+          { code: { startsWith: 'SUCTION-' } },
+          { code: { startsWith: 'PROC-' } },
+        ],
+      },
+      orderBy: { name: 'asc' },
+    });
+    res.json({
+      success: true,
+      data: services.map(s => ({
+        id: s.id,
+        code: s.code,
+        name: s.name,
+        category: s.category,
+        price: Number(s.price || 0),
+        description: s.description || '',
+        isOxygen: s.code.startsWith('OXY-'),
+        isRespiratory: s.code.startsWith('OXY-') || s.code.startsWith('NEB-') || s.code.startsWith('SUCTION-'),
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /nursing/procedures — List all Doctor Oxygen/Equipment Orders & Nursing Procedures
+router.get('/procedures', authMiddleware, async (req, res, next) => {
+  try {
+    await ensureNursingProceduresTable();
+    const { status, patientId } = req.query;
+    let rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM nursing_procedure_orders ORDER BY
+         CASE status WHEN 'PENDING' THEN 1 WHEN 'IN_PROGRESS' THEN 2 ELSE 3 END,
+         created_at DESC
+       LIMIT 200`
+    )) as any[];
+
+    if (patientId && String(patientId).trim()) {
+      rows = rows.filter(r => r.patient_id === String(patientId).trim());
+    }
+    if (status && status !== 'ALL') {
+      rows = rows.filter(r => r.status === String(status));
+    }
+
+    // Retroactively resolve real doctor/staff name for any legacy rows saved as "Clinician"
+    const clinicianRows = rows.filter(r => !r.ordered_by_name || String(r.ordered_by_name).trim().toLowerCase() === 'clinician');
+    if (clinicianRows.length > 0) {
+      try {
+        const ids = clinicianRows.map(r => r.id);
+        const logs = await prisma.auditLog.findMany({
+          where: { resourceId: { in: ids }, resourceType: 'NursingProcedureOrder' },
+          select: { resourceId: true, userId: true },
+          orderBy: { createdAt: 'asc' },
+        });
+        const userIds = Array.from(new Set(logs.map(l => l.userId).filter(Boolean) as string[]));
+        if (userIds.length > 0) {
+          const users = await prisma.user.findMany({
+            where: { id: { in: userIds } },
+            select: { id: true, username: true, role: true, staff: { select: { firstName: true, lastName: true, designation: true } } },
+          });
+          const uMap = new Map<string, { name: string; role: string }>();
+          for (const u of users) {
+            const full = u.staff ? `${u.staff.firstName || ''} ${u.staff.lastName || ''}`.trim() : (u.username || '');
+            const desig = u.staff?.designation || u.role || '';
+            const isDoc = /doctor|consultant|surgeon|physician|medical officer|registrar|specialist/i.test(`${desig} ${u.role || ''}`);
+            if (full) {
+              uMap.set(u.id, { name: isDoc && !full.toLowerCase().startsWith('dr.') ? `Dr. ${full}` : full, role: desig });
+            }
+          }
+          const logMap = new Map<string, string>();
+          for (const l of logs) {
+            if (l.resourceId && l.userId && !logMap.has(l.resourceId)) logMap.set(l.resourceId, l.userId);
+          }
+          for (const r of clinicianRows) {
+            const uid = logMap.get(r.id);
+            const resolved = uid ? uMap.get(uid) : null;
+            if (resolved) {
+              r.ordered_by_name = resolved.name;
+              if (!r.ordered_by_role || r.ordered_by_role === 'Clinician') r.ordered_by_role = resolved.role;
+            }
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const toIsoDay = (v: any) => {
+      if (!v) return '';
+      try {
+        return new Date(v).toISOString().slice(0, 10);
+      } catch {
+        return String(v).slice(0, 10);
+      }
+    };
+    const completedToday = rows.filter(
+      r => r.status === 'COMPLETED' && toIsoDay(r.completed_at || r.updated_at || r.created_at) === todayStr
+    );
+
+    res.json({
+      success: true,
+      data: rows.map(r => ({
+        id: r.id,
+        patientId: r.patient_id,
+        patientName: r.patient_name,
+        patientMrn: r.patient_mrn || '',
+        wardName: r.ward_name || 'Nursing Desk',
+        serviceCode: r.service_code,
+        procedureName: r.procedure_name,
+        procedureType: r.procedure_type,
+        status: r.status,
+        orderedByName: r.ordered_by_name,
+        orderedByRole: r.ordered_by_role || '',
+        performedByName: r.performed_by_name || null,
+        flowRateLpm: r.flow_rate_lpm || null,
+        deliveryDevice: r.delivery_device || null,
+        quantity: Number(r.quantity || 1),
+        unitPrice: Number(r.unit_price || 0),
+        totalAmount: Number(r.total_amount || 0),
+        invoiceNo: r.invoice_no || null,
+        billingStatus: r.billing_status,
+        clinicalNotes: r.clinical_notes || '',
+        startedAt: r.started_at,
+        completedAt: r.completed_at,
+        createdAt: r.created_at,
+      })),
+      summary: {
+        pendingOrders: rows.filter(r => r.status === 'PENDING').length,
+        activeTimers: rows.filter(r => r.status === 'IN_PROGRESS').length,
+        completedToday: completedToday.length,
+        totalBilledToday: completedToday.reduce((sum, r) => sum + Number(r.total_amount || 0), 0),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /nursing/procedures/order — Doctor dispatches Oxygen/Nebulizer/Suction/Procedure order OR Nurse logs a direct procedure
+router.post('/procedures/order', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureNursingProceduresTable();
+    const {
+      patientId,
+      serviceCode,
+      procedureName,
+      wardName,
+      flowRateLpm,
+      deliveryDevice,
+      quantity = 1,
+      clinicalNotes,
+      completeImmediately = false,
+      startImmediately = false,
+    } = req.body || {};
+
+    if (!patientId || !serviceCode) {
+      return res.status(400).json({ message: 'patientId and serviceCode are required.' });
+    }
+
+    const [patient, svc] = await Promise.all([
+      prisma.patient.findUnique({
+        where: { id: patientId },
+        select: { id: true, firstName: true, lastName: true, patientNumber: true, status: true },
+      }),
+      prisma.consultationService.findFirst({ where: { code: serviceCode, isActive: true } }),
+    ]);
+
+    if (!patient) return res.status(404).json({ message: 'Patient not found.' });
+    if (String(patient.status || '').toUpperCase() === 'DECEASED') {
+      return res.status(400).json({ message: 'Cannot order oxygen or nursing procedures for a DECEASED patient.' });
+    }
+
+    const patientName = `${patient.firstName} ${patient.lastName}`.trim();
+    const resolvedName = procedureName?.trim() || svc?.name || serviceCode;
+    const unitPrice = svc ? Number(svc.price || 0) : 0;
+    const qtyNum = Math.max(0.5, Number(quantity) || 1);
+    const totalAmount = Math.round(unitPrice * qtyNum);
+    const isOxygen = String(serviceCode).startsWith('OXY-');
+    const procedureType = isOxygen
+      ? 'OXYGEN'
+      : String(serviceCode).startsWith('NEB-')
+      ? 'NEBULIZER'
+      : String(serviceCode).startsWith('SUCTION-')
+      ? 'SUCTION'
+      : 'PROCEDURE';
+
+    const resolveActorDetails = async (u: any): Promise<{ name: string; role: string }> => {
+      const uid = u?.staffId || u?.userId || u?.id || null;
+      if (uid) {
+        try {
+          const staff = await prisma.staff.findFirst({
+            where: { OR: [{ id: uid }, { userId: uid }] },
+            select: { firstName: true, lastName: true, designation: true },
+          });
+          if (staff && (staff.firstName || staff.lastName)) {
+            const full = `${staff.firstName || ''} ${staff.lastName || ''}`.trim();
+            const desig = staff.designation || u?.role || '';
+            const isDoc = /doctor|consultant|surgeon|physician|medical officer|registrar|specialist/i.test(`${desig} ${u?.role || ''}`);
+            return {
+              name: isDoc && !full.toLowerCase().startsWith('dr.') ? `Dr. ${full}` : full,
+              role: desig,
+            };
+          }
+          const usr = await prisma.user.findUnique({
+            where: { id: uid },
+            select: { username: true, role: true, staff: { select: { firstName: true, lastName: true, designation: true } } },
+          });
+          if (usr) {
+            const full = usr.staff ? `${usr.staff.firstName || ''} ${usr.staff.lastName || ''}`.trim() : (usr.username || '');
+            const desig = usr.staff?.designation || usr.role || '';
+            const isDoc = /doctor|consultant|surgeon|physician|medical officer|registrar|specialist/i.test(`${desig} ${usr.role || ''}`);
+            return {
+              name: full ? (isDoc && !full.toLowerCase().startsWith('dr.') ? `Dr. ${full}` : full) : 'Attending Doctor',
+              role: desig,
+            };
+          }
+        } catch {
+          // fallback below
+        }
+      }
+      const fallback = `${u?.firstName || ''} ${u?.lastName || ''}`.trim() || u?.username || 'Attending Doctor';
+      return { name: fallback, role: u?.designation || u?.role || '' };
+    };
+
+    const { name: actorName, role: actorRole } = await resolveActorDetails(req.user);
+    const id = `npo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    let status = 'PENDING';
+    let startedAt: Date | null = null;
+    let completedAt: Date | null = null;
+    let performedByName: string | null = null;
+    let invoiceNo: string | null = null;
+    let billingStatus = 'PENDING_BILLING';
+
+    if (completeImmediately) {
+      status = 'COMPLETED';
+      startedAt = new Date();
+      completedAt = new Date();
+      performedByName = actorName;
+
+      // Bill patient via Charge Master
+      const emCredit = await evaluateEmergencyCreditStatus(patientId).catch(() => null);
+      if (totalAmount > 0) {
+        try {
+          const inv = billChargeMasterService({
+            patientId,
+            patientName,
+            serviceCode,
+            quantity: Math.max(1, Math.ceil(qtyNum)),
+            notes: `${resolvedName}${flowRateLpm ? ` (${flowRateLpm} L/min)` : ''} — Performed by ${actorName}${emCredit?.shieldActive ? ' [Emergency Shield Deferred]' : ''}`,
+            userId: req.user?.id,
+          });
+          invoiceNo = inv?.invoiceNo || null;
+          billingStatus = emCredit?.shieldActive ? 'EMERGENCY_DEFERRED' : 'BILLED_TO_CASHIER';
+        } catch {
+          billingStatus = 'BILLING_LOGGED';
+        }
+      } else {
+        billingStatus = 'EXEMPT';
+      }
+    } else if (startImmediately) {
+      status = 'IN_PROGRESS';
+      startedAt = new Date();
+      performedByName = actorName;
+    }
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO nursing_procedure_orders (
+        id, patient_id, patient_name, patient_mrn, ward_name, service_code, procedure_name,
+        procedure_type, status, ordered_by_name, ordered_by_role, performed_by_name,
+        flow_rate_lpm, delivery_device, quantity, unit_price, total_amount,
+        invoice_no, billing_status, clinical_notes, started_at, completed_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+      id,
+      patient.id,
+      patientName,
+      patient.patientNumber || '',
+      wardName || 'Inpatient / Nursing Desk',
+      serviceCode,
+      resolvedName,
+      procedureType,
+      status,
+      actorName,
+      actorRole,
+      performedByName,
+      flowRateLpm ? String(flowRateLpm) : null,
+      deliveryDevice ? String(deliveryDevice) : null,
+      qtyNum,
+      unitPrice,
+      totalAmount,
+      invoiceNo,
+      billingStatus,
+      clinicalNotes?.trim() || '',
+      startedAt,
+      completedAt
+    );
+
+    // Sync Oxygen entry to clinical_oxygen_charts if started/completed
+    if (isOxygen && (startImmediately || completeImmediately)) {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO clinical_oxygen_charts (
+          id, patient_id, entry_date, time_on, time_off, flow_rate_lpm, delivery_method, remarks, nurse_sign
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        `oxy-${Date.now()}`,
+        patient.id,
+        new Date().toISOString().slice(0, 10),
+        new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        completeImmediately ? new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : null,
+        flowRateLpm ? `${flowRateLpm} L/min` : '4 L/min',
+        deliveryDevice || 'Nasal Prongs',
+        clinicalNotes?.trim() || `Ordered by ${actorName}`,
+        actorName
+      ).catch(() => {});
+    }
+
+    await logAudit({
+      userId: req.user?.id,
+      action: completeImmediately ? 'nursing.procedure.completed' : 'nursing.procedure.ordered',
+      resourceType: 'NursingProcedureOrder',
+      resourceId: id,
+      changes: { patientName, serviceCode, procedureName: resolvedName, quantity: qtyNum, totalAmount, invoiceNo },
+    });
+
+    res.status(201).json({
+      success: true,
+      message: completeImmediately
+        ? `✅ ${resolvedName} logged & billed (₦${totalAmount.toLocaleString()})${invoiceNo ? ` · Invoice ${invoiceNo}` : ''}.`
+        : `🔔 ${resolvedName} dispatched to Nursing Procedures & Oxygen Desk.`,
+      data: { id, status, invoiceNo, totalAmount, billingStatus },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /nursing/procedures/:id/start — Nurse accepts Doctor order, requests cylinder/equipment & starts live timer
+router.post('/procedures/:id/start', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureNursingProceduresTable();
+    const { id } = req.params;
+    const { flowRateLpm, deliveryDevice } = req.body || {};
+
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM nursing_procedure_orders WHERE id = $1 LIMIT 1`,
+      id
+    )) as any[];
+    const order = rows[0];
+    if (!order) return res.status(404).json({ message: 'Nursing procedure order not found.' });
+
+    let nurseName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'Ward Nurse';
+    try {
+      const uid = req.user?.staffId || req.user?.userId || req.user?.id;
+      if (uid) {
+        const st = await prisma.staff.findFirst({ where: { OR: [{ id: uid }, { userId: uid }] }, select: { firstName: true, lastName: true } });
+        if (st && (st.firstName || st.lastName)) nurseName = `${st.firstName || ''} ${st.lastName || ''}`.trim();
+      }
+    } catch {}
+    const now = new Date();
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE nursing_procedure_orders
+       SET status = 'IN_PROGRESS', started_at = $1, performed_by_name = $2,
+           flow_rate_lpm = COALESCE($3, flow_rate_lpm),
+           delivery_device = COALESCE($4, delivery_device),
+           updated_at = NOW()
+       WHERE id = $5`,
+      now,
+      nurseName,
+      flowRateLpm || null,
+      deliveryDevice || null,
+      id
+    );
+
+    if (order.procedure_type === 'OXYGEN') {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO clinical_oxygen_charts (
+          id, patient_id, entry_date, time_on, flow_rate_lpm, delivery_method, remarks, nurse_sign
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        `oxy-${Date.now()}`,
+        order.patient_id,
+        now.toISOString().slice(0, 10),
+        now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        flowRateLpm || order.flow_rate_lpm || '4 L/min',
+        deliveryDevice || order.delivery_device || 'Nasal Prongs',
+        `Started from Doctor Order (${order.ordered_by_name})`,
+        nurseName
+      ).catch(() => {});
+    }
+
+    res.json({ success: true, message: `Started ${order.procedure_name} for ${order.patient_name}. Timer is running.` });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /nursing/procedures/:id/complete — Stop Oxygen timer (auto-calculate hours) or Complete Procedure & Auto-Bill Cashier
+router.post('/procedures/:id/complete', authMiddleware, async (req: any, res, next) => {
+  try {
+    await ensureNursingProceduresTable();
+    const { id } = req.params;
+    const { billableUnits, completionNotes } = req.body || {};
+
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM nursing_procedure_orders WHERE id = $1 LIMIT 1`,
+      id
+    )) as any[];
+    const order = rows[0];
+    if (!order) return res.status(404).json({ message: 'Nursing procedure order not found.' });
+    if (order.status === 'COMPLETED') {
+      return res.status(400).json({ message: 'This procedure has already been completed and billed.' });
+    }
+
+    let nurseName = `${req.user?.firstName || ''} ${req.user?.lastName || ''}`.trim() || req.user?.username || 'Ward Nurse';
+    try {
+      const uid = req.user?.staffId || req.user?.userId || req.user?.id;
+      if (uid) {
+        const st = await prisma.staff.findFirst({ where: { OR: [{ id: uid }, { userId: uid }] }, select: { firstName: true, lastName: true } });
+        if (st && (st.firstName || st.lastName)) nurseName = `${st.firstName || ''} ${st.lastName || ''}`.trim();
+      }
+    } catch {}
+    const now = new Date();
+
+    // Auto-calculate elapsed hours for hourly Oxygen if not manually overridden
+    let finalUnits = Number(billableUnits || order.quantity || 1);
+    if (!billableUnits && order.service_code === 'OXY-HOURLY' && order.started_at) {
+      const elapsedHrs = (now.getTime() - new Date(order.started_at).getTime()) / (1000 * 60 * 60);
+      finalUnits = Math.max(1, Math.ceil(elapsedHrs));
+    }
+
+    const unitPrice = Number(order.unit_price || 0);
+    const totalAmount = Math.round(unitPrice * finalUnits);
+
+    let invoiceNo: string | null = null;
+    let billingStatus = 'EXEMPT';
+    if (totalAmount > 0) {
+      const emCredit = await evaluateEmergencyCreditStatus(order.patient_id).catch(() => null);
+      try {
+        const inv = billChargeMasterService({
+          patientId: order.patient_id,
+          patientName: order.patient_name,
+          serviceCode: order.service_code,
+          quantity: Math.max(1, Math.ceil(finalUnits)),
+          notes: `${order.procedure_name} (×${finalUnits}) — Ordered by ${order.ordered_by_name}, Performed by ${nurseName}${completionNotes ? ` · ${completionNotes}` : ''}${emCredit?.shieldActive ? ' [Emergency Shield Deferred]' : ''}`,
+          userId: req.user?.id,
+        });
+        invoiceNo = inv?.invoiceNo || null;
+        billingStatus = emCredit?.shieldActive ? 'EMERGENCY_DEFERRED' : 'BILLED_TO_CASHIER';
+      } catch {
+        billingStatus = 'BILLING_LOGGED';
+      }
+    }
+
+    const mergedNotes = [order.clinical_notes, completionNotes].filter(Boolean).join(' | ');
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE nursing_procedure_orders
+       SET status = 'COMPLETED', completed_at = $1, performed_by_name = COALESCE(performed_by_name, $2),
+           quantity = $3, total_amount = $4, invoice_no = $5, billing_status = $6,
+           clinical_notes = $7, updated_at = NOW()
+       WHERE id = $8`,
+      now,
+      nurseName,
+      finalUnits,
+      totalAmount,
+      invoiceNo,
+      billingStatus,
+      mergedNotes,
+      id
+    );
+
+    if (order.procedure_type === 'OXYGEN') {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO clinical_oxygen_charts (
+          id, patient_id, entry_date, time_on, time_off, flow_rate_lpm, delivery_method, remarks, nurse_sign
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        `oxy-end-${Date.now()}`,
+        order.patient_id,
+        now.toISOString().slice(0, 10),
+        order.started_at ? new Date(order.started_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : null,
+        now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+        order.flow_rate_lpm || '4 L/min',
+        order.delivery_device || 'Nasal Prongs',
+        `Completed (${finalUnits} hr/unit billed · ₦${totalAmount.toLocaleString()})${completionNotes ? ` — ${completionNotes}` : ''}`,
+        nurseName
+      ).catch(() => {});
+    }
+
+    await logAudit({
+      userId: req.user?.id,
+      action: 'nursing.procedure.completed',
+      resourceType: 'NursingProcedureOrder',
+      resourceId: id,
+      changes: {
+        patientName: order.patient_name,
+        procedureName: order.procedure_name,
+        billableUnits: finalUnits,
+        totalAmount,
+        invoiceNo,
+        performedBy: nurseName,
+      },
+    });
+
+    res.json({
+      success: true,
+      message: `✅ ${order.procedure_name} completed (${finalUnits} unit${finalUnits > 1 ? 's' : ''}) & billed ₦${totalAmount.toLocaleString()} to Cashier${invoiceNo ? ` (${invoiceNo})` : ''}.`,
+      data: { id, status: 'COMPLETED', billableUnits: finalUnits, totalAmount, invoiceNo, billingStatus },
+    });
   } catch (error) {
     next(error);
   }

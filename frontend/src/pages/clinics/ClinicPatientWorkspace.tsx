@@ -9,6 +9,7 @@ import { api } from '../../services/api';
 import { EsmFormEngine } from '../../components/esm-form-engine';
 import { PROGRAM_ICONS, gradient, glass, fmtDate } from './clinicTheme';
 import PatientLongitudinal from './PatientLongitudinal';
+import { ImmunizationScheduleWorkspace } from '../../components/ImmunizationScheduleWorkspace';
 
 const normalizeSchema = (f: any) => {
   const raw = f?.schemaJson || {};
@@ -107,6 +108,10 @@ const ClinicPatientWorkspace: React.FC = () => {
         </>)}
       </Box>
 
+      {program === 'immunization' && patientId && (
+        <ImmunizationScheduleWorkspace patientId={patientId} onRecordSaved={load} />
+      )}
+
       {ov?.alerts?.map((a: any, i: number) => (
         <Alert key={i} severity={a.level} sx={{ mb: 1, borderRadius: 3 }}
           action={<Button size="small" color="inherit" onClick={() => nav(`/clinics/${a.program}/patient/${patientId}`)}>Open</Button>}>{a.text}</Alert>
@@ -131,59 +136,65 @@ const ClinicPatientWorkspace: React.FC = () => {
       </Grid>
 
       <Box sx={{ ...glass, p: 3 }}>
-        <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
-          <Tab label={`Forms (${forms.length})`} /><Tab label={`History (${history.length})`} /><Tab label="Longitudinal view" />
-        </Tabs>
+        {program === 'immunization' ? (
+          <PatientLongitudinal patientId={patientId} />
+        ) : (
+          <>
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
+              <Tab label={`Forms (${forms.length})`} /><Tab label={`History (${history.length})`} /><Tab label="Longitudinal view" />
+            </Tabs>
 
-        {tab === 0 && (<>
-          <TextField size="small" fullWidth placeholder="Search forms…" value={filter} onChange={(e) => setFilter(e.target.value)} sx={{ mb: 2, maxWidth: 420 }}
-            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }} />
-          {groups.filter((g) => shown.some((f) => f.group === g)).map((g) => (
-            <Box key={g} sx={{ mb: 3 }}>
-              <Typography fontWeight={800} sx={{ mb: 1, color }}>{g}</Typography>
-              <Grid container spacing={2}>
-                {shown.filter((f) => f.group === g).map((f) => (
-                  <Grid item xs={12} sm={6} md={4} xl={3} key={f.id}>
-                    <Box id={`form-card-${f.formCode}`} onClick={() => openForm(f)}
-                      sx={{ p: 2, height: '100%', borderRadius: 3, cursor: 'pointer', bgcolor: '#fff', border: '1px solid #e2e8f0', transition: 'all .25s',
-                        '&:hover': { borderColor: color, transform: 'translateY(-4px)', boxShadow: `0 14px 28px ${color}33` } }}>
-                      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.2 }}>
-                        <Avatar sx={{ bgcolor: `${color}18`, color, width: 38, height: 38 }}><Description fontSize="small" /></Avatar>
-                        <Box sx={{ minWidth: 0 }}>
-                          <Typography fontWeight={700} variant="body2" sx={{ lineHeight: 1.3 }}>{f.formName}</Typography>
-                          <Typography variant="caption" color="text.secondary">{f.pages} page{f.pages === 1 ? '' : 's'} · v{f.version}</Typography>
+            {tab === 0 && (<>
+              <TextField size="small" fullWidth placeholder="Search forms…" value={filter} onChange={(e) => setFilter(e.target.value)} sx={{ mb: 2, maxWidth: 420 }}
+                InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }} />
+              {groups.filter((g) => shown.some((f) => f.group === g)).map((g) => (
+                <Box key={g} sx={{ mb: 3 }}>
+                  <Typography fontWeight={800} sx={{ mb: 1, color }}>{g}</Typography>
+                  <Grid container spacing={2}>
+                    {shown.filter((f) => f.group === g).map((f) => (
+                      <Grid item xs={12} sm={6} md={4} xl={3} key={f.id}>
+                        <Box id={`form-card-${f.formCode}`} onClick={() => openForm(f)}
+                          sx={{ p: 2, height: '100%', borderRadius: 3, cursor: 'pointer', bgcolor: '#fff', border: '1px solid #e2e8f0', transition: 'all .25s',
+                            '&:hover': { borderColor: color, transform: 'translateY(-4px)', boxShadow: `0 14px 28px ${color}33` } }}>
+                          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.2 }}>
+                            <Avatar sx={{ bgcolor: `${color}18`, color, width: 38, height: 38 }}><Description fontSize="small" /></Avatar>
+                            <Box sx={{ minWidth: 0 }}>
+                              <Typography fontWeight={700} variant="body2" sx={{ lineHeight: 1.3 }}>{f.formName}</Typography>
+                              <Typography variant="caption" color="text.secondary">{f.pages} page{f.pages === 1 ? '' : 's'} · v{f.version}</Typography>
+                            </Box>
+                          </Box>
+                          <Box sx={{ mt: 1.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            {f.filledCount > 0 ? <Chip size="small" icon={<CheckCircle />} label={`Filled ${f.filledCount}× · ${fmtDate(f.lastFilled)}`} sx={{ bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700 }} />
+                              : <Chip size="small" label="Not filled" sx={{ bgcolor: '#f1f5f9' }} />}
+                            <Typography variant="caption" sx={{ color, fontWeight: 800 }}>Fill →</Typography>
+                          </Box>
                         </Box>
-                      </Box>
-                      <Box sx={{ mt: 1.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        {f.filledCount > 0 ? <Chip size="small" icon={<CheckCircle />} label={`Filled ${f.filledCount}× · ${fmtDate(f.lastFilled)}`} sx={{ bgcolor: '#dcfce7', color: '#15803d', fontWeight: 700 }} />
-                          : <Chip size="small" label="Not filled" sx={{ bgcolor: '#f1f5f9' }} />}
-                        <Typography variant="caption" sx={{ color, fontWeight: 800 }}>Fill →</Typography>
-                      </Box>
-                    </Box>
+                      </Grid>
+                    ))}
                   </Grid>
-                ))}
-              </Grid>
-            </Box>
-          ))}
-          {shown.length === 0 && <Typography color="text.secondary">No forms match.</Typography>}
-        </>)}
-
-        {tab === 1 && (
-          <Table size="small">
-            <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Form</TableCell><TableCell>Clinician</TableCell><TableCell>Sync</TableCell><TableCell /></TableRow></TableHead>
-            <TableBody>
-              {history.length === 0 && <TableRow><TableCell colSpan={5}>No encounters in this clinic yet.</TableCell></TableRow>}
-              {history.map((h) => (
-                <TableRow key={h.id} hover>
-                  <TableCell>{fmtDate(h.encounterDate)}</TableCell><TableCell>{h.formName}</TableCell><TableCell>{h.clinicianName || '—'}</TableCell>
-                  <TableCell><Chip size="small" label={h.syncStatus} /></TableCell>
-                  <TableCell><Button size="small" startIcon={<Edit />} onClick={() => openForm({ id: h.formSchemaId }, h)}>Open</Button></TableCell>
-                </TableRow>
+                </Box>
               ))}
-            </TableBody>
-          </Table>
+              {shown.length === 0 && <Typography color="text.secondary">No forms match.</Typography>}
+            </>)}
+
+            {tab === 1 && (
+              <Table size="small">
+                <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Form</TableCell><TableCell>Clinician</TableCell><TableCell>Sync</TableCell><TableCell /></TableRow></TableHead>
+                <TableBody>
+                  {history.length === 0 && <TableRow><TableCell colSpan={5}>No encounters in this clinic yet.</TableCell></TableRow>}
+                  {history.map((h) => (
+                    <TableRow key={h.id} hover>
+                      <TableCell>{fmtDate(h.encounterDate)}</TableCell><TableCell>{h.formName}</TableCell><TableCell>{h.clinicianName || '—'}</TableCell>
+                      <TableCell><Chip size="small" label={h.syncStatus} /></TableCell>
+                      <TableCell><Button size="small" startIcon={<Edit />} onClick={() => openForm({ id: h.formSchemaId }, h)}>Open</Button></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+            {tab === 2 && <PatientLongitudinal patientId={patientId} />}
+          </>
         )}
-        {tab === 2 && <PatientLongitudinal patientId={patientId} />}
       </Box>
 
       <Dialog open={!!active} onClose={() => !saving && setActive(null)} maxWidth="lg" fullWidth PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden', p: 0 } }}>

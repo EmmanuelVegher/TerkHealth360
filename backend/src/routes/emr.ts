@@ -140,19 +140,41 @@ router.get('/summary/:patientId', authMiddleware, async (req, res, next) => {
       return res.status(404).json({ message: 'Patient not found' });
     }
 
-    // Attach Doctor Info to Consultation Notes
+    // Attach Doctor Info to Consultation Notes (matching Staff.id, Staff.userId, and User.id)
     const authorUserIds = Array.from(new Set(consultationNotesRaw.map(n => n.authorId).filter(Boolean)));
-    const staffList = await prisma.staff.findMany({
-      where: { OR: [{ userId: { in: authorUserIds } }, { id: { in: authorUserIds } }] },
-      select: { id: true, userId: true, firstName: true, lastName: true, designation: true }
-    });
-    const staffMap = new Map(staffList.flatMap(s => [[s.id, s], [s.userId, s]]));
+    const [staffList, userList] = authorUserIds.length > 0
+      ? await Promise.all([
+          prisma.staff.findMany({
+            where: { OR: [{ userId: { in: authorUserIds } }, { id: { in: authorUserIds } }] },
+            select: { id: true, userId: true, firstName: true, lastName: true, designation: true },
+          }),
+          prisma.user.findMany({
+            where: { id: { in: authorUserIds } },
+            select: { id: true, username: true, roles: { include: { role: { select: { name: true } } } } },
+          }),
+        ])
+      : [[], []];
+    const staffMap = new Map<string, { firstName: string; lastName: string; designation: string }>();
+    for (const s of staffList) {
+      const entry = { firstName: s.firstName, lastName: s.lastName, designation: s.designation || 'Medical Officer' };
+      staffMap.set(s.id, entry);
+      if (s.userId) staffMap.set(s.userId, entry);
+    }
+    for (const u of userList) {
+      if (!staffMap.has(u.id)) {
+        const roleName = u.roles?.[0]?.role?.name || 'Clinician';
+        staffMap.set(u.id, { firstName: u.username || 'Clinician', lastName: '', designation: roleName });
+      }
+    }
 
     const consultationNotes = consultationNotesRaw.map(n => {
       const doctor = staffMap.get(n.authorId || '');
+      const sigName = n.signature ? n.signature.replace(/^Signed by /i, '').replace(/^Amended by @/i, '').trim() : '';
       return {
         ...n,
-        doctorName: doctor ? `Dr. ${doctor.firstName} ${doctor.lastName}` : (n.signature ? n.signature.replace(/^Signed by /i, '').replace(/^Amended by @/i, '') : 'Dr. Emmanuel Vegher'),
+        doctorName: doctor
+          ? `${doctor.firstName.toLowerCase().startsWith('dr') ? '' : 'Dr. '}${doctor.firstName} ${doctor.lastName}`.trim()
+          : sigName || 'Medical Officer',
         doctorDesignation: doctor?.designation || 'Medical Officer',
       };
     });
@@ -204,12 +226,31 @@ router.get('/timeline/:patientId', authMiddleware, async (req, res, next) => {
       });
     });
 
+    // Resolve doctor names & designations for timeline consultation notes
+    const timelineAuthorIds = Array.from(new Set(notes.map(n => n.authorId).filter(Boolean)));
+    const timelineStaff = timelineAuthorIds.length > 0
+      ? await prisma.staff.findMany({
+          where: { OR: [{ id: { in: timelineAuthorIds } }, { userId: { in: timelineAuthorIds } }] },
+          select: { id: true, userId: true, firstName: true, lastName: true, designation: true },
+        })
+      : [];
+    const timelineStaffMap = new Map<string, { firstName: string; lastName: string; designation: string }>();
+    for (const s of timelineStaff) {
+      const entry = { firstName: s.firstName, lastName: s.lastName, designation: s.designation || 'Medical Officer' };
+      timelineStaffMap.set(s.id, entry);
+      if (s.userId) timelineStaffMap.set(s.userId, entry);
+    }
+
     notes.forEach(n => {
+      const doc = timelineStaffMap.get(n.authorId || '');
+      const docLabel = doc
+        ? `Dr. ${doc.firstName} ${doc.lastName} (${doc.designation})`
+        : (n.signature ? n.signature.replace(/^Signed by /i, '').trim() : 'Medical Officer');
       timeline.push({
         id: n.id,
         type: 'CONSULTATION',
         title: n.isFinalized ? 'Finalized Consultation Note' : 'Draft Consultation Note',
-        subtitle: `SOAP Note by Dr. Author`,
+        subtitle: `SOAP Note by ${docLabel}`,
         date: n.createdAt,
         details: n.plan,
         color: '#12b886',

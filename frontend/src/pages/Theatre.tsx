@@ -19,6 +19,7 @@ import {
 import { alpha, useTheme } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import { UnitMiniStorePanel } from '../components/UnitMiniStorePanel';
 import { startOfflineVoiceSession, OfflineVoiceSession } from '../utils/offlineVoiceDictation';
 
 interface SurgicalRequest {
@@ -375,6 +376,7 @@ const DEFAULT_INPATIENT_WARDS = [
 
   // Dialog Controls
   const [newRequestOpen, setNewRequestOpen] = useState(false);
+  const [theatreStoreOpen, setTheatreStoreOpen] = useState(false);
   const [quickEmergencyOpen, setQuickEmergencyOpen] = useState(false);
   const [bookingOpen, setBookingOpen] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState<SurgicalBooking | null>(null);
@@ -1707,6 +1709,13 @@ CLOSURE & POST-OPERATIVE STATUS:
                 onClick={() => setNewRequestOpen(true)}
               >
                 Schedule Surgery
+              </Button>
+              <Button
+                variant="outlined"
+                onClick={() => setTheatreStoreOpen(true)}
+                sx={{ color: '#fff', borderColor: 'rgba(255,255,255,0.55)', fontWeight: 800, textTransform: 'none', borderRadius: 2.5, '&:hover': { bgcolor: 'rgba(255,255,255,0.14)', borderColor: '#fff' } }}
+              >
+                🏥 Theatre Mini-Store
               </Button>
             </Stack>
           </Box>
@@ -3602,6 +3611,27 @@ CLOSURE & POST-OPERATIVE STATUS:
           >
             Add to Catalog
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Operating Theatre Unit Mini-Store (Floor Stock & Instant Patient Billing) */}
+      <Dialog open={theatreStoreOpen} onClose={() => setTheatreStoreOpen(false)} maxWidth="md" fullWidth>
+        <DialogTitle sx={{ fontWeight: 900, bgcolor: '#0f766e', color: '#fff' }}>
+          🏥 Operating Theatre Mini-Store (Floor Stock &amp; Instant Billing)
+        </DialogTitle>
+        <DialogContent sx={{ mt: 2 }}>
+          <UnitMiniStorePanel
+            unitCode="THEATRE_STORE"
+            patientId={selectedBooking?.patientId || null}
+            patientName={
+              selectedBooking?.patient
+                ? `${selectedBooking.patient.firstName || ''} ${selectedBooking.patient.lastName || ''}`.trim()
+                : undefined
+            }
+          />
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setTheatreStoreOpen(false)} sx={{ fontWeight: 700 }}>Close</Button>
         </DialogActions>
       </Dialog>
     </Box>

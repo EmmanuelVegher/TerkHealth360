@@ -4,13 +4,13 @@ import {
   Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Chip, Avatar, IconButton, Dialog, DialogTitle, DialogContent,
   DialogActions, MenuItem, InputAdornment, Stack, Alert,
-  FormControlLabel, Checkbox, Tooltip, CircularProgress, Paper,
+  FormControlLabel, Checkbox, Switch, Tooltip, CircularProgress, Paper,
   Tabs, Tab, Autocomplete,
 } from '@mui/material';
 import {
   Search, Edit, Delete, Phone, Email, Badge as BadgeIcon,
   Lock, CheckCircle, PersonAdd, AdminPanelSettings, Refresh,
-  Visibility, VisibilityOff, Group, Assignment,
+  Visibility, VisibilityOff, Group, Assignment, SwapHoriz, Add,
 } from '@mui/icons-material';
 import { alpha } from '@mui/material/styles';
 import { useSnackbar } from 'notistack';
@@ -333,6 +333,8 @@ const emptyForm = {
   employeeId: '',
   firstName: '', lastName: '', phone: '', email: '',
   role: '', roleId: '', departmentId: '',
+  additionalDepartmentIds: [] as string[],
+  isRotational: false,
   salary: '', joinDate: new Date().toISOString().split('T')[0],
   status: 'Active',
   licenseNumber: '', designation: '', specialization: '',
@@ -347,9 +349,12 @@ interface StaffRecord {
   isActive: boolean;
   firstName: string;
   lastName: string;
+  designation?: string;
   employeeId: string | null;
   roles: { id: string; name: string }[];
   departments: { id: string; name: string; code: string }[];
+  isRotational?: boolean;
+  unitLeadershipRole?: string;
   profilePicture?: string | null;
   createdAt: string;
 }
@@ -381,6 +386,110 @@ const Staff = () => {
   const [staffList, setStaffList] = useState<StaffRecord[]>([]);
   const [roles, setRoles]         = useState<{ id: string; name: string }[]>([]);
   const [departments, setDepartments] = useState<{ id: string; name: string; code: string }[]>([]);
+  const [rotations, setRotations] = useState<any[]>([]);
+  const [rotateTarget, setRotateTarget] = useState<StaffRecord | null>(null);
+  const [rotateDeptId, setRotateDeptId] = useState('');
+  const [rotateEffectiveDate, setRotateEffectiveDate] = useState(new Date().toISOString().split('T')[0]);
+  const [rotateReason, setRotateReason] = useState('');
+  const [submittingRotation, setSubmittingRotation] = useState(false);
+
+  const canApproveRotations = (() => {
+    const r = String(authUser?.role || '').toUpperCase();
+    const rs: string[] = Array.isArray(authUser?.roles) ? authUser.roles.map((x: any) => String(x).toUpperCase()) : [];
+    const lead = String((authUser as any)?.unitLeadershipRole || '').toUpperCase();
+    return (
+      r === 'SUPER_ADMIN' || r === 'ADMIN' || r === 'BISHOP' ||
+      rs.includes('SUPER_ADMIN') || rs.includes('ADMIN') || rs.includes('BISHOP') ||
+      lead === 'UNIT_LEAD'
+    );
+  })();
+
+  const loadRotations = useCallback(async () => {
+    try {
+      const res = await api.get('/hr/rotations');
+      if (res.data?.success && Array.isArray(res.data.data)) {
+        setRotations(res.data.data);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    loadRotations();
+  }, [loadRotations]);
+
+  const handleAddCustomDesignation = async (customTitle: string, roleName?: string) => {
+    const cleaned = customTitle.trim();
+    const targetRole = roleName || form.role || 'General / Clinical Staff';
+    if (cleaned.length < 2) return;
+    try {
+      const res = await api.post('/hr/designations', { role: targetRole, designation: cleaned });
+      if (res.data?.data) {
+        setDynamicPortfolioMap(prev => ({ ...prev, ...res.data.data }));
+      } else {
+        setDynamicPortfolioMap(prev => ({
+          ...prev,
+          [targetRole]: Array.from(new Set([...(prev[targetRole] || []), cleaned])),
+        }));
+      }
+      enqueueSnackbar(`Custom designation "${cleaned}" saved to ${targetRole} list`, { variant: 'success' });
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to save custom designation', { variant: 'error' });
+    }
+  };
+
+  const handleSubmitRotation = async () => {
+    if (!rotateTarget || !rotateDeptId) {
+      enqueueSnackbar('Please select a target ward / department.', { variant: 'warning' });
+      return;
+    }
+    const targetDept = departments.find(d => d.id === rotateDeptId);
+    if (!targetDept) return;
+    setSubmittingRotation(true);
+    try {
+      const res = await api.post('/hr/rotations/request', {
+        employeeId: rotateTarget.employeeId || rotateTarget.id,
+        userId: rotateTarget.id,
+        staffName: `${rotateTarget.firstName} ${rotateTarget.lastName}`.trim(),
+        staffRole: rotateTarget.roles[0]?.name || rotateTarget.role,
+        fromDepartmentId: rotateTarget.departments[0]?.id || '',
+        fromDepartmentName: rotateTarget.departments[0]?.name || 'Unassigned',
+        toDepartmentId: targetDept.id,
+        toDepartmentName: targetDept.name,
+        effectiveDate: rotateEffectiveDate,
+        reason: rotateReason,
+      });
+      enqueueSnackbar(res.data?.message || 'Rotation submitted', { variant: 'success' });
+      setRotateTarget(null);
+      setRotateDeptId('');
+      setRotateReason('');
+      await Promise.all([loadStaff(), loadRotations()]);
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to submit rotation', { variant: 'error' });
+    } finally {
+      setSubmittingRotation(false);
+    }
+  };
+
+  const handleApproveRotation = async (rotId: string) => {
+    try {
+      const res = await api.post(`/hr/rotations/${rotId}/approve`);
+      enqueueSnackbar(res.data?.message || 'Rotation approved!', { variant: 'success' });
+      await Promise.all([loadStaff(), loadRotations()]);
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to approve rotation', { variant: 'error' });
+    }
+  };
+
+  const handleRejectRotation = async (rotId: string) => {
+    const reason = window.prompt('Reason for rejecting this rotation request:') || 'Not approved at this time';
+    try {
+      await api.post(`/hr/rotations/${rotId}/reject`, { reason });
+      enqueueSnackbar('Rotation request rejected.', { variant: 'info' });
+      await loadRotations();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to reject rotation', { variant: 'error' });
+    }
+  };
   const [nextId, setNextId]       = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
@@ -482,11 +591,13 @@ const Staff = () => {
         role:        displayRole,
         roleId:      item.roles[0]?.id || '',
         departmentId: item.departments[0]?.id || '',
+        additionalDepartmentIds: item.departments.slice(1).map(d => d.id),
+        isRotational: Boolean(item.isRotational),
         salary:      '',
         joinDate:    new Date().toISOString().split('T')[0],
         status:      item.isActive ? 'Active' : 'Resigned',
         licenseNumber: '',
-        designation:  '',
+        designation:  item.designation || '',
         specialization: '',
         modules:     ROLE_MODULES[displayRole] || [],
       });
@@ -519,7 +630,20 @@ const Staff = () => {
 
     setSaving(true);
     try {
+      // Auto-persist custom designation if not in the current role's list
+      const trimmedDesig = (form.designation || '').trim();
+      if (trimmedDesig.length >= 2) {
+        const existingList = dynamicPortfolioMap[form.role] || PORTFOLIO_MAP[form.role] || [];
+        if (!existingList.some(d => d.toLowerCase() === trimmedDesig.toLowerCase())) {
+          await api.post('/hr/designations', { role: form.role || 'General / Clinical Staff', designation: trimmedDesig }).catch(() => {});
+        }
+      }
+
       if (editId) {
+        // Build ordered unique departments array: [Primary Home Unit, ...Additional Cross-Posted Units]
+        const combinedDeptIds = form.departmentId
+          ? Array.from(new Set([form.departmentId, ...form.additionalDepartmentIds.filter(id => id && id !== form.departmentId)]))
+          : undefined;
         // Update existing
         await api.put(`/users/${editId}`, {
           email:         form.email,
@@ -530,7 +654,8 @@ const Staff = () => {
           licenseNumber: form.licenseNumber,
           isActive:      form.status === 'Active',
           roles:         form.roleId ? [form.roleId] : undefined,
-          departments:   form.departmentId ? [form.departmentId] : undefined,
+          departments:   combinedDeptIds,
+          isRotational:  Boolean(form.isRotational),
           employeeId:    form.employeeId,
         });
         enqueueSnackbar('Staff record updated successfully', { variant: 'success' });
@@ -546,11 +671,14 @@ const Staff = () => {
           resolvedRoleId = matched?.id || roles[0].id;
         }
 
-        // Resolve departmentId
+        // Resolve departmentId + additional cross-posted units
         let resolvedDeptId = form.departmentId;
         if (!resolvedDeptId && departments.length > 0) {
           resolvedDeptId = departments[0].id;
         }
+        const combinedDeptIds = Array.from(
+          new Set([resolvedDeptId, ...form.additionalDepartmentIds.filter(id => id && id !== resolvedDeptId)].filter(Boolean))
+        );
 
         await api.post('/users', {
           username:    form.employeeId,        // Staff ID = username
@@ -558,7 +686,8 @@ const Staff = () => {
           password:    form.employeeId,        // Staff ID = temporary password
           role:        userRole,
           roles:       [resolvedRoleId],
-          departments: [resolvedDeptId],
+          departments: combinedDeptIds,
+          isRotational: Boolean(form.isRotational),
           firstName:   form.firstName,
           lastName:    form.lastName,
           employeeId:  form.employeeId,
@@ -631,6 +760,52 @@ const Staff = () => {
           </Grid>
         ))}
       </Grid>
+
+      {/* Pending Staff Rotations (Deputy/Unit Head Requests Awaiting Matron / Unit Lead Approval) */}
+      {rotations.filter(r => r.status === 'PENDING_MATRON_APPROVAL').length > 0 && (
+        <Card sx={{ mb: 3, border: '1px solid #f59e0b', bgcolor: '#fffbeb', borderRadius: 2.5 }}>
+          <CardContent sx={{ p: 2 }}>
+            <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1.25} flexWrap="wrap" gap={1}>
+              <Stack direction="row" spacing={1} alignItems="center">
+                <SwapHoriz sx={{ color: '#b45309' }} />
+                <Typography variant="subtitle1" fontWeight={800} color="#92400e">
+                  Pending Staff Ward Rotations Awaiting Matron / Unit Lead Approval ({rotations.filter(r => r.status === 'PENDING_MATRON_APPROVAL').length})
+                </Typography>
+              </Stack>
+              <Chip label="2-Step Approval Active" size="small" color="warning" sx={{ fontWeight: 700 }} />
+            </Stack>
+            <Stack spacing={1}>
+              {rotations.filter(r => r.status === 'PENDING_MATRON_APPROVAL').map(rot => (
+                <Paper key={rot.id} variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#fff', borderColor: '#fde68a' }}>
+                  <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ sm: 'center' }} spacing={1}>
+                    <Box>
+                      <Typography variant="body2" fontWeight={800}>
+                        {rot.staffName} <Chip label={rot.staffRole || 'Staff'} size="small" sx={{ ml: 0.5, height: 18, fontSize: '0.64rem' }} />
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                        <strong>{rot.fromDepartmentName || 'Current Unit'}</strong> → <strong>{rot.toDepartmentName}</strong> · Effective: <strong>{rot.effectiveDate}</strong> · Requested by {rot.requestedByName}
+                        {rot.reason ? ` · "${rot.reason}"` : ''}
+                      </Typography>
+                    </Box>
+                    {canApproveRotations ? (
+                      <Stack direction="row" spacing={1}>
+                        <Button size="small" variant="contained" color="success" onClick={() => handleApproveRotation(rot.id)} sx={{ textTransform: 'none', fontWeight: 700 }}>
+                          Approve &amp; Auto-Map Supervisor
+                        </Button>
+                        <Button size="small" variant="outlined" color="error" onClick={() => handleRejectRotation(rot.id)} sx={{ textTransform: 'none', fontWeight: 700 }}>
+                          Reject
+                        </Button>
+                      </Stack>
+                    ) : (
+                      <Chip label="Awaiting Matron / Unit Lead" size="small" color="warning" variant="outlined" sx={{ fontWeight: 700 }} />
+                    )}
+                  </Stack>
+                </Paper>
+              ))}
+            </Stack>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Table */}
       <Card sx={{ boxShadow: '0 4px 24px rgba(0,0,0,0.07)', border: 'none' }}>
@@ -712,7 +887,19 @@ const Staff = () => {
                         />
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2">{s.departments[0]?.name || '—'}</Typography>
+                        <Stack spacing={0.5} alignItems="flex-start">
+                          <Typography variant="body2" fontWeight={600}>{s.departments[0]?.name || '—'}</Typography>
+                          {(s.departments.length > 1 || s.isRotational) && (
+                            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                              {s.departments.slice(1).map(d => (
+                                <Chip key={d.id} label={`+ ${d.name}`} size="small" variant="outlined" color="primary" sx={{ height: 19, fontSize: '0.64rem', fontWeight: 700 }} />
+                              ))}
+                              {s.isRotational && (
+                                <Chip label="Rotational (All Wards)" size="small" sx={{ height: 19, fontSize: '0.64rem', fontWeight: 800, bgcolor: '#ccfbf1', color: '#0f766e' }} />
+                              )}
+                            </Stack>
+                          )}
+                        </Stack>
                       </TableCell>
                       <TableCell>
                         <Stack spacing={0.3}>
@@ -731,6 +918,20 @@ const Staff = () => {
                         />
                       </TableCell>
                       <TableCell align="right">
+                        <Tooltip title="Rotate / Transfer Posting (Auto-updates Supervisor on Matron approval)">
+                          <IconButton
+                            size="small"
+                            onClick={() => {
+                              setRotateTarget(s);
+                              setRotateDeptId('');
+                              setRotateEffectiveDate(new Date().toISOString().split('T')[0]);
+                              setRotateReason('');
+                            }}
+                            sx={{ color: '#0f766e' }}
+                          >
+                            <SwapHoriz fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
                         <Tooltip title="Edit staff">
                           <IconButton size="small" onClick={() => handleOpen(s)} sx={{ color: 'primary.main' }}>
                             <Edit fontSize="small" />
@@ -888,11 +1089,25 @@ const Staff = () => {
                     <TextField
                       {...params}
                       label={`Portfolio / Rank (${form.role || 'Staff'})`}
-                      placeholder="Choose or type portfolio (e.g. Senior Consultant)..."
+                      placeholder="Choose or type a new designation..."
+                      helperText="Type any missing designation — it can be saved inline to the master list"
                       fullWidth
                     />
                   )}
                 />
+                {form.designation.trim().length >= 2 &&
+                  !(dynamicPortfolioMap[form.role] || PORTFOLIO_MAP[form.role] || []).some(
+                    d => d.toLowerCase() === form.designation.trim().toLowerCase()
+                  ) && (
+                    <Button
+                      size="small"
+                      startIcon={<Add />}
+                      onClick={() => handleAddCustomDesignation(form.designation, form.role)}
+                      sx={{ mt: 0.5, textTransform: 'none', fontWeight: 700, fontSize: '0.75rem' }}
+                    >
+                      Save "{form.designation.trim()}" to {form.role || 'Staff'} Designations
+                    </Button>
+                  )}
               </Grid>
               <Grid item xs={12} sm={6}>
                 <TextField
@@ -963,19 +1178,79 @@ const Staff = () => {
                 </TextField>
               </Grid>
 
-              {/* Department */}
+              {/* Primary Home Department */}
               <Grid item xs={12} sm={6}>
                 <TextField
                   select
-                  label="Department *"
+                  label="Primary Home Unit / Department *"
                   fullWidth
                   value={form.departmentId}
                   onChange={e => setForm(p => ({ ...p, departmentId: e.target.value }))}
+                  helperText="Determines primary HR / Timesheet / Leave supervisor"
                 >
                   {departments.map(d => (
                     <MenuItem key={d.id} value={d.id}>{d.name}</MenuItem>
                   ))}
                 </TextField>
+              </Grid>
+
+              {/* Additional / Cross-Posted Units (Multi-Unit Coverage) */}
+              <Grid item xs={12}>
+                <Autocomplete
+                  multiple
+                  options={departments.filter(d => d.id !== form.departmentId)}
+                  getOptionLabel={(opt) => opt.name}
+                  value={departments.filter(d => form.additionalDepartmentIds.includes(d.id))}
+                  onChange={(_, selected) =>
+                    setForm(p => ({ ...p, additionalDepartmentIds: selected.map(d => d.id) }))
+                  }
+                  renderTags={(value, getTagProps) =>
+                    value.map((opt, idx) => (
+                      <Chip
+                        {...getTagProps({ index: idx })}
+                        key={opt.id}
+                        label={opt.name}
+                        size="small"
+                        color="primary"
+                        variant="outlined"
+                        sx={{ fontWeight: 700 }}
+                      />
+                    ))
+                  }
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="Additional / Cross-Posted Units (Optional Multi-Unit Coverage)"
+                      placeholder="e.g. TB-DOTS, Blood Bank, Accident & Emergency..."
+                      helperText="Unlocks these extra clinical units in the staff member's sidebar while preserving their primary role and supervisor."
+                    />
+                  )}
+                />
+              </Grid>
+
+              {/* Rotational / Float Pool Toggle */}
+              <Grid item xs={12}>
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: form.isRotational ? '#f0fdfa' : '#f8fafc', borderColor: form.isRotational ? '#0f766e' : '#e2e8f0' }}>
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        checked={form.isRotational}
+                        onChange={e => setForm(p => ({ ...p, isRotational: e.target.checked }))}
+                        color="primary"
+                      />
+                    }
+                    label={
+                      <Box>
+                        <Typography variant="body2" fontWeight={700}>
+                          Rotational / Float Pool Staff (All Inpatient Wards)
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          For rotating nurses/clinicians who move across Medical, Surgical, Paediatric, Private &amp; Emergency wards — keeps all IPD wards unlocked while Duty Roster tracks their active shift station.
+                        </Typography>
+                      </Box>
+                    }
+                  />
+                </Paper>
               </Grid>
 
               {/* System role */}
@@ -1196,6 +1471,78 @@ const Staff = () => {
             </Stack>
           </Box>
         </Box>
+      </Dialog>
+
+      {/* Rotate / Transfer Posting Dialog */}
+      <Dialog open={!!rotateTarget} onClose={() => !submittingRotation && setRotateTarget(null)} maxWidth="sm" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+        <DialogTitle sx={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 1 }}>
+          <SwapHoriz color="primary" />
+          Rotate / Transfer Staff Posting — {rotateTarget ? `${rotateTarget.firstName} ${rotateTarget.lastName}` : ''}
+        </DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2} mt={0.5}>
+            <Alert severity={canApproveRotations ? 'success' : 'info'} sx={{ borderRadius: 2 }}>
+              {canApproveRotations
+                ? 'As Matron / Nursing Unit Lead / Admin, this rotation will take effect immediately, update the Primary Unit, record Posting History, and auto-map the Primary Supervisor to the new unit head.'
+                : 'As Deputy Unit Lead / Ward Head, this rotation will be submitted to the Matron / Nursing Unit Lead for final approval before taking effect.'}
+            </Alert>
+            <TextField
+              label="Current Primary Unit"
+              size="small"
+              fullWidth
+              value={rotateTarget?.departments?.[0]?.name || 'Unassigned'}
+              InputProps={{ readOnly: true }}
+            />
+            <TextField
+              select
+              label="Target Unit / Ward *"
+              size="small"
+              fullWidth
+              value={rotateDeptId}
+              onChange={e => setRotateDeptId(e.target.value)}
+            >
+              {departments
+                .filter(d => d.id !== rotateTarget?.departments?.[0]?.id)
+                .map(d => (
+                  <MenuItem key={d.id} value={d.id}>{d.name}</MenuItem>
+                ))}
+            </TextField>
+            <TextField
+              label="Effective Date *"
+              type="date"
+              size="small"
+              fullWidth
+              value={rotateEffectiveDate}
+              onChange={e => setRotateEffectiveDate(e.target.value)}
+              InputLabelProps={{ shrink: true }}
+            />
+            <TextField
+              label="Reason / Rotation Notes"
+              size="small"
+              fullWidth
+              multiline
+              rows={2}
+              placeholder="e.g. Monthly nursing ward rotation from Maternity to Medical Ward..."
+              value={rotateReason}
+              onChange={e => setRotateReason(e.target.value)}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setRotateTarget(null)} disabled={submittingRotation}>Cancel</Button>
+          <Button
+            variant="contained"
+            onClick={handleSubmitRotation}
+            disabled={submittingRotation || !rotateDeptId}
+            sx={{ fontWeight: 800, textTransform: 'none' }}
+          >
+            {submittingRotation
+              ? 'Processing…'
+              : canApproveRotations
+              ? 'Approve & Rotate Now'
+              : 'Submit for Matron Approval'}
+          </Button>
+        </DialogActions>
       </Dialog>
 
       {/* Deactivate confirm dialog */}

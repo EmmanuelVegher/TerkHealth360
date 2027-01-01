@@ -45,6 +45,7 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../services/api';
+import { openHospitalPrintPreview } from '../utils/printPreviewHelper';
 
 export interface VitalChartRecord {
   id: string;
@@ -226,11 +227,6 @@ export const VitalSignsChart: React.FC<VitalSignsChartProps> = ({
   };
 
   const handlePrintOfficialSheet = () => {
-    const win = window.open('', '_blank', 'width=900,height=1100');
-    if (!win) {
-      window.alert('Please allow pop-ups to print the official Vital Signs sheet.');
-      return;
-    }
     const origin = window.location.origin;
     const minRows = Math.max(22, filteredRecords.length + 6);
     const rowsHtml = Array.from({ length: minRows }).map((_, idx) => {
@@ -253,67 +249,62 @@ export const VitalSignsChart: React.FC<VitalSignsChartProps> = ({
       `;
     }).join('');
 
-    win.document.write(`
-      <!doctype html>
-      <html>
-        <head>
-          <title>Vital Signs Chart - ${resolvedName}</title>
-          <style>
-            @page { size: A4 portrait; margin: 12mm; }
-            body { font-family: 'Times New Roman', Georgia, serif; color: #111; margin: 0; padding: 0; }
-            .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-            .header img { width: 64px; height: 64px; object-fit: contain; }
-            .header-center { text-align: center; flex: 1; padding: 0 12px; }
-            .hosp-name { font-size: 20px; font-weight: 700; letter-spacing: 0.5px; }
-            .hosp-addr { font-size: 13px; margin-top: 2px; }
-            .sheet-title { font-size: 19px; font-weight: 700; letter-spacing: 1px; margin-top: 6px; }
-            .patient-line { display: flex; justify-content: space-between; font-size: 13px; margin: 10px 0 8px; }
-            .patient-line span.val { border-bottom: 1px dotted #333; padding: 0 8px; font-weight: 700; }
-            table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-            th, td { border: 1px solid #222; padding: 5px 6px; text-align: center; height: 22px; }
-            th { background: #f3f4f6; font-weight: 700; font-size: 12px; }
-            .footer { margin-top: 10px; display: flex; justify-content: space-between; font-size: 12px; font-style: italic; }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <img src="${origin}/anglican-logo.png" onerror="this.style.display='none'" />
-            <div class="header-center">
-              <div class="hosp-name">FAITH FOUNDATION MISSION HOSPITAL</div>
-              <div class="hosp-addr">No. 20 Ogurugu Road Nsukka</div>
-              <div class="sheet-title">VITAL SIGNS</div>
-            </div>
-            <img src="${origin}/hospital-logo.png" onerror="this.style.display='none'" />
+    const ok = openHospitalPrintPreview({
+      title: `Vital Signs Chart - ${resolvedName}`,
+      pdfFileName: `Vital_Signs_${resolvedName}`,
+      styles: `
+        .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+        .header img { width: 64px; height: 64px; object-fit: contain; }
+        .header-center { text-align: center; flex: 1; padding: 0 12px; }
+        .hosp-name { font-size: 20px; font-weight: 700; letter-spacing: 0.5px; }
+        .hosp-addr { font-size: 13px; margin-top: 2px; }
+        .sheet-title { font-size: 19px; font-weight: 700; letter-spacing: 1px; margin-top: 6px; }
+        .patient-line { display: flex; justify-content: space-between; font-size: 13px; margin: 10px 0 8px; }
+        .patient-line span.val { border-bottom: 1px dotted #333; padding: 0 8px; font-weight: 700; }
+        table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+        th, td { border: 1px solid #222; padding: 5px 6px; text-align: center; height: 22px; }
+        th { background: #f3f4f6; font-weight: 700; font-size: 12px; }
+        .footer { margin-top: 10px; display: flex; justify-content: space-between; font-size: 12px; font-style: italic; }
+      `,
+      bodyHtml: `
+        <div class="header">
+          <img src="${origin}/anglican-logo.png" onerror="this.style.display='none'" />
+          <div class="header-center">
+            <div class="hosp-name">FAITH FOUNDATION MISSION HOSPITAL</div>
+            <div class="hosp-addr">No. 20 Ogurugu Road Nsukka</div>
+            <div class="sheet-title">VITAL SIGNS</div>
           </div>
-          <div class="patient-line">
-            <div>Patient Name: <span class="val">${resolvedName}</span></div>
-            <div>Folder / MRN: <span class="val">${resolvedFolder}</span></div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th style="width:12%">Date</th>
-                <th style="width:10%">Time</th>
-                <th style="width:9%">Temp</th>
-                <th style="width:9%">Pulse</th>
-                <th style="width:9%">Resp.</th>
-                <th style="width:12%">BP</th>
-                <th style="width:12%">Urine</th>
-                <th style="width:12%">Stool</th>
-                <th style="width:15%">Sign</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-          <div class="footer">
-            <span>Motto: Jehovah Rapha</span>
-            <span>Printed: ${new Date().toLocaleString('en-GB')} · Total Readings: ${filteredRecords.length}</span>
-          </div>
-          <script>window.onload = function() { setTimeout(function() { window.print(); }, 250); };</script>
-        </body>
-      </html>
-    `);
-    win.document.close();
+          <img src="${origin}/hospital-logo.png" onerror="this.style.display='none'" />
+        </div>
+        <div class="patient-line">
+          <div>Patient Name: <span class="val">${resolvedName}</span></div>
+          <div>Folder / MRN: <span class="val">${resolvedFolder}</span></div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width:12%">Date</th>
+              <th style="width:10%">Time</th>
+              <th style="width:9%">Temp</th>
+              <th style="width:9%">Pulse</th>
+              <th style="width:9%">Resp.</th>
+              <th style="width:12%">BP</th>
+              <th style="width:12%">Urine</th>
+              <th style="width:12%">Stool</th>
+              <th style="width:15%">Sign</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="footer">
+          <span>Motto: Jehovah Rapha</span>
+          <span>Printed: ${new Date().toLocaleString('en-GB')} · Total Readings: ${filteredRecords.length}</span>
+        </div>
+      `,
+    });
+    if (!ok) {
+      window.alert('Please allow pop-ups to print the official Vital Signs sheet.');
+    }
   };
 
   return (

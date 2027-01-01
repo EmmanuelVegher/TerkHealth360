@@ -56,8 +56,51 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
+const inferLiveDomainFromUrl = (rawUrl?: string): string => {
+  const u = String(rawUrl || '').toLowerCase();
+  if (u.includes('/lims') || u.includes('/lab')) return 'lims';
+  if (u.includes('/pharmacy') || u.includes('/inventory')) return 'pharmacy';
+  if (u.includes('/billing') || u.includes('/invoice') || u.includes('/payment') || u.includes('/cashier')) return 'billing';
+  if (u.includes('/ipd') || u.includes('/ward') || u.includes('/bed')) return 'ipd';
+  if (u.includes('/emergency')) return 'emergency';
+  if (u.includes('/nursing') || u.includes('/emar') || u.includes('/triage')) return 'nursing';
+  if (u.includes('/radiology')) return 'radiology';
+  if (u.includes('/maternity') || u.includes('/labour') || u.includes('/anc')) return 'maternity';
+  if (u.includes('/mortuary')) return 'mortuary';
+  if (u.includes('/appointment')) return 'appointments';
+  if (u.includes('/visit')) return 'visits';
+  if (u.includes('/patient')) return 'patients';
+  if (u.includes('/emr') || u.includes('/encounter')) return 'opd';
+  if (u.includes('/theatre')) return 'theatre';
+  if (u.includes('/hr') || u.includes('/attendance')) return 'hr';
+  return 'general';
+};
+
+const broadcastMutationSuccess = (response: any) => {
+  try {
+    const method = String(response?.config?.method || '').toLowerCase();
+    if (['post', 'put', 'patch', 'delete'].includes(method)) {
+      const url = String(response?.config?.url || '');
+      if (!url.toLowerCase().includes('/auth/') && !url.toLowerCase().includes('/openmed/')) {
+        const domain = inferLiveDomainFromUrl(url);
+        const detail = { domain, method: method.toUpperCase(), path: url, ts: Date.now() };
+        window.dispatchEvent(new CustomEvent('hms:data-updated', { detail }));
+        try {
+          const bc = new BroadcastChannel('hms_live_data');
+          bc.postMessage(detail);
+          bc.close();
+        } catch {}
+      }
+    }
+  } catch {}
+  return response;
+};
+
+// Also attach to global axios so pages using axios directly (e.g. LIMS, Emergency) broadcast live updates too
+axios.interceptors.response.use(broadcastMutationSuccess, (err) => Promise.reject(err));
+
 api.interceptors.response.use(
-  (response) => response,
+  broadcastMutationSuccess,
   (error) => {
     const config = error.config;
     

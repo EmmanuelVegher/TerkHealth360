@@ -3959,18 +3959,42 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                       {...params}
                       name="designation"
                       label={`Portfolio / Rank (${onboardRole || 'Staff'})`}
-                      placeholder="Choose portfolio (e.g. Senior Consultant)..."
+                      placeholder="Choose or type a new designation..."
                       size="small"
                       fullWidth
                     />
                   )}
                 />
+                {onboardDesignation.trim().length >= 2 &&
+                  !(dynamicPortfolioMap[onboardRole] || PORTFOLIO_MAP[onboardRole] || []).some(
+                    d => d.toLowerCase() === onboardDesignation.trim().toLowerCase()
+                  ) && (
+                    <Button
+                      size="small"
+                      onClick={async () => {
+                        const cleaned = onboardDesignation.trim();
+                        const targetRole = onboardRole || 'General / Clinical Staff';
+                        try {
+                          const res = await api.post('/hr/designations', { role: targetRole, designation: cleaned });
+                          if (res.data?.data) {
+                            setDynamicPortfolioMap(prev => ({ ...prev, ...res.data.data }));
+                          }
+                          enqueueSnackbar(`Custom designation "${cleaned}" saved to ${targetRole}`, { variant: 'success' });
+                        } catch (err: any) {
+                          enqueueSnackbar(err?.response?.data?.message || 'Failed to save custom designation', { variant: 'error' });
+                        }
+                      }}
+                      sx={{ mt: 0.4, textTransform: 'none', fontWeight: 700, fontSize: '0.73rem' }}
+                    >
+                      + Save "{onboardDesignation.trim()}" to {onboardRole || 'Staff'} Designations
+                    </Button>
+                  )}
               </Grid>
               <Grid item xs={12}>
                 <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f8fafc', borderColor: '#cbd5e1' }}>
                   <FormControl component="fieldset" fullWidth>
                     <FormLabel component="legend" sx={{ fontSize: '0.78rem', fontWeight: 800, color: '#1e3a8a', mb: 0.5 }}>
-                      Unit / Role Leadership Assignment (Independent of Portfolio · Max 1 Lead & 1 Deputy per Role)
+                      Unit / Role Leadership Assignment (Independent of Portfolio · 1 Unit Lead &amp; Multiple Deputy Unit Leads Supported)
                     </FormLabel>
                     <RadioGroup
                       row

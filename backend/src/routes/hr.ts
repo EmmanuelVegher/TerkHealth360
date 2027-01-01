@@ -1081,6 +1081,9 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
       postingEndDate: req.body.postingEndDate !== undefined ? req.body.postingEndDate : (existingMeta.postingEndDate || ''),
       excludeFromPayroll: excludePayroll,
       institutionName: req.body.institutionName !== undefined ? req.body.institutionName : (existingMeta.institutionName || ''),
+      isRotational: req.body.isRotational !== undefined ? Boolean(req.body.isRotational) : Boolean(existingMeta.isRotational),
+      additionalDepartmentIds: Array.isArray(req.body.additionalDepartmentIds) ? req.body.additionalDepartmentIds : (existingMeta.additionalDepartmentIds || []),
+      additionalDepartmentNames: Array.isArray(req.body.additionalDepartmentNames) ? req.body.additionalDepartmentNames : (existingMeta.additionalDepartmentNames || []),
     };
     if (newId !== id) {
       delete meta[id];
@@ -3025,36 +3028,87 @@ router.get('/attendance/handover-draft', async (req: Request, res: Response) => 
       }
     }
 
-    // 7. Human-readable clinical/unit actions from AuditLog (strictly excluding internal/AI/system codes like openmed/auth/queue)
+    // 7. Comprehensive cross-unit AuditLog activity scanner (captures ALL saved staff actions across every module — including out-of-jurisdiction procedures, referrals, discharges, certificates, etc.)
     if (userId) {
       const userAuditLogs = await prisma.auditLog.findMany({
         where: { userId, createdAt: timeRange },
-        select: { action: true },
+        select: { action: true, resourceType: true, changes: true },
         orderBy: { createdAt: 'desc' },
-        take: 250,
+        take: 300,
       }).catch(() => [] as any[]);
 
       const humanActionMap: Record<string, string> = {
         'emr.finalize_note': 'Finalized patient clinical notes',
         'emr.save_soap': 'Documented clinical SOAP notes',
+        'nursing.procedure.completed': 'Completed & billed nursing/bedside procedures',
+        'nursing.procedure.ordered': 'Ordered oxygen / respiratory or nursing procedures',
+        'nursing.procedure.started': 'Started oxygen / respiratory equipment timers',
+        'appointment.specialist_referral': 'Booked Specialist Clinic referral appointments',
+        'appointment.create': 'Scheduled clinic appointments',
+        'appointment.cancel': 'Cancelled clinic appointments',
+        'specialist_clinics.update': 'Updated Specialist Clinic schedules',
+        'ipd.discharge': 'Completed formal inpatient discharges',
+        'emergency.discharge': 'Completed Emergency (A&E) patient discharges',
+        'birth_certificate.issue': 'Issued official Birth Certificates',
+        'death_certificate.certify': 'Certified official Medical Cause of Death Certificates',
+        'death_certificate.issue': 'Issued official Death Certificates',
+        'pharmacy.drug_return_logged': 'Verified unused drug returns & generated Cashier Credit Notes',
+        'billing.drug_return_refunded': 'Settled Pharmacy drug return refunds / bill deductions',
         'CREATE_INVENTORY_ITEM': 'Added new pharmacy stock items',
         'UPDATE_INVENTORY_ITEM': 'Updated pharmacy stock records',
         'CREATE_CHARGE_ITEM': 'Added hospital service tariffs',
         'UPDATE_CHARGE_ITEM': 'Updated hospital service tariffs',
       };
 
-      const humanCounts = new Map<string, number>();
+      const grouped = new Map<string, { count: number; details: string[] }>();
       for (const al of userAuditLogs) {
-        const act = String(al.action || '');
-        if (/^(openmed|auth|ai|sync|queue|notification|system)[._]/i.test(act)) continue;
-        const label = humanActionMap[act];
-        if (label) {
-          humanCounts.set(label, (humanCounts.get(label) || 0) + 1);
+        const act = String(al.action || '').trim();
+        if (!act) continue;
+        // Skip purely technical/internal/AI/auth noise
+        if (/^(openmed|auth|login|logout|token|ai|sync|queue|notification|system|ping|health)[._:-]?/i.test(act)) continue;
+        if (act.toLowerCase().includes('login') || act.toLowerCase().includes('refresh_token')) continue;
+
+        let label = humanActionMap[act];
+        if (!label) {
+          // Humanize any other saved hospital action (cross-unit / out-of-jurisdiction)
+          const cleaned = act
+            .replace(/[._-]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          label = `Recorded ${cleaned.charAt(0).toUpperCase()}${cleaned.slice(1).toLowerCase()}`;
         }
+
+        let detailStr = '';
+        try {
+          const ch = typeof al.changes === 'string' ? JSON.parse(al.changes) : (al.changes || {});
+          if (ch && typeof ch === 'object') {
+            if (ch.procedureName && ch.patientName) {
+              const amt = ch.totalAmount ? ` — ₦${Number(ch.totalAmount).toLocaleString()}` : '';
+              const inv = ch.invoiceNo ? ` (${ch.invoiceNo})` : '';
+              detailStr = `${ch.procedureName} for ${ch.patientName}${amt}${inv}`;
+            } else if (ch.clinic && ch.date) {
+              detailStr = `${ch.clinic} on ${ch.date}`;
+            } else if (ch.patientName) {
+              detailStr = String(ch.patientName);
+            }
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+
+        const existing = grouped.get(label) || { count: 0, details: [] };
+        existing.count += 1;
+        if (detailStr && existing.details.length < 4 && !existing.details.includes(detailStr)) {
+          existing.details.push(detailStr);
+        }
+        grouped.set(label, existing);
       }
-      for (const [label, count] of Array.from(humanCounts.entries()).slice(0, 3)) {
-        activityBullets.push(`${label} (${count}).`);
+
+      for (const [label, info] of Array.from(grouped.entries()).slice(0, 15)) {
+        const suffix = info.details.length > 0 ? `: ${info.details.join('; ')}` : '';
+        activityBullets.push(`${label} (${info.count})${suffix}.`);
       }
+      metrics.auditActivitiesCount = userAuditLogs.length;
     }
 
     if (activityBullets.length === 0) {
@@ -3427,6 +3481,402 @@ router.get('/designations', async (_req: Request, res: Response) => {
   res.json({ success: true, data: configuredRolePortfolios });
 });
 
+// POST /hr/designations — Add a single custom designation inline during onboarding
+router.post('/designations', async (req: Request, res: Response) => {
+  try {
+    await hydrateHRStateFromDb();
+    const roleKey = String(req.body?.role || 'General / Clinical Staff').trim() || 'General / Clinical Staff';
+    const designation = String(req.body?.designation || '').trim();
+    if (!designation || designation.length < 2) {
+      return res.status(400).json({ success: false, message: 'Designation name must be at least 2 characters.' });
+    }
+    const existingList: string[] = Array.isArray(configuredRolePortfolios[roleKey])
+      ? configuredRolePortfolios[roleKey]
+      : [];
+    const alreadyExists = existingList.some(d => d.toLowerCase() === designation.toLowerCase());
+    if (!alreadyExists) {
+      configuredRolePortfolios = {
+        ...configuredRolePortfolios,
+        [roleKey]: [...existingList, designation],
+      };
+      persistRolePortfolios();
+      await logAudit({
+        userId: (req as any).user?.id || (req as any).user?.userId,
+        action: 'ADD_CUSTOM_DESIGNATION',
+        resourceType: 'HRDesignations',
+        resourceId: roleKey,
+        changes: { role: roleKey, designation },
+      }).catch(() => {});
+    }
+    res.status(201).json({
+      success: true,
+      message: alreadyExists
+        ? `Designation "${designation}" already exists under ${roleKey}.`
+        : `Custom designation "${designation}" added to ${roleKey} and saved.`,
+      data: configuredRolePortfolios,
+      added: !alreadyExists,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: 'Failed to add custom designation: ' + (err?.message || 'Unknown error') });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 2-STEP STAFF ROTATION / POSTING TRANSFER WORKFLOW
+// (Deputy Unit Lead / Ward Head Request -> Matron / DNS / Admin Final Approval -> Auto-Supervisor Re-Mapping)
+// ═══════════════════════════════════════════════════════════════════════════════
+let rotationTableReady = false;
+async function ensureStaffRotationTable() {
+  if (rotationTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS staff_rotation_requests (
+      id TEXT PRIMARY KEY,
+      employee_id TEXT NOT NULL,
+      user_id TEXT,
+      staff_name TEXT NOT NULL,
+      staff_role TEXT,
+      from_department_id TEXT,
+      from_department_name TEXT,
+      to_department_id TEXT,
+      to_department_name TEXT NOT NULL,
+      effective_date TEXT NOT NULL,
+      reason TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING_MATRON_APPROVAL',
+      requested_by_id TEXT,
+      requested_by_name TEXT,
+      requested_by_role TEXT,
+      approved_by_id TEXT,
+      approved_by_name TEXT,
+      rejection_reason TEXT,
+      new_supervisor_id TEXT,
+      new_supervisor_name TEXT,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  rotationTableReady = true;
+}
+
+async function applyApprovedStaffRotation(params: {
+  employeeId: string;
+  userId?: string | null;
+  staffName: string;
+  fromDepartmentName: string;
+  toDepartmentId?: string | null;
+  toDepartmentName: string;
+  effectiveDate: string;
+  requestedByName: string;
+  approvedByName: string;
+  reason?: string;
+}) {
+  const { employeeId, userId, staffName, fromDepartmentName, toDepartmentId, toDepartmentName, effectiveDate, requestedByName, approvedByName, reason } = params;
+
+  // 1. Resolve target department in PostgreSQL
+  const targetDept = toDepartmentId
+    ? await prisma.department.findUnique({ where: { id: toDepartmentId } }).catch(() => null)
+    : await prisma.department.findFirst({ where: { name: { equals: toDepartmentName, mode: 'insensitive' } } }).catch(() => null);
+
+  // 2. Resolve staff user record & update Primary Department (UserDepartment) while keeping any additional secondary departments
+  const staffRecord = await prisma.staff.findFirst({
+    where: {
+      OR: [
+        { employeeId: employeeId },
+        ...(userId ? [{ userId }] : []),
+        { id: employeeId },
+      ],
+    },
+    include: { user: { include: { departments: { include: { department: true } } } } },
+  }).catch(() => null);
+
+  const resolvedUserId = staffRecord?.userId || userId || null;
+  if (resolvedUserId && targetDept) {
+    const existingDepts = staffRecord?.user?.departments || [];
+    const oldPrimaryId = existingDepts[0]?.departmentId || null;
+    const secondaryIds = existingDepts.slice(1).map(d => d.departmentId).filter(dId => dId !== targetDept.id);
+    const nextDeptIds = [targetDept.id, ...secondaryIds];
+
+    await prisma.userDepartment.deleteMany({ where: { userId: resolvedUserId } }).catch(() => {});
+    for (const dId of nextDeptIds) {
+      await prisma.userDepartment.create({ data: { userId: resolvedUserId, departmentId: dId } }).catch(() => {});
+    }
+    if (oldPrimaryId !== targetDept.id) {
+      await prisma.departmentHistory.create({
+        data: {
+          userId: resolvedUserId,
+          oldDepartmentId: oldPrimaryId,
+          newDepartmentId: targetDept.id,
+          justification: `Staff Rotation (${fromDepartmentName || 'Previous Unit'} → ${targetDept.name}) approved by ${approvedByName}${reason ? `: ${reason}` : ''}`,
+        },
+      }).catch(() => {});
+    }
+  }
+
+  // 3. Auto-resolve target unit's Unit Head / Deputy Unit Lead to re-map Primary Supervisor
+  const meta = loadEmployeeMetadata();
+  const targetDeptLower = (targetDept?.name || toDepartmentName || '').toLowerCase();
+  const allMetaEntries = Object.values(meta) as any[];
+  const unitLeadCandidate =
+    allMetaEntries.find((m: any) => {
+      const mDept = String(m.department || '').toLowerCase();
+      const lead = String(m.unitLeadershipRole || '').toUpperCase();
+      return mDept && targetDeptLower && (mDept.includes(targetDeptLower) || targetDeptLower.includes(mDept)) && (lead === 'UNIT_LEAD' || lead === 'DEPUTY_LEAD');
+    }) ||
+    employees.find((e: any) => {
+      const eDept = String(e.department || '').toLowerCase();
+      const eDesig = String(e.designation || e.role || '').toLowerCase();
+      return eDept && targetDeptLower && (eDept.includes(targetDeptLower) || targetDeptLower.includes(eDept)) &&
+        (eDesig.includes('unit lead') || eDesig.includes('head') || eDesig.includes('matron') || eDesig.includes('in-charge'));
+    });
+
+  const newSupervisorId = unitLeadCandidate?.id || '';
+  const newSupervisorName = unitLeadCandidate
+    ? (unitLeadCandidate.firstName ? `${unitLeadCandidate.firstName} ${unitLeadCandidate.lastName || ''}`.trim() : (unitLeadCandidate.name || ''))
+    : '';
+
+  // 4. Update employee metadata (Primary department + Auto-mapped Supervisor + Posting History)
+  const metaKey = staffRecord?.employeeId || employeeId;
+  const existingMeta = meta[metaKey] || {};
+  const prevHistory = Array.isArray(existingMeta.postingHistory) ? existingMeta.postingHistory : [];
+  meta[metaKey] = {
+    ...existingMeta,
+    id: metaKey,
+    department: targetDept?.name || toDepartmentName,
+    ...(newSupervisorId ? { supervisorId: newSupervisorId } : {}),
+    ...(newSupervisorName ? { supervisorName: newSupervisorName } : {}),
+    postingHistory: [
+      {
+        id: `POST-${Date.now()}`,
+        fromUnit: fromDepartmentName || existingMeta.department || 'Previous Unit',
+        toUnit: targetDept?.name || toDepartmentName,
+        effectiveDate,
+        requestedBy: requestedByName,
+        approvedBy: approvedByName,
+        newSupervisorName: newSupervisorName || existingMeta.supervisorName || '',
+        reason: reason || '',
+        recordedAt: new Date().toISOString(),
+      },
+      ...prevHistory,
+    ],
+  };
+  saveEmployeeMetadata(meta);
+
+  // Sync in-memory employees cache too
+  const memEmp = employees.find((e: any) => e.id === metaKey || e.id === employeeId || (resolvedUserId && e.userId === resolvedUserId));
+  if (memEmp) {
+    memEmp.department = targetDept?.name || toDepartmentName;
+    if (newSupervisorId) (memEmp as any).supervisorId = newSupervisorId;
+    if (newSupervisorName) (memEmp as any).supervisorName = newSupervisorName;
+  }
+
+  return { newSupervisorId, newSupervisorName, resolvedDepartmentName: targetDept?.name || toDepartmentName };
+}
+
+router.get('/rotations', async (_req: Request, res: Response) => {
+  try {
+    await ensureStaffRotationTable();
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM staff_rotation_requests ORDER BY created_at DESC LIMIT 100`
+    )) as any[];
+    const mapped = rows.map(r => ({
+      id: r.id,
+      employeeId: r.employee_id,
+      userId: r.user_id,
+      staffName: r.staff_name,
+      staffRole: r.staff_role,
+      fromDepartmentId: r.from_department_id,
+      fromDepartmentName: r.from_department_name,
+      toDepartmentId: r.to_department_id,
+      toDepartmentName: r.to_department_name,
+      effectiveDate: r.effective_date,
+      reason: r.reason,
+      status: r.status,
+      requestedById: r.requested_by_id,
+      requestedByName: r.requested_by_name,
+      requestedByRole: r.requested_by_role,
+      approvedById: r.approved_by_id,
+      approvedByName: r.approved_by_name,
+      rejectionReason: r.rejection_reason,
+      newSupervisorId: r.new_supervisor_id,
+      newSupervisorName: r.new_supervisor_name,
+      createdAt: r.created_at,
+    }));
+    res.json({
+      success: true,
+      data: mapped,
+      pendingCount: mapped.filter(m => m.status === 'PENDING_MATRON_APPROVAL').length,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to load staff rotations' });
+  }
+});
+
+router.post('/rotations/request', async (req: Request, res: Response) => {
+  try {
+    await ensureStaffRotationTable();
+    const reqUser = (req as any).user || {};
+    const {
+      employeeId,
+      userId,
+      staffName,
+      staffRole,
+      fromDepartmentId,
+      fromDepartmentName,
+      toDepartmentId,
+      toDepartmentName,
+      effectiveDate,
+      reason,
+    } = req.body || {};
+
+    if (!employeeId || !staffName || !toDepartmentName) {
+      return res.status(400).json({ success: false, message: 'employeeId, staffName, and target unit (toDepartmentName) are required.' });
+    }
+
+    const requesterName = `${reqUser.firstName || ''} ${reqUser.lastName || ''}`.trim() || reqUser.username || 'Unit Lead';
+    const requesterId = reqUser.userId || reqUser.id || '';
+    const requesterRole = reqUser.designation || reqUser.role || 'Supervisor';
+
+    const canAutoApprove = await isMatronOrNursingHead(reqUser);
+    const id = `ROT-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const effDate = effectiveDate || new Date().toISOString().slice(0, 10);
+
+    let status = 'PENDING_MATRON_APPROVAL';
+    let approvedById: string | null = null;
+    let approvedByName: string | null = null;
+    let newSupervisorId: string | null = null;
+    let newSupervisorName: string | null = null;
+
+    if (canAutoApprove) {
+      status = 'APPROVED';
+      approvedById = requesterId;
+      approvedByName = requesterName;
+      const applied = await applyApprovedStaffRotation({
+        employeeId: String(employeeId),
+        userId: userId || null,
+        staffName: String(staffName),
+        fromDepartmentName: String(fromDepartmentName || ''),
+        toDepartmentId: toDepartmentId || null,
+        toDepartmentName: String(toDepartmentName),
+        effectiveDate: effDate,
+        requestedByName: requesterName,
+        approvedByName: requesterName,
+        reason: reason || '',
+      });
+      newSupervisorId = applied.newSupervisorId || null;
+      newSupervisorName = applied.newSupervisorName || null;
+    }
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO staff_rotation_requests (
+        id, employee_id, user_id, staff_name, staff_role,
+        from_department_id, from_department_name, to_department_id, to_department_name,
+        effective_date, reason, status,
+        requested_by_id, requested_by_name, requested_by_role,
+        approved_by_id, approved_by_name, new_supervisor_id, new_supervisor_name
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+      id,
+      String(employeeId),
+      userId || null,
+      String(staffName),
+      String(staffRole || ''),
+      fromDepartmentId || null,
+      String(fromDepartmentName || ''),
+      toDepartmentId || null,
+      String(toDepartmentName),
+      effDate,
+      String(reason || ''),
+      status,
+      requesterId,
+      requesterName,
+      requesterRole,
+      approvedById,
+      approvedByName,
+      newSupervisorId,
+      newSupervisorName
+    );
+
+    res.status(201).json({
+      success: true,
+      status,
+      message: canAutoApprove
+        ? `${staffName} rotated to ${toDepartmentName} immediately${newSupervisorName ? ` (Primary Supervisor auto-mapped to ${newSupervisorName})` : ''}.`
+        : `Rotation request for ${staffName} (${fromDepartmentName || 'Current Unit'} → ${toDepartmentName}) submitted for Matron / Unit Lead final approval.`,
+      data: { id, status, newSupervisorName },
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to submit rotation request' });
+  }
+});
+
+router.post('/rotations/:id/approve', async (req: Request, res: Response) => {
+  try {
+    await ensureStaffRotationTable();
+    const reqUser = (req as any).user || {};
+    const allowed = await isMatronOrNursingHead(reqUser);
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: 'Only the Nursing Unit Lead (Matron / Director of Nursing), Hospital Administrator, or Super Admin can approve staff rotations.' });
+    }
+    const rows = (await prisma.$queryRawUnsafe(`SELECT * FROM staff_rotation_requests WHERE id = $1 LIMIT 1`, req.params.id)) as any[];
+    const rot = rows[0];
+    if (!rot) return res.status(404).json({ success: false, message: 'Rotation request not found.' });
+    if (rot.status === 'APPROVED') return res.json({ success: true, message: 'Rotation already approved.' });
+
+    const approverName = `${reqUser.firstName || ''} ${reqUser.lastName || ''}`.trim() || reqUser.username || 'Matron / Admin';
+    const approverId = reqUser.userId || reqUser.id || '';
+
+    const applied = await applyApprovedStaffRotation({
+      employeeId: rot.employee_id,
+      userId: rot.user_id,
+      staffName: rot.staff_name,
+      fromDepartmentName: rot.from_department_name || '',
+      toDepartmentId: rot.to_department_id,
+      toDepartmentName: rot.to_department_name,
+      effectiveDate: rot.effective_date,
+      requestedByName: rot.requested_by_name || 'Unit Head',
+      approvedByName: approverName,
+      reason: rot.reason || '',
+    });
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE staff_rotation_requests SET status = 'APPROVED', approved_by_id = $1, approved_by_name = $2, new_supervisor_id = $3, new_supervisor_name = $4, updated_at = NOW() WHERE id = $5`,
+      approverId,
+      approverName,
+      applied.newSupervisorId || null,
+      applied.newSupervisorName || null,
+      rot.id
+    );
+
+    res.json({
+      success: true,
+      message: `Approved! ${rot.staff_name} moved to ${applied.resolvedDepartmentName}${applied.newSupervisorName ? ` · Primary Supervisor auto-mapped to ${applied.newSupervisorName}` : ''}.`,
+      data: applied,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to approve staff rotation' });
+  }
+});
+
+router.post('/rotations/:id/reject', async (req: Request, res: Response) => {
+  try {
+    await ensureStaffRotationTable();
+    const reqUser = (req as any).user || {};
+    const allowed = await isMatronOrNursingHead(reqUser);
+    if (!allowed) {
+      return res.status(403).json({ success: false, message: 'Only the Nursing Unit Lead (Matron / Director of Nursing), Hospital Administrator, or Super Admin can reject staff rotations.' });
+    }
+    const approverName = `${reqUser.firstName || ''} ${reqUser.lastName || ''}`.trim() || reqUser.username || 'Matron / Admin';
+    const rejectionReason = String(req.body?.reason || 'Not approved at this time').trim();
+    await prisma.$executeRawUnsafe(
+      `UPDATE staff_rotation_requests SET status = 'REJECTED', approved_by_name = $1, rejection_reason = $2, updated_at = NOW() WHERE id = $3`,
+      approverName,
+      rejectionReason,
+      req.params.id
+    );
+    res.json({ success: true, message: 'Staff rotation request rejected.' });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to reject staff rotation' });
+  }
+});
+
 // PUT /hr/designations — Update dynamic designations (restricted to Super Admin, Admin, or settings:read + settings:write)
 router.put('/designations', async (req: Request, res: Response) => {
   try {
@@ -3642,8 +4092,12 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
       assignedRole.toLowerCase().includes('midwif') ||
       String(resolvedShiftCode || '').toUpperCase().startsWith('NURSE_') ||
       String(emp?.role || '').toLowerCase().includes('nurse') ||
+      String(emp?.role || '').toLowerCase().includes('midwif') ||
+      String(emp?.designation || '').toLowerCase().includes('nurse') ||
+      String(emp?.designation || '').toLowerCase().includes('midwif') ||
       String(emp?.department || '').toLowerCase().includes('nursing') ||
-      String(emp?.department || '').toLowerCase().includes('maternity');
+      String(emp?.department || '').toLowerCase().includes('maternity') ||
+      String(emp?.department || '').toLowerCase().includes('labour');
     const approverIsMatronOrAdmin = await isMatronOrNursingHead((req as any).user);
     const creatorRolesArr: string[] = [
       String((req as any).user?.role || ''),
@@ -7214,5 +7668,241 @@ export async function getActiveClockedInColleaguesForSwitch(params: {
     isAdmin,
   };
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// FINANCE MANAGEMENT — SALARY PAYMENT SCHEDULE (FROM ADMIN-APPROVED TIMESHEETS)
+// ═══════════════════════════════════════════════════════════════════════════════
+let financePaymentScheduleTableReady = false;
+async function ensureFinancePaymentScheduleTable() {
+  if (financePaymentScheduleTableReady) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS finance_payment_schedules (
+      id TEXT PRIMARY KEY,
+      schedule_ref TEXT NOT NULL UNIQUE,
+      month TEXT NOT NULL,
+      year INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'READY_FOR_PAYMENT',
+      total_staff INTEGER NOT NULL DEFAULT 0,
+      total_gross NUMERIC(14,2) NOT NULL DEFAULT 0,
+      total_deductions NUMERIC(14,2) NOT NULL DEFAULT 0,
+      total_net NUMERIC(14,2) NOT NULL DEFAULT 0,
+      prepared_by TEXT,
+      approved_by TEXT,
+      notes TEXT,
+      items JSONB NOT NULL DEFAULT '[]'::jsonb,
+      paid_at TIMESTAMP,
+      paid_by TEXT,
+      created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+  `);
+  financePaymentScheduleTableReady = true;
+}
+
+// GET /api/hr/finance/payment-schedules/approved-timesheets?month=January&year=2027
+router.get('/finance/payment-schedules/approved-timesheets', async (req: Request, res: Response) => {
+  try {
+    await hydrateHRStateFromDb();
+    await ensureFinancePaymentScheduleTable();
+    const month = String(req.query.month || '').trim();
+    const year = req.query.year ? Number(req.query.year) : new Date().getFullYear();
+
+    const meta = loadEmployeeMetadata();
+    const dbStaff = await prisma.staff.findMany({ include: { user: { include: { departments: { include: { department: true } } } } } }).catch(() => []);
+    const staffByEmpId = new Map<string, any>();
+    for (const st of dbStaff) {
+      if (st.employeeId) staffByEmpId.set(String(st.employeeId), st);
+      staffByEmpId.set(st.id, st);
+    }
+
+    const matchingAll = timesheets.filter((ts: any) => {
+      const mOk = !month || month === 'ALL' || String(ts.month || '').toLowerCase() === month.toLowerCase();
+      const yOk = !year || Number(ts.year) === year;
+      return mOk && yOk;
+    });
+
+    const approvedList = matchingAll.filter(
+      (ts: any) => String(ts.status || '').toUpperCase() === 'APPROVED' || Boolean(ts.adminSignature?.signed)
+    );
+
+    const rows = approvedList.map((ts: any) => {
+      const empMeta = meta[ts.empId] || {};
+      const st = staffByEmpId.get(String(ts.empId));
+      const baseSalary = Number(empMeta.baseSalary ?? 0);
+      const excludeFromPayroll = Boolean(empMeta.excludeFromPayroll);
+      const netBase = excludeFromPayroll ? 0 : baseSalary;
+      return {
+        timesheetId: ts.id,
+        empId: ts.empId,
+        name: ts.name || (st ? `${st.firstName} ${st.lastName}`.trim() : 'Staff Officer'),
+        department: ts.department || st?.user?.departments?.[0]?.department?.name || 'Hospital Services',
+        designation: ts.designation || empMeta.designation || st?.designation || 'Staff',
+        month: ts.month,
+        year: Number(ts.year || year),
+        hoursWorked: Number(ts.hoursWorked || 0),
+        expectedHours: Number(ts.expectedHours || 0),
+        compliancePercentage: Number(ts.compliancePercentage || 0),
+        bankName: empMeta.bankName || 'Not Configured',
+        accountNo: empMeta.accountNo || '—',
+        salaryGrade: empMeta.salaryGrade || '—',
+        baseSalary: netBase,
+        allowances: 0,
+        deductions: 0,
+        netPay: netBase,
+        excludeFromPayroll,
+        adminApprovedBy: ts.adminSignature?.name || 'Hospital Administrator',
+        adminApprovedDate: ts.adminSignature?.date || ts.updatedAt || null,
+      };
+    });
+
+    res.json({
+      success: true,
+      month: month || 'ALL',
+      year,
+      totalTimesheetsInPeriod: matchingAll.length,
+      approvedCount: rows.length,
+      pendingCount: Math.max(0, matchingAll.length - approvedList.length),
+      data: rows,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to load approved timesheets' });
+  }
+});
+
+// GET /api/hr/finance/payment-schedules
+router.get('/finance/payment-schedules', async (_req: Request, res: Response) => {
+  try {
+    await ensureFinancePaymentScheduleTable();
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT * FROM finance_payment_schedules ORDER BY created_at DESC LIMIT 100`
+    )) as any[];
+    res.json({
+      success: true,
+      data: rows.map((r) => ({
+        id: r.id,
+        scheduleRef: r.schedule_ref,
+        month: r.month,
+        year: Number(r.year),
+        status: r.status,
+        totalStaff: Number(r.total_staff || 0),
+        totalGross: Number(r.total_gross || 0),
+        totalDeductions: Number(r.total_deductions || 0),
+        totalNet: Number(r.total_net || 0),
+        preparedBy: r.prepared_by || 'Finance Officer',
+        approvedBy: r.approved_by || '',
+        notes: r.notes || '',
+        items: Array.isArray(r.items) ? r.items : [],
+        paidAt: r.paid_at,
+        paidBy: r.paid_by || '',
+        createdAt: r.created_at,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to load payment schedules' });
+  }
+});
+
+// POST /api/hr/finance/payment-schedules — Prepare official Salary Payment Schedule from Admin-Approved Timesheets
+router.post('/finance/payment-schedules', async (req: Request, res: Response) => {
+  try {
+    await ensureFinancePaymentScheduleTable();
+    const reqUser = (req as any).user || {};
+    const { month, year, items = [], notes = '' } = req.body || {};
+    if (!month || !year || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Month, year, and at least one approved timesheet staff row are required.' });
+    }
+
+    const sanitizedItems = items.map((it: any) => {
+      const baseSalary = Math.max(0, Number(it.baseSalary || 0));
+      const allowances = Math.max(0, Number(it.allowances || 0));
+      const deductions = Math.max(0, Number(it.deductions || 0));
+      const gross = baseSalary + allowances;
+      const netPay = Math.max(0, gross - deductions);
+      return {
+        timesheetId: it.timesheetId || '',
+        empId: it.empId || '',
+        name: it.name || 'Staff',
+        department: it.department || '',
+        designation: it.designation || '',
+        bankName: it.bankName || '',
+        accountNo: it.accountNo || '',
+        hoursWorked: Number(it.hoursWorked || 0),
+        compliancePercentage: Number(it.compliancePercentage || 0),
+        baseSalary,
+        allowances,
+        deductions,
+        gross,
+        netPay,
+        adminApprovedBy: it.adminApprovedBy || 'Hospital Administrator',
+      };
+    });
+
+    const totalGross = sanitizedItems.reduce((s, x) => s + x.gross, 0);
+    const totalDeductions = sanitizedItems.reduce((s, x) => s + x.deductions, 0);
+    const totalNet = sanitizedItems.reduce((s, x) => s + x.netPay, 0);
+
+    const preparedBy = `${reqUser.firstName || ''} ${reqUser.lastName || ''}`.trim() || reqUser.username || 'Finance Officer';
+    const id = `fps-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const scheduleRef = `PAY-SCH-${year}-${String(month).slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO finance_payment_schedules (
+        id, schedule_ref, month, year, status, total_staff, total_gross, total_deductions, total_net,
+        prepared_by, notes, items
+      ) VALUES ($1,$2,$3,$4,'READY_FOR_PAYMENT',$5,$6,$7,$8,$9,$10,$11::jsonb)`,
+      id,
+      scheduleRef,
+      String(month),
+      Number(year),
+      sanitizedItems.length,
+      totalGross,
+      totalDeductions,
+      totalNet,
+      preparedBy,
+      String(notes || ''),
+      JSON.stringify(sanitizedItems)
+    );
+
+    await logAudit({
+      userId: reqUser.userId || reqUser.id,
+      action: 'CREATE_PAYMENT_SCHEDULE',
+      resourceType: 'FinancePaymentSchedule',
+      resourceId: id,
+      changes: { scheduleRef, month, year, totalStaff: sanitizedItems.length, totalNet },
+    }).catch(() => {});
+
+    res.status(201).json({
+      success: true,
+      message: `Payment Schedule ${scheduleRef} prepared for ${sanitizedItems.length} staff (Net: ₦${totalNet.toLocaleString()}).`,
+      data: { id, scheduleRef, totalStaff: sanitizedItems.length, totalGross, totalDeductions, totalNet },
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to prepare payment schedule' });
+  }
+});
+
+// POST /api/hr/finance/payment-schedules/:id/mark-paid
+router.post('/finance/payment-schedules/:id/mark-paid', async (req: Request, res: Response) => {
+  try {
+    await ensureFinancePaymentScheduleTable();
+    const reqUser = (req as any).user || {};
+    const paidBy = `${reqUser.firstName || ''} ${reqUser.lastName || ''}`.trim() || reqUser.username || 'Finance Officer';
+    await prisma.$executeRawUnsafe(
+      `UPDATE finance_payment_schedules SET status = 'PAID', paid_at = NOW(), paid_by = $1, updated_at = NOW() WHERE id = $2`,
+      paidBy,
+      req.params.id
+    );
+    await logAudit({
+      userId: reqUser.userId || reqUser.id,
+      action: 'MARK_PAYMENT_SCHEDULE_PAID',
+      resourceType: 'FinancePaymentSchedule',
+      resourceId: req.params.id,
+      changes: { paidBy },
+    }).catch(() => {});
+    res.json({ success: true, message: `Payment schedule marked as PAID by ${paidBy}.` });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to mark payment schedule as paid' });
+  }
+});
 
 export default router;

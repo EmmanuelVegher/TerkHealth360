@@ -20,6 +20,7 @@ import { api } from '../services/api';
 import { WorkflowBuilder } from '../components/WorkflowBuilder';
 import { NhmisScorecardManager } from '../components/NhmisScorecardManager';
 import { ModuleConfig } from '../components/ModuleConfig';
+import { ImmunizationClinicSettingsCard } from '../components/ImmunizationScheduleWorkspace';
 import { PrintTemplateConfig } from '../components/PrintTemplateConfig';
 import UniversalInteropStudio from '../components/UniversalInteropStudio';
 import RecordMigration from './RecordMigration';
@@ -1118,6 +1119,11 @@ const Settings = () => {
       <Grid container spacing={3}>
         <Grid item xs={12}>
           <ModuleConfig />
+        </Grid>
+
+        {/* ── Immunization (EPI) Clinic Days Configuration ── */}
+        <Grid item xs={12}>
+          <ImmunizationClinicSettingsCard />
         </Grid>
 
         {/* ── Hospital Deployment Reset & Database Truncation Station ── */}

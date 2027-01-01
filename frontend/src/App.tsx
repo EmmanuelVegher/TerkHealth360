@@ -5,6 +5,7 @@ import Dashboard    from './pages/Dashboard';
 import Patients     from './pages/Patients';
 import PatientDetail from './pages/PatientDetail';
 import AppointmentCalendar from './pages/AppointmentCalendar';
+import SpecialistClinicsDirectory from './pages/SpecialistClinicsDirectory';
 import OPD          from './pages/OPD';
 import IPD          from './pages/IPD';
 import Pathology    from './pages/Pathology';
@@ -19,6 +20,9 @@ import ICU          from './pages/ICU';
 import Emergency    from './pages/Emergency';
 import Maternity    from './pages/Maternity';
 import LabourWard   from './pages/LabourWard';
+import BirthCertificatesRegistry from './pages/BirthCertificatesRegistry';
+import DeathCertificatesRegistry from './pages/DeathCertificatesRegistry';
+import NursingProceduresDesk from './pages/NursingProceduresDesk';
 import AncWorkspace from './pages/AncWorkspace';
 import FamilyPlanning from './pages/FamilyPlanning';
 import Reports      from './pages/Reports';
@@ -38,6 +42,7 @@ import MergeRecords from './pages/MergeRecords';
 import InsurancePortal from './pages/InsurancePortal';
 import InventorySCM from './pages/InventorySCM';
 import Finance from './pages/Finance';
+import FinancePaymentSchedules from './pages/FinancePaymentSchedules';
 import WorkforceHR from './pages/WorkforceHR';
 import SupervisorMappingOrganogram from './pages/SupervisorMappingOrganogram';
 import BishopsDashboard from './pages/BishopsDashboard';
@@ -126,9 +131,11 @@ function App() {
         <Route path="visits"       element={<Visits />} />
         <Route path="emr-workspace" element={<EMRDashboard />} />
         <Route path="appointments" element={<AppointmentCalendar />} />
+        <Route path="specialist-clinics" element={<SpecialistClinicsDirectory />} />
         <Route path="queues"       element={<QueueManagement />} />
         <Route path="patient-portal" element={<PatientPortal />} />
         <Route path="nursing/roster" element={<Navigate to="/staff/attendance-roster/schedules?role=Nurse" replace />} />
+        <Route path="nursing/procedures" element={<NursingProceduresDesk />} />
         <Route path="nursing"      element={<NursingDashboard />} />
         <Route path="nursing/*"    element={<NursingDashboard />} />
         <Route path="telemedicine" element={<Telemedicine />} />
@@ -171,6 +178,8 @@ function App() {
         <Route path="maternity"    element={<Navigate to="/ipd/maternity" replace />} />
         <Route path="maternity/*"  element={<Navigate to="/ipd/maternity" replace />} />
         <Route path="labour-ward"  element={<LabourWard />} />
+        <Route path="birth-certificates" element={<BirthCertificatesRegistry />} />
+        <Route path="death-certificates" element={<DeathCertificatesRegistry />} />
         <Route path="ambulance"    element={<Ambulance />} />
         {/* Dental & Eye Clinic */}
         <Route path="dental"                  element={<DentalClinic />} />
@@ -236,6 +245,7 @@ function App() {
         <Route path="finance/budgets/trends"      element={<Finance defaultTab={1} defaultSubTab={2} />} />
         <Route path="finance/budgets/payables"    element={<Finance defaultTab={1} defaultSubTab={3} />} />
         <Route path="finance/budgets/hmo-settlements" element={<Finance defaultTab={1} defaultSubTab={4} />} />
+        <Route path="finance/payment-schedules"   element={<FinancePaymentSchedules />} />
         {/* Assets, Grants & Taxes */}
         <Route path="finance/assets"              element={<Finance defaultTab={2} defaultSubTab={0} />} />
         <Route path="finance/assets/register"     element={<Finance defaultTab={2} defaultSubTab={0} />} />
