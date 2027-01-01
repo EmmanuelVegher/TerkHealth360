@@ -23,6 +23,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { alpha } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
 import ActiveDutySessionCard from './ActiveDutySessionCard';
+import TerkAgeFooter from './TerkAgeFooter';
 import {
   isUserLabStaff, LAB_DESIGNATIONS,
   isUserPharmacyStaff, PHARMACY_DESIGNATIONS,
@@ -1985,6 +1986,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
             Sign Out
           </Button>
         )}
+        <TerkAgeFooter variant="sidebar" />
       </Box>
     </Box>
   );

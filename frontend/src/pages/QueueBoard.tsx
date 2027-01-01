@@ -8,6 +8,7 @@ import { Sync, LocalHospital, VolumeUp, Campaign, AccessTime } from '@mui/icons-
 import { api } from '../services/api';
 import { alpha } from '@mui/material/styles';
 import { voiceboxService } from '../services/voiceboxService';
+import TerkAgeFooter from '../components/TerkAgeFooter';
 
 const QueueBoard = () => {
   const [calledTickets, setCalledTickets] = useState<any[]>([]);
@@ -354,6 +355,7 @@ const QueueBoard = () => {
           </TableContainer>
         </Grid>
       </Grid>
+      <TerkAgeFooter variant="dark" />
     </Box>
   );
 };

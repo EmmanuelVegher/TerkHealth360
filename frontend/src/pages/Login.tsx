@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useSnackbar } from 'notistack';
 import { api } from '../services/api';
+import TerkAgeFooter from '../components/TerkAgeFooter';
 
 const pulseAnimation = keyframes`
   0% { transform: scale(0.9); opacity: 0.6; }
@@ -1621,6 +1622,7 @@ const Login = () => {
             <Typography variant="body2" sx={{ color: '#718096', fontSize: '0.82rem', fontWeight: 600, mb: 1 }}>
               &copy; {new Date().getFullYear()} FF Mission Hospital &bull; v4.2.0 Stable
             </Typography>
+            <TerkAgeFooter variant="page" />
 
             {/* System Status pulsing dot */}
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>

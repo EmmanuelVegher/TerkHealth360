@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { Box, Container, Paper, Typography, CircularProgress, Chip, Divider, Grid } from '@mui/material';
 import { CheckCircle, ErrorOutline } from '@mui/icons-material';
 import axios from 'axios';
+import TerkAgeFooter from '../components/TerkAgeFooter';
 
 export const VerifyLabResult = () => {
   const { id } = useParams<{ id: string }>();
@@ -102,6 +103,9 @@ export const VerifyLabResult = () => {
           
         </Box>
       </Paper>
+      <Box sx={{ mt: 3 }}>
+        <TerkAgeFooter variant="page" />
+      </Box>
     </Container>
   );
 };

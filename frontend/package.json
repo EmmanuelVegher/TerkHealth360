@@ -168,7 +168,7 @@
     "linux": {
       "icon": "public/app-icon.png",
       "category": "Utility",
-      "maintainer": "Terk-Age LTD <contact@terk-age.com>",
+      "maintainer": "Terk-Age LTD <info@terkage.com>",
       "target": [
         "AppImage",
         "deb"

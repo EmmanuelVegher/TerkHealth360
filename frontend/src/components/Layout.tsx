@@ -16,6 +16,7 @@ import Header from './Header';
 import { SIDEBAR_W } from './Sidebar';
 import ActiveDutySessionCard from './ActiveDutySessionCard';
 import DirectMessageAlertListener from './DirectMessageAlertListener';
+import TerkAgeFooter from './TerkAgeFooter';
 import { api, runBackgroundSync, clearOfflineSyncQueue } from '../services/api';
 import { OpenMedFloatingChatWidget } from './OpenMedFloatingChatWidget';
 import { GlobalUrgentMessageAlert } from './GlobalUrgentMessageAlert';
@@ -489,8 +490,11 @@ const Layout = () => {
               </Paper>
             </Box>
           ) : (
-            <Box key={`page-${user?.id || 'guest'}`}>
-              <Outlet />
+            <Box key={`page-${user?.id || 'guest'}`} sx={{ display: 'flex', flexDirection: 'column', minHeight: 'calc(100vh - 110px)' }}>
+              <Box sx={{ flex: 1 }}>
+                <Outlet />
+              </Box>
+              <TerkAgeFooter variant="page" />
             </Box>
           )}
         </Box>

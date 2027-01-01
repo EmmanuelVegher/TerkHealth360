@@ -8,6 +8,7 @@ import { Visibility, VisibilityOff, Lock, ArrowBack } from '@mui/icons-material'
 import { alpha } from '@mui/material/styles';
 import { api } from '../services/api';
 import { useSnackbar } from 'notistack';
+import TerkAgeFooter from '../components/TerkAgeFooter';
 
 const ResetPassword = () => {
   const { enqueueSnackbar } = useSnackbar();
@@ -153,6 +154,7 @@ const ResetPassword = () => {
             </Button>
           </CardContent>
         </Card>
+        <TerkAgeFooter variant="dark" />
       </Box>
     </Box>
   );
