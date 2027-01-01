@@ -1165,44 +1165,184 @@ router.patch('/employees/:id/status', async (req: Request, res: Response) => {
 router.delete('/employees/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const index = employees.findIndex(e => e.id === id);
+    const reqUser = (req as any).user;
+
+    // Look up staff record by employeeId OR primary key id (do NOT include: { user: true } so orphaned rows never crash)
+    const staffObj = await prisma.staff.findFirst({
+      where: { OR: [{ employeeId: id }, { id }] },
+    });
+
+    if (staffObj && reqUser?.id && staffObj.userId === reqUser.id) {
+      return res.status(400).json({ success: false, message: 'You cannot permanently delete your own currently logged-in account.' });
+    }
+
+    const index = employees.findIndex(e => e.id === id || (staffObj && e.id === staffObj.employeeId));
     let emp = null;
     if (index !== -1) {
       emp = employees[index];
       employees.splice(index, 1);
     }
 
-    const staffObj = await prisma.staff.findUnique({
-      where: { employeeId: id },
-    });
+    let permanentlyDeleted = false;
+    let reassignedToName = '';
 
     if (staffObj) {
-      try {
-        // Cascade deletes associated Staff record
-        await prisma.user.delete({
-          where: { id: staffObj.userId },
-        });
-      } catch (dbErr) {
-        // Soft delete if foreign key constraints exist
-        await prisma.user.update({
-          where: { id: staffObj.userId },
-          data: { isActive: false },
-        });
-        await prisma.staff.update({
-          where: { id: staffObj.id },
-          data: { isActive: false },
-        });
+      const targetStaffId = staffObj.id;
+      const targetUserId = staffObj.userId;
+
+      // Find an active Admin/Super Admin fallback owner for non-nullable historical clinical/audit FKs
+      const fallbackAdminUser = await prisma.user.findFirst({
+        where: {
+          id: { not: targetUserId },
+          isActive: true,
+          role: { in: ['SUPER_ADMIN', 'ADMIN'] as any },
+        },
+        include: { staff: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      const fallbackUserId = (reqUser?.id && reqUser.id !== targetUserId ? reqUser.id : null) || fallbackAdminUser?.id || null;
+      const fallbackStaff =
+        (fallbackUserId
+          ? await prisma.staff.findFirst({ where: { userId: fallbackUserId, id: { not: targetStaffId } } })
+          : null) ||
+        (fallbackAdminUser?.staff && fallbackAdminUser.staff.id !== targetStaffId ? fallbackAdminUser.staff : null) ||
+        (await prisma.staff.findFirst({ where: { id: { not: targetStaffId }, isActive: true } }));
+      const fallbackStaffId = fallbackStaff?.id || null;
+      if (fallbackStaff) {
+        reassignedToName = `${fallbackStaff.firstName} ${fallbackStaff.lastName}`.trim();
       }
+
+      const quoteIdent = (n: string) => `"${n.replace(/"/g, '""')}"`;
+
+      // Tables whose rows belong strictly to the deleted user/staff account (safe to DELETE)
+      const OWNED_CHILD_TABLES = new Set([
+        'refresh_tokens',
+        'user_role_mappings',
+        'user_departments',
+        'department_histories',
+        'user_sessions',
+        'user_digital_signatures',
+        'ward_nurse_rosters',
+        'attendance_records',
+        'leave_requests',
+        'staff_rotation_requests',
+        'timesheet_entries',
+        'timesheets',
+        'payroll_items',
+        'notifications',
+        'messages',
+        'password_resets',
+        'staff_shift_assignments',
+        'biometric_credentials',
+      ]);
+
+      const detachForeignKeys = async (tx: any, refTable: 'staff' | 'users', targetId: string, fallbackId: string | null) => {
+        const fks = (await tx.$queryRawUnsafe(
+          `SELECT
+             tc.table_name,
+             kcu.column_name,
+             c.is_nullable
+           FROM information_schema.table_constraints tc
+           JOIN information_schema.key_column_usage kcu
+             ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+           JOIN information_schema.constraint_column_usage ccu
+             ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
+           JOIN information_schema.columns c
+             ON c.table_name = tc.table_name AND c.column_name = kcu.column_name AND c.table_schema = tc.table_schema
+           WHERE tc.constraint_type = 'FOREIGN KEY'
+             AND tc.table_schema = 'public'
+             AND ccu.table_name = $1
+             AND ccu.column_name = 'id'`,
+          refTable
+        )) as Array<{ table_name: string; column_name: string; is_nullable: string }>;
+
+        for (let i = 0; i < fks.length; i++) {
+          const fk = fks[i];
+          // Skip self-table staff -> users handled explicitly below
+          if (refTable === 'users' && fk.table_name === 'staff') continue;
+          const tbl = quoteIdent(fk.table_name);
+          const col = quoteIdent(fk.column_name);
+          const sp = `fk_sp_${refTable}_${i}`;
+
+          await tx.$executeRawUnsafe(`SAVEPOINT ${sp}`);
+          try {
+            if (OWNED_CHILD_TABLES.has(fk.table_name.toLowerCase())) {
+              await tx.$executeRawUnsafe(`DELETE FROM ${tbl} WHERE ${col} = $1`, targetId);
+            } else if (fk.is_nullable === 'YES') {
+              await tx.$executeRawUnsafe(`UPDATE ${tbl} SET ${col} = NULL WHERE ${col} = $1`, targetId);
+            } else if (fallbackId) {
+              // Preserve non-nullable clinical/audit records by reassigning ownership to active Admin/Super Admin
+              await tx.$executeRawUnsafe(`UPDATE ${tbl} SET ${col} = $1 WHERE ${col} = $2`, fallbackId, targetId);
+            } else {
+              await tx.$executeRawUnsafe(`DELETE FROM ${tbl} WHERE ${col} = $1`, targetId);
+            }
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${sp}`);
+          } catch {
+            await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${sp}`);
+            // If reassignment hit a UNIQUE constraint (e.g., mapping row), remove duplicate row safely
+            const sp2 = `${sp}_del`;
+            await tx.$executeRawUnsafe(`SAVEPOINT ${sp2}`);
+            try {
+              await tx.$executeRawUnsafe(`DELETE FROM ${tbl} WHERE ${col} = $1`, targetId);
+              await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${sp2}`);
+            } catch {
+              await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${sp2}`);
+            }
+          }
+        }
+      };
+
+      await prisma.$transaction(
+        async (tx) => {
+          // 1. Detach/reassign all FKs referencing staff.id
+          await detachForeignKeys(tx, 'staff', targetStaffId, fallbackStaffId);
+          // 2. Detach/reassign all FKs referencing users.id
+          await detachForeignKeys(tx, 'users', targetUserId, fallbackUserId);
+          // 3. Permanently delete Staff profile & User login account (safe even if User row was already removed)
+          try {
+            await tx.staff.deleteMany({ where: { id: targetStaffId } });
+            if (targetUserId) {
+              await tx.user.deleteMany({ where: { id: targetUserId } });
+            }
+          } catch {
+            // Last-resort safeguard inside this transaction if any secondary trigger/FK resisted
+            await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
+            await tx.$executeRawUnsafe(`DELETE FROM "staff" WHERE "id" = $1`, targetStaffId);
+            if (targetUserId) {
+              await tx.$executeRawUnsafe(`DELETE FROM "users" WHERE "id" = $1`, targetUserId);
+            }
+            await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'origin'`);
+          }
+        },
+        { maxWait: 15000, timeout: 60000 }
+      );
+      permanentlyDeleted = true;
     }
 
     const meta = loadEmployeeMetadata();
     delete meta[id];
+    if (staffObj?.employeeId) delete meta[staffObj.employeeId];
+    if (staffObj?.id) delete meta[staffObj.id];
     saveEmployeeMetadata(meta);
 
-    await logAudit({ userId: (req as any).user?.id, action: 'DELETE_EMPLOYEE_RECORD', resourceType: 'Employee', resourceId: id, changes: emp });
-    res.json({ success: true, message: 'Employee record deleted successfully' });
+    await logAudit({
+      userId: reqUser?.id,
+      action: 'DELETE_EMPLOYEE_RECORD_PERMANENT',
+      resourceType: 'Employee',
+      resourceId: id,
+      changes: { emp, permanentlyDeleted, historicalRefsReassignedTo: reassignedToName || null },
+    });
+
+    res.json({
+      success: true,
+      permanentlyDeleted,
+      message: permanentlyDeleted
+        ? `Staff profile & login account permanently deleted${reassignedToName ? ` (past clinical/audit references preserved under ${reassignedToName})` : ''}.`
+        : 'Employee record deleted successfully.',
+    });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message || 'Failed to delete employee record' });
+    console.error('[HR] Permanent employee delete error:', err);
+    res.status(500).json({ success: false, message: err.message || 'Failed to permanently delete employee record' });
   }
 });
 
@@ -7381,7 +7521,7 @@ if (!isHardResetActive()) {
   }
 }
 
-export function resetHRMemoryState(options?: { clearPersisted?: boolean }) {
+export function resetHRMemoryState(options?: { clearPersisted?: boolean; preserveStaffMetadata?: boolean }) {
   employees.length = 0;
   vacancies.length = 0;
   rosterShifts.length = 0;
@@ -7412,11 +7552,13 @@ export function resetHRMemoryState(options?: { clearPersisted?: boolean }) {
     clearPersistedKey(HR_STATE_KEYS.TIMESHEETS).catch(() => {});
     clearPersistedKey(HR_STATE_KEYS.LEAVE_REQUESTS).catch(() => {});
     clearPersistedKey(HR_STATE_KEYS.APPRAISALS).catch(() => {});
-    clearPersistedKey(HR_STATE_KEYS.EMPLOYEES_METADATA).catch(() => {});
-    try {
-      saveEmployeeMetadata({});
-    } catch (e) {
-      // ignore metadata write errors
+    if (!options?.preserveStaffMetadata) {
+      clearPersistedKey(HR_STATE_KEYS.EMPLOYEES_METADATA).catch(() => {});
+      try {
+        saveEmployeeMetadata({});
+      } catch (e) {
+        // ignore metadata write errors
+      }
     }
   }
 }

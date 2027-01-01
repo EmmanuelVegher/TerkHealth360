@@ -658,6 +658,7 @@ async function isWarehouseAdmin(req: any): Promise<boolean> {
       roles.includes('ADMINISTRATOR') ||
       designation.includes('admin') ||
       username === 'superadmin' ||
+      username === 'faithfoundation' ||
       username === 'admin'
     );
   };

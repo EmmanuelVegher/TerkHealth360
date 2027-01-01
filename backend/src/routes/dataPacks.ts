@@ -89,10 +89,10 @@ const PACKS: PackDefinition[] = [
       { table: 'departments', conflictCol: 'code', label: 'Departments' },
       { table: 'roles', conflictCol: 'name', label: 'Roles' },
       { table: 'permissions', conflictCol: 'code', label: 'Permissions' },
-      { table: 'role_permissions', conflictCol: 'id', label: 'Role-Permission Mappings' },
+      { table: 'role_permissions', conflictCol: 'roleId,permissionId', label: 'Role-Permission Mappings' },
       { table: 'users', conflictCol: 'email', whereSql: `"role" <> 'PATIENT'`, label: 'Staff User Accounts' },
-      { table: 'user_role_mappings', conflictCol: 'id', label: 'User Role Mappings' },
-      { table: 'user_departments', conflictCol: 'id', label: 'User Department Links' },
+      { table: 'user_role_mappings', conflictCol: 'userId,roleId', label: 'User Role Mappings' },
+      { table: 'user_departments', conflictCol: 'userId,departmentId', label: 'User Department Links' },
       { table: 'staff', conflictCol: 'employeeId', label: 'Staff Profiles' },
       {
         table: 'system_config',
@@ -147,6 +147,27 @@ const PACKS: PackDefinition[] = [
 ];
 
 const quoteIdent = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+// Known composite primary keys for join tables (handles both new and previously exported packs)
+const COMPOSITE_KEYS: Record<string, string[]> = {
+  role_permissions: ['roleId', 'permissionId'],
+  user_role_mappings: ['userId', 'roleId'],
+  user_departments: ['userId', 'departmentId'],
+};
+
+function resolveConflictCols(tableName: string, rawConflictCol: string | undefined, dbColNames: Set<string>, fallbackFirstCol: string): string[] {
+  const composite = COMPOSITE_KEYS[tableName];
+  if (composite && composite.every((c) => dbColNames.has(c))) {
+    return composite;
+  }
+  const parsed = String(rawConflictCol || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((c) => c && dbColNames.has(c));
+  if (parsed.length > 0) return parsed;
+  if (dbColNames.has('id')) return ['id'];
+  return [fallbackFirstCol];
+}
 
 interface ColumnMeta {
   column_name: string;
@@ -401,10 +422,13 @@ router.get('/:packId/export', adminOnlyGuard, async (req: Request, res: Response
         continue;
       }
       const colNames = meta.columns.map((c) => c.column_name);
+      const colSet = new Set(colNames);
       const quotedCols = colNames.map(quoteIdent).join(', ');
-      const conflictCol = colNames.includes(meta.conflictCol) ? meta.conflictCol : colNames[0];
+      const conflictCols = resolveConflictCols(tableName, meta.conflictCol, colSet, colNames[0]);
+      const conflictSet = new Set(conflictCols);
+      const conflictSql = conflictCols.map(quoteIdent).join(', ');
       const updateAssignments = colNames
-        .filter((c) => c !== conflictCol && c !== 'id')
+        .filter((c) => !conflictSet.has(c) && c !== 'id')
         .map((c) => `${quoteIdent(c)} = EXCLUDED.${quoteIdent(c)}`)
         .join(', ');
 
@@ -412,11 +436,11 @@ router.get('/:packId/export', adminOnlyGuard, async (req: Request, res: Response
         const vals = meta.columns.map((c) => formatSqlLiteral(row[c.column_name], c)).join(', ');
         if (updateAssignments) {
           lines.push(
-            `INSERT INTO ${quoteIdent(tableName)} (${quotedCols}) VALUES (${vals}) ON CONFLICT (${quoteIdent(conflictCol)}) DO UPDATE SET ${updateAssignments};`
+            `INSERT INTO ${quoteIdent(tableName)} (${quotedCols}) VALUES (${vals}) ON CONFLICT (${conflictSql}) DO UPDATE SET ${updateAssignments};`
           );
         } else {
           lines.push(
-            `INSERT INTO ${quoteIdent(tableName)} (${quotedCols}) VALUES (${vals}) ON CONFLICT (${quoteIdent(conflictCol)}) DO NOTHING;`
+            `INSERT INTO ${quoteIdent(tableName)} (${quotedCols}) VALUES (${vals}) ON CONFLICT (${conflictSql}) DO NOTHING;`
           );
         }
       }
@@ -477,22 +501,36 @@ router.post('/import/preview', adminOnlyGuard, async (req: Request, res: Respons
       }
 
       const dbColNames = new Set(dbCols.map((c) => c.column_name));
-      const conflictCol = dbColNames.has(meta.conflictCol) ? meta.conflictCol : dbColNames.has('id') ? 'id' : dbCols[0].column_name;
+      const conflictCols = resolveConflictCols(tableName, meta.conflictCol, dbColNames, dbCols[0].column_name);
+      const conflictDisplay = conflictCols.join(', ');
 
       let existingSet = new Set<string>();
-      const keys = rows.map((r) => r?.[conflictCol]).filter((v) => v !== null && v !== undefined && v !== '');
-      if (keys.length > 0) {
-        const existingRows = (await prisma.$queryRawUnsafe(
-          `SELECT ${quoteIdent(conflictCol)}::text AS k FROM ${quoteIdent(tableName)} WHERE ${quoteIdent(conflictCol)}::text = ANY($1::text[])`,
-          keys.map(String)
-        )) as Array<{ k: string }>;
-        existingSet = new Set(existingRows.map((r) => r.k));
+      if (conflictCols.length === 1) {
+        const conflictCol = conflictCols[0];
+        const keys = rows.map((r) => r?.[conflictCol]).filter((v) => v !== null && v !== undefined && v !== '');
+        if (keys.length > 0) {
+          const existingRows = (await prisma.$queryRawUnsafe(
+            `SELECT ${quoteIdent(conflictCol)}::text AS k FROM ${quoteIdent(tableName)} WHERE ${quoteIdent(conflictCol)}::text = ANY($1::text[])`,
+            keys.map(String)
+          )) as Array<{ k: string }>;
+          existingSet = new Set(existingRows.map((r) => r.k));
+        }
+      } else {
+        const concatExpr = conflictCols.map((c) => `COALESCE(${quoteIdent(c)}::text, '')`).join(` || '|' || `);
+        const keys = rows.map((r) => conflictCols.map((c) => String(r?.[c] ?? '')).join('|'));
+        if (keys.length > 0) {
+          const existingRows = (await prisma.$queryRawUnsafe(
+            `SELECT (${concatExpr}) AS k FROM ${quoteIdent(tableName)} WHERE (${concatExpr}) = ANY($1::text[])`,
+            keys
+          )) as Array<{ k: string }>;
+          existingSet = new Set(existingRows.map((r) => r.k));
+        }
       }
 
       let newRows = 0;
       let existingUpdates = 0;
       for (const r of rows) {
-        const k = r?.[conflictCol];
+        const k = conflictCols.length === 1 ? r?.[conflictCols[0]] : conflictCols.map((c) => String(r?.[c] ?? '')).join('|');
         if (k !== null && k !== undefined && existingSet.has(String(k))) {
           existingUpdates++;
         } else {
@@ -507,7 +545,7 @@ router.post('/import/preview', adminOnlyGuard, async (req: Request, res: Respons
         totalInPack: rows.length,
         newRows,
         existingUpdates,
-        conflictCol,
+        conflictCol: conflictDisplay,
         existsInDb: true,
       });
     }
@@ -564,8 +602,16 @@ router.post('/import/commit', adminOnlyGuard, async (req: Request, res: Response
 
     await prisma.$transaction(
       async (tx) => {
-        // Temporarily relax FK trigger ordering inside THIS transaction only so partial cross-laptop packs merge cleanly
-        await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`).catch(() => {});
+        // Safely attempt to relax FK trigger ordering inside a SAVEPOINT so non-superuser DB roles never abort the tx
+        let relaxedFks = false;
+        await tx.$executeRawUnsafe(`SAVEPOINT sp_replica_mode`);
+        try {
+          await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
+          await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_replica_mode`);
+          relaxedFks = true;
+        } catch {
+          await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT sp_replica_mode`);
+        }
 
         for (const tableName of orderedTableNames) {
           const meta = packPayload.tables[tableName] as { conflictCol: string; rows: any[] };
@@ -590,14 +636,18 @@ router.post('/import/commit', adminOnlyGuard, async (req: Request, res: Response
 
           const colMap = new Map(dbCols.map((c) => [c.column_name, c]));
           const dbColNames = dbCols.map((c) => c.column_name);
-          const conflictCol = colMap.has(meta.conflictCol) ? meta.conflictCol : colMap.has('id') ? 'id' : dbColNames[0];
+          const dbColSet = new Set(dbColNames);
+          const conflictCols = resolveConflictCols(tableName, meta.conflictCol, dbColSet, dbColNames[0]);
+          const conflictSet = new Set(conflictCols);
+          const conflictSql = conflictCols.map(quoteIdent).join(', ');
 
           let merged = 0;
           let skipped = 0;
 
-          for (const row of rows) {
+          for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+            const row = rows[rIdx];
             const presentCols = dbColNames.filter((c) => Object.prototype.hasOwnProperty.call(row, c));
-            if (presentCols.length === 0 || !presentCols.includes(conflictCol)) {
+            if (presentCols.length === 0 || !conflictCols.every((c) => presentCols.includes(c))) {
               skipped++;
               continue;
             }
@@ -615,20 +665,44 @@ router.post('/import/commit', adminOnlyGuard, async (req: Request, res: Response
               })
               .join(', ');
 
-            const updateCols = presentCols.filter((c) => c !== conflictCol && c !== 'id');
+            const updateCols = presentCols.filter((c) => !conflictSet.has(c) && c !== 'id');
             const updateSql = updateCols.length
               ? `DO UPDATE SET ${updateCols.map((c) => `${quoteIdent(c)} = EXCLUDED.${quoteIdent(c)}`).join(', ')}`
               : `DO NOTHING`;
 
             const values = presentCols.map((c) => coerceValueForPg(row[c], colMap.get(c)!));
+            const sp = `sp_row_${rIdx}`;
 
+            await tx.$executeRawUnsafe(`SAVEPOINT ${sp}`);
             try {
               await tx.$executeRawUnsafe(
-                `INSERT INTO ${quoteIdent(tableName)} (${quotedCols}) VALUES (${placeholders}) ON CONFLICT (${quoteIdent(conflictCol)}) ${updateSql}`,
+                `INSERT INTO ${quoteIdent(tableName)} (${quotedCols}) VALUES (${placeholders}) ON CONFLICT (${conflictSql}) ${updateSql}`,
                 ...values
               );
+              await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${sp}`);
               merged++;
             } catch (rowErr: any) {
+              await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${sp}`);
+              // Fallback: if natural key conflicted with an existing primary key "id", retry ON CONFLICT ("id")
+              if (dbColSet.has('id') && !conflictSet.has('id') && presentCols.includes('id')) {
+                const sp2 = `${sp}_id`;
+                await tx.$executeRawUnsafe(`SAVEPOINT ${sp2}`);
+                try {
+                  const idUpdateCols = presentCols.filter((c) => c !== 'id');
+                  const idUpdateSql = idUpdateCols.length
+                    ? `DO UPDATE SET ${idUpdateCols.map((c) => `${quoteIdent(c)} = EXCLUDED.${quoteIdent(c)}`).join(', ')}`
+                    : `DO NOTHING`;
+                  await tx.$executeRawUnsafe(
+                    `INSERT INTO ${quoteIdent(tableName)} (${quotedCols}) VALUES (${placeholders}) ON CONFLICT ("id") ${idUpdateSql}`,
+                    ...values
+                  );
+                  await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${sp2}`);
+                  merged++;
+                  continue;
+                } catch {
+                  await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${sp2}`);
+                }
+              }
               console.warn(`[DataPacks] Row merge warning in ${tableName}:`, rowErr?.message);
               skipped++;
             }
@@ -637,7 +711,15 @@ router.post('/import/commit', adminOnlyGuard, async (req: Request, res: Response
           stats.push({ table: tableName, merged, skipped });
         }
 
-        await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'origin'`).catch(() => {});
+        if (relaxedFks) {
+          await tx.$executeRawUnsafe(`SAVEPOINT sp_origin_mode`);
+          try {
+            await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'origin'`);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_origin_mode`);
+          } catch {
+            await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT sp_origin_mode`);
+          }
+        }
       },
       { maxWait: 15000, timeout: 120000 }
     );

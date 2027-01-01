@@ -87,6 +87,7 @@ const Settings = () => {
   const [hardResetConfirmPhrase, setHardResetConfirmPhrase] = useState('');
   const [isHardResetting, setIsHardResetting] = useState(false);
   const [hardResetSuccessData, setHardResetSuccessData] = useState<any>(null);
+  const [hardResetPreserveStaffOrg, setHardResetPreserveStaffOrg] = useState(true);
 
   const fetchTruncateStats = async () => {
     try {
@@ -151,7 +152,8 @@ const Settings = () => {
         confirmation: 'HARD-RESET',
         newHospitalName: newDeployHospitalName.trim() || undefined,
         newHospitalAddress: newDeployHospitalAddress.trim() || undefined,
-        autoBackup: autoBackupEnabled
+        autoBackup: autoBackupEnabled,
+        preserveStaffAndOrg: hardResetPreserveStaffOrg,
       }, {
         timeout: 0, // No time limit regardless of database size
         skipOfflineQueue: true
@@ -172,10 +174,15 @@ const Settings = () => {
         keysToClear.forEach(k => localStorage.removeItem(k));
 
         setHardResetSuccessData(res.data);
-        enqueueSnackbar('Hard Reset complete! All staff, rosters, wards, inventories, and patient records wiped (Super Admin & Data Dictionary preserved).', {
-          variant: 'success',
-          autoHideDuration: 6000
-        });
+        enqueueSnackbar(
+          hardResetPreserveStaffOrg
+            ? 'Hard Reset complete! All clinical, patient, inventory & financial data wiped — Staff Management, Roles & Organogram preserved.'
+            : 'Hard Reset complete! All staff, rosters, wards, inventories, and patient records wiped (Super Admin & Data Dictionary preserved).',
+          {
+            variant: 'success',
+            autoHideDuration: 6000
+          }
+        );
         fetchTruncateStats();
         fetchWards();
         fetchNurseShifts();
@@ -3909,21 +3916,48 @@ const Settings = () => {
 
               <Box sx={{ p: 2, bgcolor: '#ecfdf5', borderRadius: 2, border: '1px solid #a7f3d0' }}>
                 <Typography variant="subtitle2" fontWeight={800} color="#047857" mb={0.5}>
-                  ✓ What will be preserved (Metadata & Root Login Only):
+                  {hardResetPreserveStaffOrg
+                    ? '✓ What will be preserved (Staff Management, Roles, Organogram & Metadata):'
+                    : '✓ What will be preserved (Metadata & Root Login Only):'}
                 </Typography>
                 <Typography variant="caption" color="#065f46" sx={{ display: 'block', fontWeight: 600 }}>
-                  • Super Admin Login Account (username: <strong>superadmin</strong>)
+                  • Super Admin Login Account (<strong>FaithFoundation</strong>)
+                </Typography>
+                {hardResetPreserveStaffOrg && (
+                  <Typography variant="caption" color="#065f46" sx={{ display: 'block', fontWeight: 700 }}>
+                    • All Staff Directory Profiles (FF-0001..N), Login Accounts, Roles/RBAC, Departments, Supervisor Mappings &amp; Organogram (employees_metadata.json &amp; shifts config)
+                  </Typography>
+                )}
+                <Typography variant="caption" color="#065f46" sx={{ display: 'block', fontWeight: 600 }}>
+                  • Data Dictionary (ICD-10/11, LOINC, SNOMED Terminology Concepts &amp; Code Mappings)
                 </Typography>
                 <Typography variant="caption" color="#065f46" sx={{ display: 'block', fontWeight: 600 }}>
-                  • Data Dictionary (ICD-10/11, LOINC, SNOMED Terminology Concepts & Code Mappings)
+                  • Service &amp; Procedure Tariffs, Lab Test Catalog &amp; Radiology Catalog
                 </Typography>
                 <Typography variant="caption" color="#065f46" sx={{ display: 'block', fontWeight: 600 }}>
-                  • Service & Procedure Tariffs, Lab Test Catalog & Radiology Catalog
-                </Typography>
-                <Typography variant="caption" color="#065f46" sx={{ display: 'block', fontWeight: 600 }}>
-                  • Federal Health Facilities Registry, Banks Metadata, RBAC Roles & Base Departments
+                  • Federal Health Facilities Registry, Banks Metadata, RBAC Roles &amp; Base Departments
                 </Typography>
               </Box>
+
+              <FormControlLabel
+                control={
+                  <Switch
+                    checked={hardResetPreserveStaffOrg}
+                    onChange={e => setHardResetPreserveStaffOrg(e.target.checked)}
+                    color="success"
+                  />
+                }
+                label={
+                  <Box>
+                    <Typography variant="body2" fontWeight={800} color="#065f46">
+                      Preserve Staff Management, Roles &amp; Organogram (Recommended)
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      Wipes all patients, clinical encounters, inventories, pharmacy, lab, billing, mortuary, rosters &amp; audit logs while keeping your Staff Directory, Roles/RBAC, Departments, and Organogram intact.
+                    </Typography>
+                  </Box>
+                }
+              />
 
               {/* Optional New Hospital Info */}
               <Box>

@@ -403,7 +403,7 @@ router.get('/truncate-stats', async (_req: Request, res: Response) => {
       safeCount(() => p.auditLog.count()),
       safeCount(() => p.securityIncident.count()),
       safeCount(() => p.staff.count()),
-      safeCount(() => p.user.count({ where: { NOT: { username: { equals: 'superadmin', mode: 'insensitive' } } } })),
+      safeCount(() => p.user.count({ where: { NOT: { username: { in: ['superadmin', 'FaithFoundation'], mode: 'insensitive' } } } })),
       safeCount(() => p.ward.count()),
       safeCount(() => p.bed.count()),
       safeCount(() => (p.iCUBed || p.icuBed).count()),
@@ -668,7 +668,13 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
       return res.status(403).json({ ok: false, message: 'Forbidden: Only Super Administrator can execute a Hard Reset.' });
     }
 
-    const { confirmation, newHospitalName, newHospitalAddress, autoBackup = false } = req.body || {};
+    const {
+      confirmation,
+      newHospitalName,
+      newHospitalAddress,
+      autoBackup = false,
+      preserveStaffAndOrg = false,
+    } = req.body || {};
     const conf = String(confirmation || '').trim().toUpperCase();
     if (conf !== 'HARD-RESET' && conf !== 'TRUNCATE-DATA' && conf !== 'FACTORY-RESET') {
       return res.status(400).json({
@@ -732,9 +738,28 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
       WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
       ORDER BY table_name;
     `;
+    const preservedTables = new Set<string>(HARD_RESET_PRESERVED_TABLES);
+    if (preserveStaffAndOrg) {
+      // Keep Staff Management, Roles/RBAC, Departments, Organogram & HR Config intact
+      for (const t of [
+        'staff',
+        'users',
+        'roles',
+        'permissions',
+        'role_permissions',
+        'user_role_mappings',
+        'departments',
+        'user_departments',
+        'department_histories',
+        'system_config',
+      ]) {
+        preservedTables.add(t);
+      }
+    }
+
     const tableNames = allTables.map(t => t.table_name);
     const toTruncate = tableNames.filter(
-      t => !HARD_RESET_PRESERVED_TABLES.has(t) && !HARD_RESET_PRESERVED_TABLES.has(t.toLowerCase())
+      t => !preservedTables.has(t) && !preservedTables.has(t.toLowerCase())
     );
 
     await prisma.$transaction(async (tx) => {
@@ -745,12 +770,17 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
         await tx.$executeRawUnsafe(`TRUNCATE TABLE ${quoted} RESTART IDENTITY CASCADE;`);
       }
 
-      // Remove ALL user accounts EXCEPT superadmin
-      await tx.$executeRawUnsafe(`DELETE FROM "users" WHERE LOWER("username") != 'superadmin';`);
+      if (preserveStaffAndOrg) {
+        // Keep ALL staff, admin & bishop accounts — remove ONLY PATIENT login accounts
+        await tx.$executeRawUnsafe(`DELETE FROM "users" WHERE "role" = 'PATIENT';`);
+      } else {
+        // Remove ALL user accounts EXCEPT superadmin / FaithFoundation
+        await tx.$executeRawUnsafe(`DELETE FROM "users" WHERE LOWER("username") NOT IN ('superadmin', 'faithfoundation');`);
+      }
 
       // Ensure superadmin has the SUPER_ADMIN role mapping restored in user_role_mappings
       const superAdminUser = await tx.user.findFirst({
-        where: { username: { equals: 'superadmin', mode: 'insensitive' } }
+        where: { OR: [{ username: { equals: 'FaithFoundation', mode: 'insensitive' } }, { username: { equals: 'superadmin', mode: 'insensitive' } }, { role: 'SUPER_ADMIN' as any }] }
       });
       const superAdminRole = await tx.role.findFirst({
         where: { name: { equals: 'SUPER_ADMIN', mode: 'insensitive' } }
@@ -784,7 +814,7 @@ router.post('/hard-reset', async (req: Request, res: Response) => {
     });
 
     // 4. Wipe all in-memory & file-backed stores across HR, Roster, Billing/Cashier, Mortuary, Finance, Rehab, CRM, Assets, Notifications, Chat, Security
-    resetHRMemoryState({ clearPersisted: true });
+    resetHRMemoryState({ clearPersisted: true, preserveStaffMetadata: Boolean(preserveStaffAndOrg) });
     resetBillingMemoryState({ clearPersisted: true });
     resetMortuaryMemoryState();
     resetFinanceMemoryState();

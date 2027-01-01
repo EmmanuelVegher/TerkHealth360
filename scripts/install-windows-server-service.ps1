@@ -52,19 +52,29 @@ Write-Host "  Faith Foundation Hospital - Always-On Windows Server Setup" -Foreg
 Write-Host "=================================================================" -ForegroundColor Cyan
 Write-Host ""
 
-# 2. Locate the installed Electron app's resources directory
+# 2. Locate the installed Electron app's resources directory (per-user & per-machine, including elevated Admin runs)
+$userProfileCandidates = @()
+if (Test-Path "C:\Users") {
+    Get-ChildItem "C:\Users" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        $userProfileCandidates += (Join-Path $_.FullName "AppData\Local\Programs\faith-foundation-hospital\resources")
+        $userProfileCandidates += (Join-Path $_.FullName "AppData\Local\Programs\Faith Foundation Hospital Management System\resources")
+    }
+}
+
 $candidatePaths = @(
     $ResourcesPath,
+    "$env:LOCALAPPDATA\Programs\faith-foundation-hospital\resources",
+    "$env:LOCALAPPDATA\Programs\Faith Foundation Hospital Management System\resources",
     "C:\Program Files\Faith Foundation Hospital Management System\resources",
-    "C:\Program Files (x86)\Faith Foundation Hospital Management System\resources",
-    "$env:LOCALAPPDATA\Programs\Faith Foundation Hospital Management System\resources"
-) | Where-Object { $_ -and (Test-Path $_) }
+    "C:\Program Files\faith-foundation-hospital\resources",
+    "C:\Program Files (x86)\Faith Foundation Hospital Management System\resources"
+) + $userProfileCandidates | Where-Object { $_ -and (Test-Path (Join-Path $_ "backend\dist\server.js")) }
 
 $resolvedResources = $candidatePaths | Select-Object -First 1
 
 if (-not $resolvedResources) {
     Write-Host "[WARN] Could not auto-detect the installed app folder." -ForegroundColor Yellow
-    $resolvedResources = Read-Host "Enter the full path to the app's 'resources' folder (e.g. C:\Program Files\Faith Foundation Hospital Management System\resources)"
+    $resolvedResources = Read-Host "Enter the full path to the app's 'resources' folder (e.g. C:\Users\<YourUser>\AppData\Local\Programs\faith-foundation-hospital\resources)"
 }
 
 $nodeExe = Join-Path $resolvedResources "node.exe"

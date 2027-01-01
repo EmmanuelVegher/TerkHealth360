@@ -305,6 +305,8 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
   const [payrollStaffSearch, setPayrollStaffSearch] = useState('');
   const [actionAnchorEl, setActionAnchorEl] = useState<null | HTMLElement>(null);
   const [actionEmp, setActionEmp] = useState<any | null>(null);
+  const [deleteConfirmEmp, setDeleteConfirmEmp] = useState<any | null>(null);
+  const [deletingEmp, setDeletingEmp] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [onboardProfilePic, setOnboardProfilePic] = useState<string | null>(null);
   const [editProfilePic, setEditProfilePic] = useState<string | null>(null);
@@ -1110,17 +1112,87 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
     }
   };
 
-  const handleDeleteEmployee = async () => {
-    if (!actionEmp) return;
-    if (!window.confirm(`Are you sure you want to delete staff ${actionEmp.firstName} ${actionEmp.lastName}?`)) return;
+  const handleDownloadStaffRegistry = () => {
+    const list = filteredEmployees.length > 0 ? filteredEmployees : employees;
+    if (!list || list.length === 0) {
+      enqueueSnackbar('No staff records to download.', { variant: 'warning' });
+      return;
+    }
+    const headers = [
+      'Staff ID',
+      'First Name',
+      'Last Name',
+      'Full Name',
+      'Designation / Role',
+      'Department',
+      'Email',
+      'Phone',
+      'Salary Grade',
+      'Base Salary (NGN)',
+      'Funding Source',
+      'Unit Leadership',
+      'Supervisor ID',
+      'Supervisor Name',
+      'Status',
+    ];
+    const esc = (v: any) => {
+      const s = v === null || v === undefined ? '' : String(v);
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const rows = list.map((emp: any) => [
+      emp.id || emp.employeeId || '',
+      emp.firstName || '',
+      emp.lastName || '',
+      `${emp.firstName || ''} ${emp.lastName || ''}`.trim(),
+      emp.designation || emp.role || '',
+      emp.department || '',
+      emp.email || '',
+      emp.phone || '',
+      emp.salaryGrade || '',
+      emp.baseSalary ?? '',
+      emp.fundingSource || 'Core Hospital',
+      emp.unitLeadershipRole && emp.unitLeadershipRole !== 'NONE' ? emp.unitLeadershipRole : '',
+      emp.supervisorId || '',
+      emp.supervisorName || '',
+      emp.status || 'ACTIVE',
+    ]);
+    const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows.map((r: any[]) => r.map(esc).join(','))].join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Faith_Foundation_Staff_Registry_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+    enqueueSnackbar(`Downloaded Staff Registry (${list.length} staff records).`, { variant: 'success' });
+  };
+
+  const handleOpenDeleteConfirm = () => {
+    const targetEmp = actionEmp;
+    // Close the Actions menu immediately so it never stays open over the confirmation dialog
+    setActionAnchorEl(null);
+    setActionEmp(null);
+    if (!targetEmp) return;
+    setDeleteConfirmEmp(targetEmp);
+  };
+
+  const handleConfirmDeleteEmployee = async () => {
+    if (!deleteConfirmEmp) return;
+    const targetEmp = deleteConfirmEmp;
+    setDeletingEmp(true);
     try {
-      await api.delete(`/hr/employees/${actionEmp.id}`);
-      enqueueSnackbar('Employee record deleted successfully', { variant: 'success' });
-      setActionAnchorEl(null);
-      setActionEmp(null);
-      fetchData();
-    } catch {
-      enqueueSnackbar('Failed to delete employee record', { variant: 'error' });
+      const res = await api.delete(`/hr/employees/${encodeURIComponent(targetEmp.id)}`);
+      enqueueSnackbar(res.data?.message || 'Staff profile and login account permanently deleted!', { variant: 'success' });
+      // Immediately remove from local directory state so the row disappears right away
+      setEmployees((prev) => prev.filter((e) => e.id !== targetEmp.id));
+      setDeleteConfirmEmp(null);
+      await fetchData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to delete employee record', { variant: 'error' });
+    } finally {
+      setDeletingEmp(false);
     }
   };
 
@@ -1636,6 +1708,14 @@ const WorkforceHR = ({ defaultTab = 0, viewType = 'hr' }: { defaultTab?: number;
                 Manage Designations
               </Button>
             )}
+            <Button
+              variant="outlined"
+              startIcon={<FileDownload />}
+              onClick={handleDownloadStaffRegistry}
+              sx={{ borderColor: '#059669', color: '#059669', fontWeight: 700, textTransform: 'none' }}
+            >
+              Download Staff Registry
+            </Button>
             <Button variant="contained" startIcon={<Add />} onClick={handleOpenOnboardDialog} sx={{ bgcolor: PRIMARY }}>Register Staff</Button>
           </Stack>
         </Box>
@@ -5552,10 +5632,50 @@ Please forward your credentials to careers@faithfoundation.org quoting Reference
           <Assignment fontSize="small" sx={{ mr: 1.5, color: '#0ea5e9' }} /> View Queries ({actionEmp?.queries?.length || 0})
         </MenuItem>
         <Divider />
-        <MenuItem onClick={handleDeleteEmployee} sx={{ color: 'error.main', fontWeight: 600 }}>
+        <MenuItem onClick={handleOpenDeleteConfirm} sx={{ color: 'error.main', fontWeight: 600 }}>
           Delete Profile
         </MenuItem>
       </Menu>
+
+      {/* Permanent Delete Staff Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deleteConfirmEmp)}
+        onClose={() => !deletingEmp && setDeleteConfirmEmp(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 800, color: 'error.main' }}>
+          Permanently Delete Staff Profile?
+        </DialogTitle>
+        <DialogContent dividers>
+          {deleteConfirmEmp && (
+            <Stack spacing={1.5}>
+              <Typography variant="body2">
+                Are you sure you want to permanently delete{' '}
+                <strong>{deleteConfirmEmp.firstName} {deleteConfirmEmp.lastName}</strong>{' '}
+                (<code>{deleteConfirmEmp.id}</code>) and their login account (<code>{deleteConfirmEmp.email || '—'}</code>)?
+              </Typography>
+              <Alert severity="warning" sx={{ borderRadius: 2 }}>
+                This removes their staff profile and user login completely. Any historical clinical or audit records they authored will be safely preserved under Hospital Admin.
+              </Alert>
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ p: 2 }}>
+          <Button onClick={() => setDeleteConfirmEmp(null)} disabled={deletingEmp}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            onClick={handleConfirmDeleteEmployee}
+            disabled={deletingEmp}
+            sx={{ fontWeight: 800 }}
+          >
+            {deletingEmp ? 'Deleting...' : 'Permanently Delete'}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Edit Employee Dialog */}
       {editDialogOpen && actionEmp && (
