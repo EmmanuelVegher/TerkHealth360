@@ -1,0 +1,190 @@
+{
+  "Doctor": [
+    "Chief Medical Director (CMD)",
+    "CMAC",
+    "Ag. CMAC",
+    "Director of Medical Services",
+    "Chief Consultant Physician",
+    "Chief Consultant Surgeon",
+    "Senior Consultant Specialist",
+    "Visiting Consultant",
+    "Consultant Physician",
+    "Consultant Surgeon",
+    "Consultant Obstetrician & Gynaecologist",
+    "Consultant Paediatrician",
+    "Consultant Anaesthetist",
+    "Consultant Radiologist",
+    "Consultant Pathologist",
+    "Consultant Psychiatrist",
+    "Senior Medical Officer (SMO)",
+    "Medical Officer (MO)",
+    "NYSC Medical Officer",
+    "Volunteer Medical Officer",
+    "Medical Student (Clinical Posting)"
+  ],
+  "Nurse": [
+    "Volunteer Nurse, Mid-wife, Chew,Jchew",
+    "Director of Nursing Services (DNS)",
+    "Assistant Director Nurse Services",
+    "Maternity Nursing unit Head",
+    "Medical Nursing unit Head",
+    "Surgical Nursing unit Head",
+    "Accident and Emergency Nursing unit Head",
+    "OPD Nursing unit Head",
+    "Theatre Nursing unit Head",
+    "Double Qualified",
+    "Registered Nurse (RN)",
+    "Registered Midwife (RM)",
+    "CHEW",
+    "NYSC Nurse",
+    "JCHEW",
+    "Student Nurse (Clinical Posting)",
+    "Student Midwife (Clinical Posting)"
+  ],
+  "Pharmacist": [
+    "Director of Pharmacy Services (DPS)",
+    "Chief Pharmacist (CP)",
+    "Assistant Chief Pharmacist (ACP)",
+    "Principal Pharmacist (PP)",
+    "Senior Pharmacist (SP)",
+    "Clinical Pharmacist Specialist",
+    "Pharmacist Grade I",
+    "Pharmacist Grade II",
+    "Locum Pharmacist",
+    "NYSC Pharmacist",
+    "Intern Pharmacist",
+    "SIWES / Pharmacy Student"
+  ],
+  "Pharmacy Technician": [
+    "Chief Pharmacy Technician",
+    "Senior Pharmacy Technician",
+    "Pharmacy Technician"
+  ],
+  "Pharmacy Technicians": [
+    "Chief Pharmacy Technician",
+    "Senior Pharmacy Technician",
+    "Pharmacy Technician"
+  ],
+  "Lab Scientist": [
+    "Director of Medical Laboratory Services",
+    "Chief Medical Laboratory Scientist (CMLS)",
+    "Assistant Chief Medical Laboratory Scientist",
+    "Principal Medical Laboratory Scientist (PMLS)",
+    "Senior Medical Laboratory Scientist (SMLS)",
+    "Medical Laboratory Scientist I",
+    "Medical Laboratory Scientist II",
+    "Locum Lab Scientist",
+    "NYSC Medical Laboratory Scientist",
+    "Intern Medical Laboratory Scientist",
+    "SIWES / Medical Lab Student"
+  ],
+  "Lab Technician": [
+    "Chief Medical Laboratory Technician",
+    "Senior Medical Laboratory Technician",
+    "Medical Laboratory Technician"
+  ],
+  "Hospital Administrator": [
+    "Hospital Administrator (HA)",
+    "Director of Administration",
+    "Head of Human Resources",
+    "Principal Administrative Officer",
+    "Senior Administrative Officer",
+    "Administrative Officer I",
+    "Administrative Officer II"
+  ],
+  "Admin": [
+    "Hospital Administrator (HA)",
+    "Director of Administration",
+    "Head of Human Resources",
+    "Principal Administrative Officer",
+    "Senior Administrative Officer",
+    "Administrative Officer I",
+    "Administrative Officer II"
+  ],
+  "Accountant": [
+    "Chief Financial Officer (CFO)",
+    "Chief Accountant",
+    "Principal Accountant",
+    "Senior Accountant",
+    "Payroll & Tax Accountant",
+    "Accountant I",
+    "Accountant II"
+  ],
+  "Cashier": [
+    "Head of Treasury & Billing",
+    "Senior Cashier & Shift Lead",
+    "Revenue & Reconciliation Officer",
+    "Cashier / Billing Officer",
+    "Front Desk Cashier",
+    "POS & E-Payment Cashier",
+    "Pharmacy / Lab Point-of-Sale Cashier"
+  ],
+  "Auditor": [
+    "Chief Internal Auditor",
+    "Senior Internal Auditor",
+    "Clinical / Financial Auditor",
+    "Internal Auditor"
+  ],
+  "Radiologist": [
+    "Consultant Radiologist",
+    "Senior Radiologist",
+    "Chief Radiographer",
+    "Senior Radiographer",
+    "Sonographer / Ultrasound Specialist",
+    "MRI / CT Scan Technologist",
+    "Radiographer I",
+    "Radiographer II",
+    "X-Ray Technician"
+  ],
+  "Pathologist": [
+    "Chief Consultant Histopathologist",
+    "Consultant Pathologist",
+    "Clinical Pathologist",
+    "Haematopathologist",
+    "Forensic Pathologist"
+  ],
+  "Physiotherapist": [
+    "Director of Physiotherapy & Rehabilitation",
+    "Chief Physiotherapist",
+    "Senior Physiotherapist",
+    "Orthopaedic Physiotherapist",
+    "Neuro-Physiotherapist",
+    "Cardiopulmonary Physiotherapist",
+    "Physiotherapist I",
+    "Physiotherapist II"
+  ],
+  "Mortician": [
+    "Chief Mortuary Superintendent",
+    "Senior Mortician / Embalmer",
+    "Funeral Services Coordinator",
+    "Mortuary Technician"
+  ],
+  "Record Officer": [
+    "Head of Health Information Management (HIM)",
+    "Principal Health Records Officer",
+    "Senior Health Records Officer",
+    "Health Records Officer / EMR Specialist",
+    "Front Desk / Patient Registration Officer"
+  ],
+  "Insurance Officer": [
+    "Head of NHIA & Managed Care",
+    "Senior HMO Claims Officer",
+    "HMO Desk Officer / Pre-Authorization Specialist",
+    "Insurance Reconciliation Officer"
+  ],
+  "Secretary": [
+    "Administrative Secretary/HR"
+  ],
+  "Bishop": [
+    "Diocesan Bishop"
+  ],
+  "Receptionist": [
+    "Lead Front Desk Executive",
+    "Senior Medical Receptionist",
+    "Patient Records / Front Desk Officer"
+  ],
+  "Super Admin": [
+    "System Administrator / Chief Technology Officer",
+    "IT System Administrator"
+  ]
+}

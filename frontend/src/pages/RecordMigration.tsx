@@ -1882,15 +1882,15 @@ export default function RecordMigration({
     try {
       const sanitizedPatientPayload = patientData
         ? (() => {
-            const fan = cleanFamilyNumber(patientData.familyNumber);
-            const mrn = cleanPatientNumber(patientData.patientNumber || patientData.folderNumber);
-            return {
-              ...patientData,
-              familyNumber: fan || undefined,
-              patientNumber: mrn || (fan ? `FFH-${fan}-1` : ''),
-              folderNumber: mrn || (fan ? `FFH-${fan}-1` : ''),
-            };
-          })()
+          const fan = cleanFamilyNumber(patientData.familyNumber);
+          const mrn = cleanPatientNumber(patientData.patientNumber || patientData.folderNumber);
+          return {
+            ...patientData,
+            familyNumber: fan || undefined,
+            patientNumber: mrn || (fan ? `FFH-${fan}-1` : ''),
+            folderNumber: mrn || (fan ? `FFH-${fan}-1` : ''),
+          };
+        })()
         : patientData;
 
       const payload = {
