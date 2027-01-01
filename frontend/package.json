@@ -15,8 +15,8 @@
     "build-backend": "cd ../backend && npx prisma generate && npm run build",
     "build-all": "npm run clean-build && npm run build-backend && npm run build",
     "preview": "node --require ./polyfill-crypto.cjs ./node_modules/vite/bin/vite.js preview",
-    "electron": "electron ../electron-main.cjs",
-    "electron-dev": "concurrently \"npm run dev\" \"wait-on http://localhost:5173 && electron ../electron-main.cjs\"",
+    "electron": "electron electron-main.cjs",
+    "electron-dev": "concurrently \"npm run dev\" \"wait-on http://localhost:5173 && electron electron-main.cjs\"",
     "dist": "npm run build-all && electron-builder",
     "dist:win": "npm run build-all && electron-builder --win --x64",
     "dist:win:portable": "npm run build-all && electron-builder --win portable --x64",
@@ -90,6 +90,24 @@
       {
         "from": "../backend/shift_definitions_config.json",
         "to": "backend/shift_definitions_config.json"
+      },
+      {
+        "from": "../backend/employees_metadata.json",
+        "to": "backend/employees_metadata.json"
+      },
+      {
+        "from": "../backend/models",
+        "to": "backend/models",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../backend/scripts",
+        "to": "backend/scripts",
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "../backend/.env",

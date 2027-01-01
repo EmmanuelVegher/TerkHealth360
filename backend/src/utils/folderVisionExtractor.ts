@@ -1349,33 +1349,62 @@ export async function extractHospitalFolder(
 
     const failureReports: Array<{ tier: string; model: string; status?: number; userMessage: string }> = [];
 
+    const callGeminiFast = async (cleanModel: string, timeoutMs = 50000): Promise<Response> => {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
+      const supportsZeroThinking =
+        (cleanModel.includes('2.5-flash') || cleanModel.includes('flash-latest') || cleanModel.includes('flash-lite')) &&
+        !cleanModel.includes('pro');
+
+      const buildBody = (withThinkingOff: boolean) => {
+        const generationConfig: Record<string, any> = {
+          temperature: 0.1,
+          topP: 0.95,
+          maxOutputTokens: 8192,
+          responseMimeType: 'application/json',
+        };
+        if (withThinkingOff) {
+          generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+        return JSON.stringify({
+          contents: [{ parts: [{ text: extractionPrompt }, ...imageParts] }],
+          generationConfig,
+        });
+      };
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        let res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: buildBody(supportsZeroThinking),
+        });
+        // If a model rejects thinkingConfig with HTTP 400, immediately retry once without it
+        if (supportsZeroThinking && res.status === 400) {
+          const preview = await res.clone().text().catch(() => '');
+          if (/thinking/i.test(preview)) {
+            res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: buildBody(false),
+            });
+          }
+        }
+        return res;
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
     for (let i = 0; i < modelsToExecute.length; i++) {
       const { tier, model: cleanModel } = modelsToExecute[i];
       const nextTier = modelsToExecute[i + 1];
 
       try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
-
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 120000);
-
-        console.log(`[FolderVision] [${tier}] Full Folder processing of ${images.length} page(s) (Preset: ${options?.hospitalPreset || 'FAITH_FOUNDATION'}) with model: ${cleanModel}`);
-
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: extractionPrompt }, ...imageParts] }],
-            generationConfig: {
-              temperature: 0.1,
-              topP: 0.95,
-              maxOutputTokens: 8192,
-              responseMimeType: 'application/json'
-            }
-          })
-        });
-        clearTimeout(timeout);
+        console.log(`[FolderVision] [${tier}] Fast OCR extraction of ${images.length} page(s) (Preset: ${options?.hospitalPreset || 'FAITH_FOUNDATION'}) with model: ${cleanModel}`);
+        const response = await callGeminiFast(cleanModel, 50000);
 
         if (response.ok) {
           const data = await response.json();
@@ -1451,29 +1480,12 @@ export async function extractHospitalFolder(
     // ── Auto-Discovery Failover: Query Google's live /v1beta/models platform if configured models failed ──
     console.log('[FolderVision] 🔎 All configured Settings models failed — querying Google AI platform for latest active models...');
     const discoveredModels = await discoverLatestGoogleGeminiModels(apiKey);
-    const extraModels = discoveredModels.filter(m => !seenModels.has(m));
+    const extraModels = discoveredModels.filter(m => !seenModels.has(m)).slice(0, 3);
     for (const liveModel of extraModels) {
       const tier = 'Auto-Discovered Latest Google Model';
       try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${liveModel}:generateContent?key=${apiKey}`;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 120000);
-        console.log(`[FolderVision] [${tier}] Attempting extraction with live Google model: ${liveModel}`);
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: extractionPrompt }, ...imageParts] }],
-            generationConfig: {
-              temperature: 0.1,
-              topP: 0.95,
-              maxOutputTokens: 8192,
-              responseMimeType: 'application/json'
-            }
-          })
-        });
-        clearTimeout(timeout);
+        console.log(`[FolderVision] [${tier}] Attempting fast extraction with live Google model: ${liveModel}`);
+        const response = await callGeminiFast(liveModel, 50000);
         if (response.ok) {
           const data = await response.json();
           const textResponse = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';

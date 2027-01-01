@@ -177,13 +177,15 @@ async function ensureBackendRunning() {
       logStream = fs.createWriteStream(logPath, { flags: 'a' });
     } catch (_) {}
 
+    const resolvedPort = Number(envFromFile.PORT || process.env.PORT || BACKEND_PORT);
+
     // spawn() with ['ignore', 'pipe', 'pipe'] is safe in Windows GUI subsystem (no console window)
     backendProcess = spawn(nodeBin, [backendEntryPath], {
       cwd: backendDir,
       env: {
         ...process.env,
         ...envFromFile,   // .env values take priority
-        PORT: String(BACKEND_PORT),
+        PORT: String(resolvedPort),
         NODE_ENV: 'production',
         // Writable per-user data directory for logs, backups, and uploads when installed in C:\Program Files
         TERKHEALTH_DATA_DIR: app.getPath('userData'),
@@ -226,14 +228,14 @@ async function ensureBackendRunning() {
       backendProcess = null;
     });
 
-    console.log('[Electron] Backend spawned — PID:', backendProcess.pid, '| node:', nodeBin);
+    console.log('[Electron] Backend spawned — PID:', backendProcess.pid, '| node:', nodeBin, '| port:', resolvedPort);
 
-    // Wait up to 8 seconds for backend to become responsive
-    for (let i = 0; i < 16; i++) {
+    // Wait up to 10 seconds for backend to become responsive
+    for (let i = 0; i < 20; i++) {
       await new Promise(r => setTimeout(r, 500));
-      const healthy = await checkBackendHealth(BACKEND_PORT);
+      const healthy = await checkBackendHealth(resolvedPort);
       if (healthy) {
-        console.log('[Electron] Backend health check passed.');
+        console.log(`[Electron] Backend health check passed on port ${resolvedPort}.`);
         break;
       }
     }

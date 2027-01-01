@@ -35,12 +35,18 @@ jobs:
         env:
           BACKEND_ENV_SECRET: ${{ secrets.BACKEND_ENV }}
         run: |
-          New-Item -ItemType Directory -Force -Path backend/uploads | Out-Null
+          New-Item -ItemType Directory -Force -Path backend/uploads, backend/models, backend/scripts | Out-Null
+          if (-not (Test-Path backend/employees_metadata.json)) {
+            [System.IO.File]::WriteAllText("$PWD/backend/employees_metadata.json", "{}")
+          }
+          if (-not (Test-Path backend/shift_definitions_config.json)) {
+            [System.IO.File]::WriteAllText("$PWD/backend/shift_definitions_config.json", "{}")
+          }
           if (-not (Test-Path backend/.env)) {
             if ($env:BACKEND_ENV_SECRET) {
               [System.IO.File]::WriteAllText("$PWD/backend/.env", $env:BACKEND_ENV_SECRET)
             } else {
-              $defaultEnv = "PORT=3001`nNODE_ENV=production`nDATABASE_URL=postgresql://postgres:postgres@localhost:5432/hospital_db`nJWT_SECRET=change-me-on-install`n"
+              $defaultEnv = "PORT=3000`nNODE_ENV=production`nDATABASE_URL=postgresql://postgres:postgres@localhost:5432/hospital_db`nJWT_SECRET=change-me-on-install`n"
               [System.IO.File]::WriteAllText("$PWD/backend/.env", $defaultEnv)
             }
           }

@@ -841,32 +841,32 @@ export default function RecordMigration({
           if (savedCheckpoint && savedCheckpoint.completedPageIds.length > 0) {
             const pageIdSet = new Set(savedPages.map(p => p.id));
             const matchedCompleted = savedCheckpoint.completedPageIds.filter(id => pageIdSet.has(id));
-            if (matchedCompleted.length > 0) {
-              const normalizedCheckpoint: ExtractionCheckpoint = {
-                ...savedCheckpoint,
-                completedPageIds: matchedCompleted,
-              };
-              setExtractionCheckpoint(normalizedCheckpoint);
-              applyExtractedSnapshot(normalizedCheckpoint);
-              const remaining = savedPages.length - matchedCompleted.length;
-              enqueueSnackbar(
-                remaining > 0
-                  ? `💾 Restored ${savedPages.length} pages + ${matchedCompleted.length} already-extracted page(s)! Tap "Resume Extraction" to continue the remaining ${remaining} page(s).`
-                  : `💾 Restored ${savedPages.length} extracted page(s) from local checkpoint.`,
-                { variant: 'success' }
-              );
-            } else {
-              enqueueSnackbar(
-                `💾 Restored ${savedPages.length} scanned page(s) from local browser storage.`,
-                { variant: 'info' }
-              );
-            }
+            const normalizedCheckpoint: ExtractionCheckpoint = {
+              ...savedCheckpoint,
+              completedPageIds: matchedCompleted.length > 0 ? matchedCompleted : savedCheckpoint.completedPageIds,
+            };
+            setExtractionCheckpoint(normalizedCheckpoint);
+            applyExtractedSnapshot(normalizedCheckpoint);
+            const remaining = Math.max(0, savedPages.length - normalizedCheckpoint.completedPageIds.length);
+            enqueueSnackbar(
+              remaining > 0
+                ? `💾 Restored ${savedPages.length} pages + ${normalizedCheckpoint.completedPageIds.length} extracted page(s)! Tap "Resume Extraction" to continue the remaining ${remaining} page(s).`
+                : `💾 Restored all ${savedPages.length} page(s) and extracted data so you can continue reviewing & save.`,
+              { variant: 'success' }
+            );
           } else {
             enqueueSnackbar(
               `💾 Restored ${savedPages.length} scanned page(s) from local browser storage.`,
               { variant: 'info' }
             );
           }
+        } else if (savedCheckpoint && (savedCheckpoint.mergedPatient || Object.values(savedCheckpoint.merged || {}).some(arr => Array.isArray(arr) && arr.length > 0))) {
+          setExtractionCheckpoint(savedCheckpoint);
+          applyExtractedSnapshot(savedCheckpoint);
+          enqueueSnackbar(
+            `💾 Restored your previously extracted folder data so you can continue reviewing & save.`,
+            { variant: 'success' }
+          );
         }
         setDraftHydrated(true);
       }
@@ -1361,9 +1361,9 @@ export default function RecordMigration({
     await acquireScreenWakeLock();
 
     try {
-      // Smart Chunked Resumable Extraction: split large folders (e.g. 52 pages) into 6-page batches
+      // Smart Chunked Resumable Extraction: split folders into fast 3-page batches
       // and save a persistent IndexedDB checkpoint after EVERY completed batch so phone sleep / reload resumes seamlessly!
-      const BATCH_SIZE = 6;
+      const BATCH_SIZE = 3;
       const totalFolderBatches = Math.ceil(pages.length / BATCH_SIZE);
 
       const emptyMerged = (): Record<string, any[]> => ({
@@ -1413,11 +1413,8 @@ export default function RecordMigration({
           lastConfidence,
           aiNotesParts,
         });
-        await clearScannedPagesDraft();
-        await clearExtractionCheckpoint();
-        setExtractionCheckpoint(null);
         setActiveTab(0);
-        enqueueSnackbar(`✨ All ${pages.length} page(s) were already extracted and restored!`, { variant: 'success' });
+        enqueueSnackbar(`✨ All ${pages.length} page(s) are extracted and saved locally until you commit to the database.`, { variant: 'success' });
         return;
       }
 
@@ -1446,11 +1443,10 @@ export default function RecordMigration({
             : `AI Vision extracting ${pages.length} page(s)…`
         );
 
-        const compressedImages: string[] = [];
-        for (let i = 0; i < batchPages.length; i++) {
-          const opt = await optimizeImageForOCR(batchPages[i].dataUrl, 1024, 0.72);
-          compressedImages.push(opt);
-        }
+        // Compress pages in parallel for much faster batch preparation
+        const compressedImages = await Promise.all(
+          batchPages.map(p => optimizeImageForOCR(p.dataUrl, 1024, 0.72))
+        );
 
         const pageLabelsPayload = batchPages.map(p => p.label);
         const pageFormMappingsPayload = batchPages.map((p, idx) => ({
@@ -1577,13 +1573,12 @@ export default function RecordMigration({
           { variant: 'warning' }
         );
       } else {
-        // All pages extracted cleanly — now safe to clear IndexedDB draft & checkpoint
-        await clearScannedPagesDraft();
-        await clearExtractionCheckpoint();
-        setExtractionCheckpoint(null);
+        // KEEP the extracted snapshot & pages persisted in IndexedDB so reloading the page
+        // lets the user resume reviewing & editing right where they left off!
+        // Storage is cleared only when the user commits to the database or taps Reset Station.
         setActiveTab(0);
         enqueueSnackbar(
-          `✨ Successfully extracted all ${pages.length} pages across ${totalFolderBatches} batch(es) with ${lastConfidence}% confidence! Local draft cleared.`,
+          `✨ Extracted all ${pages.length} pages across ${totalFolderBatches} batch(es) (${lastConfidence}% confidence)! Saved locally — safe to reload before committing.`,
           { variant: 'success' }
         );
       }
@@ -1891,6 +1886,10 @@ export default function RecordMigration({
 
       setMigrationResultSummary(res.data.data);
       setMigrationSuccessDialog(true);
+      // Now that the record is safely committed to PostgreSQL, clear the local recovery draft & checkpoint
+      await clearScannedPagesDraft();
+      await clearExtractionCheckpoint();
+      setExtractionCheckpoint(null);
       fetchStatsAndHistory();
       enqueueSnackbar(res.data.message || '🎉 Records successfully digitized and saved to hospital database & ledger!', { variant: 'success' });
     } catch (err: any) {
@@ -1902,6 +1901,9 @@ export default function RecordMigration({
   };
 
   const handleResetStation = () => {
+    clearScannedPagesDraft();
+    clearExtractionCheckpoint();
+    setExtractionCheckpoint(null);
     setPages([]);
     setSelectedPageIndex(0);
     setPatientData(null);
@@ -2270,11 +2272,14 @@ export default function RecordMigration({
           sx={{
             position: 'fixed',
             inset: 0,
+            width: '100vw',
+            height: '100dvh',
             zIndex: 1500,
             bgcolor: '#000',
             display: 'flex',
             flexDirection: 'column',
             overflow: 'hidden',
+            touchAction: 'none',
           }}
         >
           {/* Live Full-Screen Camera Video */}
@@ -2294,7 +2299,7 @@ export default function RecordMigration({
               inset: 0,
               width: '100%',
               height: '100%',
-              objectFit: 'contain',
+              objectFit: 'cover',
               backgroundColor: '#000',
             }}
           />
@@ -2320,24 +2325,28 @@ export default function RecordMigration({
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              px: 2,
-              py: 1.5,
+              gap: 0.75,
+              px: { xs: 1.25, sm: 2 },
+              py: { xs: 1.25, sm: 1.5 },
               background: 'linear-gradient(180deg, rgba(0,0,0,0.78) 0%, rgba(0,0,0,0) 100%)',
+              flexWrap: 'nowrap',
+              overflowX: 'auto',
             }}
           >
-            <Stack direction="row" spacing={1} alignItems="center">
+            <Stack direction="row" spacing={0.75} alignItems="center" sx={{ flexShrink: 0 }}>
               <Chip
-                label={`${pages.length} Page${pages.length === 1 ? '' : 's'} Snapped`}
-                sx={{ bgcolor: '#16a34a', color: '#fff', fontWeight: 800, fontSize: '0.82rem' }}
+                label={`${pages.length} Page${pages.length === 1 ? '' : 's'}`}
+                size="small"
+                sx={{ bgcolor: '#16a34a', color: '#fff', fontWeight: 800, fontSize: { xs: '0.72rem', sm: '0.8rem' }, whiteSpace: 'nowrap' }}
               />
               <Chip
                 label={isPortraitView ? 'Portrait' : 'Landscape'}
                 size="small"
-                sx={{ bgcolor: 'rgba(255,255,255,0.2)', color: '#fff', fontWeight: 700 }}
+                sx={{ display: { xs: 'none', sm: 'inline-flex' }, bgcolor: 'rgba(255,255,255,0.2)', color: '#fff', fontWeight: 700, whiteSpace: 'nowrap' }}
               />
             </Stack>
 
-            <Stack direction="row" spacing={1} alignItems="center">
+            <Stack direction="row" spacing={0.75} alignItems="center" sx={{ flexShrink: 0 }}>
               <Button
                 size="small"
                 variant={autoSnapEnabled ? 'contained' : 'outlined'}
@@ -2347,13 +2356,17 @@ export default function RecordMigration({
                 }}
                 sx={{
                   color: '#fff',
-                  bgcolor: autoSnapEnabled ? '#d97706' : 'transparent',
-                  borderColor: autoSnapEnabled ? '#f59e0b' : 'rgba(255,255,255,0.5)',
+                  bgcolor: autoSnapEnabled ? '#d97706' : 'rgba(0,0,0,0.35)',
+                  borderColor: autoSnapEnabled ? '#f59e0b' : 'rgba(255,255,255,0.55)',
                   textTransform: 'none',
                   fontWeight: 800,
+                  whiteSpace: 'nowrap',
+                  fontSize: { xs: '0.72rem', sm: '0.8rem' },
+                  px: { xs: 1, sm: 1.5 },
+                  minWidth: 0,
                 }}
               >
-                {autoSnapEnabled ? `Auto-Snap (${autoSnapCountdown}s)` : 'Auto-Snap: OFF'}
+                {autoSnapEnabled ? `Auto (${autoSnapCountdown}s)` : 'Auto: OFF'}
               </Button>
               <Button
                 size="small"
@@ -2363,7 +2376,7 @@ export default function RecordMigration({
                   setFacingMode(next);
                   startCamera(next);
                 }}
-                sx={{ color: '#fff', borderColor: 'rgba(255,255,255,0.5)', textTransform: 'none', fontWeight: 700 }}
+                sx={{ color: '#fff', bgcolor: 'rgba(0,0,0,0.35)', borderColor: 'rgba(255,255,255,0.55)', textTransform: 'none', fontWeight: 700, whiteSpace: 'nowrap', fontSize: { xs: '0.72rem', sm: '0.8rem' }, px: { xs: 1, sm: 1.5 }, minWidth: 0 }}
               >
                 Flip
               </Button>
@@ -2371,7 +2384,7 @@ export default function RecordMigration({
                 size="small"
                 variant="contained"
                 onClick={stopCamera}
-                sx={{ bgcolor: '#1e3a8a', color: '#fff', textTransform: 'none', fontWeight: 800 }}
+                sx={{ bgcolor: '#1e3a8a', color: '#fff', textTransform: 'none', fontWeight: 800, whiteSpace: 'nowrap', fontSize: { xs: '0.72rem', sm: '0.8rem' }, px: { xs: 1.25, sm: 1.75 }, minWidth: 0 }}
               >
                 Done ({pages.length})
               </Button>
