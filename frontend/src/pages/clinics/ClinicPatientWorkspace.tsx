@@ -117,29 +117,29 @@ const ClinicPatientWorkspace: React.FC = () => {
           action={<Button size="small" color="inherit" onClick={() => nav(`/clinics/${a.program}/patient/${patientId}`)}>Open</Button>}>{a.text}</Alert>
       ))}
 
-      <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 2, mb: 1 }}>Connected clinics for this patient</Typography>
-      <Grid container spacing={2} sx={{ mb: 3 }}>
-        {(ov?.programs || []).map((p: any) => (
-          <Grid item xs={12} sm={6} md={4} lg={2} key={p.id}>
-            <Box onClick={() => nav(`/clinics/${p.id}/patient/${patientId}`)}
-              sx={{ ...glass, p: 2, cursor: 'pointer', height: '100%', borderTop: `4px solid ${p.enrolled ? p.color : '#cbd5e1'}`, opacity: p.enrolled ? 1 : 0.8,
-                outline: p.id === program ? `2px solid ${p.color}` : 'none', transition: 'transform .2s', '&:hover': { transform: 'translateY(-4px)' } }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, color: p.color }}>{PROGRAM_ICONS[p.id]}<Typography variant="body2" fontWeight={800} noWrap>{p.title}</Typography></Box>
-              {p.enrolled ? (<>
-                <Typography variant="h5" fontWeight={800}>{p.encounters}<Typography component="span" variant="caption" color="text.secondary"> encounters</Typography></Typography>
-                <Typography variant="caption" color="text.secondary">Last: {fmtDate(p.lastVisit)}</Typography>
-                {p.recent[0] && <Typography variant="caption" display="block" noWrap>{p.recent[0].formName}</Typography>}
-              </>) : <Typography variant="caption" color="text.secondary" display="block" mt={1}>Not enrolled · click to open clinic & enrol</Typography>}
-            </Box>
+      {program !== 'immunization' && (
+        <>
+          <Typography variant="subtitle2" fontWeight={800} sx={{ mt: 2, mb: 1 }}>Connected clinics for this patient</Typography>
+          <Grid container spacing={2} sx={{ mb: 3 }}>
+            {(ov?.programs || []).map((p: any) => (
+              <Grid item xs={12} sm={6} md={4} lg={2} key={p.id}>
+                <Box onClick={() => nav(`/clinics/${p.id}/patient/${patientId}`)}
+                  sx={{
+                    ...glass, p: 2, cursor: 'pointer', height: '100%', borderTop: `4px solid ${p.enrolled ? p.color : '#cbd5e1'}`, opacity: p.enrolled ? 1 : 0.8,
+                    outline: p.id === program ? `2px solid ${p.color}` : 'none', transition: 'transform .2s', '&:hover': { transform: 'translateY(-4px)' }
+                  }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, color: p.color }}>{PROGRAM_ICONS[p.id]}<Typography variant="body2" fontWeight={800} noWrap>{p.title}</Typography></Box>
+                  {p.enrolled ? (<>
+                    <Typography variant="h5" fontWeight={800}>{p.encounters}<Typography component="span" variant="caption" color="text.secondary"> encounters</Typography></Typography>
+                    <Typography variant="caption" color="text.secondary">Last: {fmtDate(p.lastVisit)}</Typography>
+                    {p.recent[0] && <Typography variant="caption" display="block" noWrap>{p.recent[0].formName}</Typography>}
+                  </>) : <Typography variant="caption" color="text.secondary" display="block" mt={1}>Not enrolled · click to open clinic & enrol</Typography>}
+                </Box>
+              </Grid>
+            ))}
           </Grid>
-        ))}
-      </Grid>
 
-      <Box sx={{ ...glass, p: 3 }}>
-        {program === 'immunization' ? (
-          <PatientLongitudinal patientId={patientId} />
-        ) : (
-          <>
+          <Box sx={{ ...glass, p: 3 }}>
             <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
               <Tab label={`Forms (${forms.length})`} /><Tab label={`History (${history.length})`} /><Tab label="Longitudinal view" />
             </Tabs>
@@ -154,8 +154,10 @@ const ClinicPatientWorkspace: React.FC = () => {
                     {shown.filter((f) => f.group === g).map((f) => (
                       <Grid item xs={12} sm={6} md={4} xl={3} key={f.id}>
                         <Box id={`form-card-${f.formCode}`} onClick={() => openForm(f)}
-                          sx={{ p: 2, height: '100%', borderRadius: 3, cursor: 'pointer', bgcolor: '#fff', border: '1px solid #e2e8f0', transition: 'all .25s',
-                            '&:hover': { borderColor: color, transform: 'translateY(-4px)', boxShadow: `0 14px 28px ${color}33` } }}>
+                          sx={{
+                            p: 2, height: '100%', borderRadius: 3, cursor: 'pointer', bgcolor: '#fff', border: '1px solid #e2e8f0', transition: 'all .25s',
+                            '&:hover': { borderColor: color, transform: 'translateY(-4px)', boxShadow: `0 14px 28px ${color}33` }
+                          }}>
                           <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.2 }}>
                             <Avatar sx={{ bgcolor: `${color}18`, color, width: 38, height: 38 }}><Description fontSize="small" /></Avatar>
                             <Box sx={{ minWidth: 0 }}>
@@ -193,16 +195,18 @@ const ClinicPatientWorkspace: React.FC = () => {
               </Table>
             )}
             {tab === 2 && <PatientLongitudinal patientId={patientId} />}
-          </>
-        )}
-      </Box>
+          </Box>
+        </>
+      )}
 
       <Dialog open={!!active} onClose={() => !saving && setActive(null)} maxWidth="lg" fullWidth PaperProps={{ sx: { borderRadius: 3, overflow: 'hidden', p: 0 } }}>
         {active && ov && (
           <EsmFormEngine
             schema={normalizeSchema(active.form)}
-            patientContext={{ id: ov.id, uuid: ov.id, patientNumber: ov.patientNumber, name: ov.name, firstName: ov.name.split(' ')[0], lastName: ov.name.split(' ').slice(1).join(' '),
-              gender: ov.gender, sex: ov.gender, age: ov.age, birthDate: ov.birthDate, phone: ov.phone, address: ov.address, artNumber: hiv?.artNumber } as any}
+            patientContext={{
+              id: ov.id, uuid: ov.id, patientNumber: ov.patientNumber, name: ov.name, firstName: ov.name.split(' ')[0], lastName: ov.name.split(' ').slice(1).join(' '),
+              gender: ov.gender, sex: ov.gender, age: ov.age, birthDate: ov.birthDate, phone: ov.phone, address: ov.address, artNumber: hiv?.artNumber
+            } as any}
             initialValues={active.encounter ? { ...(active.encounter.formData || {}), _encounterDate: active.encounter.encounterDate } : {}}
             mode={active.encounter ? 'edit' : 'enter'}
             isSubmitting={saving}
