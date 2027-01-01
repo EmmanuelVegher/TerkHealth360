@@ -74,6 +74,7 @@ import AdminDesk from './pages/AdminDesk';
 import InternalMemos from './pages/InternalMemos';
 import LeaveManagementPage from './pages/LeaveManagementPage';
 import RecordMigration from './pages/RecordMigration';
+import ModuleDataPacks from './pages/ModuleDataPacks';
 import DentalClinic from './pages/DentalClinic';
 import EyeClinic from './pages/EyeClinic';
 import ClinicsHub from './pages/clinics/ClinicsHub';
@@ -127,6 +128,7 @@ function App() {
         <Route path="patients/:id" element={<PatientDetail />} />
         <Route path="register-patient" element={<PatientRegistration />} />
         <Route path="record-migration" element={<RecordMigration />} />
+        <Route path="data-packs" element={<ModuleDataPacks />} />
         <Route path="merge-records" element={<MergeRecords />} />
         <Route path="visits"       element={<Visits />} />
         <Route path="emr-workspace" element={<EMRDashboard />} />

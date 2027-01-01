@@ -293,6 +293,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
           children: [
             { text: 'Migration Pathways (Hub)', icon: <SwapHoriz />, path: '/settings?section=migration' },
             { text: '📸 Paper & Folder AI Scan', icon: <CameraAlt />, path: '/record-migration' },
+            { text: '📦 4-Pack Selective Export/Import', icon: <Storage />, path: '/data-packs' },
             { text: '⚡ REST / SMART on FHIR & DB', icon: <Storage />, path: '/settings?section=migration&type=smart-fhir' },
           ],
         },
