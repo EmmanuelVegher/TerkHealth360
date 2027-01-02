@@ -358,6 +358,17 @@ export default function TimesheetPage() {
   }, [timesheets]);
 
   // Review Timesheet Grid Modal State
+  const [adminAdjModalOpen, setAdminAdjModalOpen] = useState(false);
+  const [adminAdjTargetTs, setAdminAdjTargetTs] = useState<any | null>(null);
+  const [adminAdjMode, setAdminAdjMode] = useState<'SEAL_AND_APPROVE' | 'POST_SIGN_ADJUST'>('SEAL_AND_APPROVE');
+  const [adminAdjItems, setAdminAdjItems] = useState<Array<{ id: string; type: 'ADDITION' | 'DEDUCTION'; label: string; amount: number; reason: string }>>([]);
+  const [adminAdjDraft, setAdminAdjDraft] = useState<{ type: 'ADDITION' | 'DEDUCTION'; label: string; amount: string; reason: string }>({
+    type: 'DEDUCTION',
+    label: '',
+    amount: '',
+    reason: '',
+  });
+  const [adminAdjSaving, setAdminAdjSaving] = useState(false);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [selectedReviewTs, setSelectedReviewTs] = useState<any | null>(null);
   const [reviewTargetAdmin, setReviewTargetAdmin] = useState<string>('');
@@ -2094,8 +2105,21 @@ export default function TimesheetPage() {
     }
   };
 
-  // ─── Hospital Administrator / Bishop: Authorize Executive Seal ────────────
-  const handleAdminSealTimesheet = async (tsId: string, adminName = selectedAdmin) => {
+  // ─── Hospital Administrator / Bishop: Open Adjustments + Executive Seal Dialog ──
+  const handleOpenAdminAdjustmentsModal = (ts: any, mode: 'SEAL_AND_APPROVE' | 'POST_SIGN_ADJUST') => {
+    setAdminAdjTargetTs(ts);
+    setAdminAdjMode(mode);
+    setAdminAdjItems(Array.isArray(ts?.adminAdjustments) ? ts.adminAdjustments.map((a: any) => ({ ...a })) : []);
+    setAdminAdjDraft({ type: 'DEDUCTION', label: '', amount: '', reason: '' });
+    setAdminAdjModalOpen(true);
+  };
+
+  // ─── Hospital Administrator / Bishop: Authorize Executive Seal (with optional Additions/Deductions) ──
+  const handleAdminSealTimesheet = async (
+    tsId: string,
+    adminName = selectedAdmin,
+    adjustments?: Array<{ id: string; type: 'ADDITION' | 'DEDUCTION'; label: string; amount: number; reason: string }>
+  ) => {
     if (!savedSignature?.signatureData) {
       enqueueSnackbar('⚠️ Administrator Signature Required: Please upload/configure your digital signature in "My Profile & Digital Signature" tab before authorizing the executive seal.', { variant: 'error' });
       setActiveTab(3);
@@ -2110,7 +2134,8 @@ export default function TimesheetPage() {
         adminName: effectiveAdmin,
         signatureData: sigData,
         isBishop,
-        comments: `Executive Seal Affixed and Authorized by ${effectiveAdmin}. Timesheet Archived.`
+        ...(adjustments !== undefined ? { adminAdjustments: adjustments } : {}),
+        comments: `Executive Seal Affixed and Authorized by ${effectiveAdmin}. Ready for Finance Salary Payment Schedule.`
       });
       if (activeTimesheet?.id === tsId) {
         setActiveTimesheet(res.data.data);
@@ -2118,10 +2143,36 @@ export default function TimesheetPage() {
       if (selectedReviewTs?.id === tsId) {
         setSelectedReviewTs(res.data.data);
       }
-      enqueueSnackbar(`✓ Official Executive Seal authorized by ${effectiveAdmin}! Timesheet is fully approved and archived.`, { variant: 'success' });
+      enqueueSnackbar(`✓ Approved & sealed by ${effectiveAdmin}! Recorded for Finance Salary Payment Schedule.`, { variant: 'success' });
       fetchTimesheets();
-    } catch (err) {
-      enqueueSnackbar('Failed to authorize administrator seal', { variant: 'error' });
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to authorize administrator seal', { variant: 'error' });
+    }
+  };
+
+  const handleSaveAdminAdjustmentsOnly = async () => {
+    if (!adminAdjTargetTs?.id) return;
+    setAdminAdjSaving(true);
+    try {
+      if (adminAdjMode === 'SEAL_AND_APPROVE') {
+        await handleAdminSealTimesheet(adminAdjTargetTs.id, selectedAdmin, adminAdjItems);
+        setAdminAdjModalOpen(false);
+      } else {
+        const res = await api.patch(`/hr/timesheets/${adminAdjTargetTs.id}/admin-adjustments`, {
+          adminName: selectedAdmin || currentUserName,
+          adminAdjustments: adminAdjItems,
+        });
+        if (selectedReviewTs?.id === adminAdjTargetTs.id && res.data?.data) {
+          setSelectedReviewTs(res.data.data);
+        }
+        enqueueSnackbar(res.data?.message || 'Payroll adjustments saved and synced to Finance Payment Schedule!', { variant: 'success' });
+        setAdminAdjModalOpen(false);
+        fetchTimesheets();
+      }
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to save administrator adjustments.', { variant: 'error' });
+    } finally {
+      setAdminAdjSaving(false);
     }
   };
 
@@ -2558,8 +2609,9 @@ export default function TimesheetPage() {
             }
           }}
         >
-          <Tab icon={<DateRange sx={{ mr: 1, fontSize: 20 }} />} iconPosition="start" label="Monthly Timesheet Grid" />
+          <Tab value={0} icon={<DateRange sx={{ mr: 1, fontSize: 20 }} />} iconPosition="start" label="Monthly Timesheet Grid" />
           <Tab
+            value={1}
             icon={
               <Badge badgeContent={pendingReviewBadgeCount} color="warning">
                 <Shield sx={{ mr: 1, fontSize: 20 }} />
@@ -2568,7 +2620,9 @@ export default function TimesheetPage() {
             iconPosition="start"
             label="Supervisor & Admin Review Desk"
           />
+          {/* Commented out per hospital 24/7 shift system — Leave Management is handled under /leave & /staff/attendance-roster/leave
           <Tab
+            value={2}
             icon={
               <Badge badgeContent={holidays.length + leaves.length} color="primary">
                 <BeachAccess sx={{ mr: 1, fontSize: 20 }} />
@@ -2577,7 +2631,9 @@ export default function TimesheetPage() {
             iconPosition="start"
             label="HR Holidays & Leave Management Desk"
           />
+          */}
           <Tab
+            value={3}
             icon={
               <Badge color={savedSignature ? 'success' : 'error'} variant="dot">
                 <HistoryEdu sx={{ mr: 1, fontSize: 20 }} />
@@ -2588,6 +2644,7 @@ export default function TimesheetPage() {
           />
           {canAccessTimesheetArchive && (
             <Tab
+              value={4}
               icon={
                 <Badge badgeContent={archivedTimesheetsFiltered.length} color="success">
                   <Verified sx={{ mr: 1, fontSize: 20 }} />
@@ -4672,7 +4729,7 @@ export default function TimesheetPage() {
                               size="small"
                               variant="contained"
                               startIcon={<Shield sx={{ fontSize: '14px !important' }} />}
-                              onClick={() => handleAdminSealTimesheet(ts.id, selectedAdmin)}
+                              onClick={() => handleOpenAdminAdjustmentsModal(ts, 'SEAL_AND_APPROVE')}
                               sx={{
                                 width: '100%',
                                 bgcolor: '#047857',
@@ -4686,7 +4743,27 @@ export default function TimesheetPage() {
                                 '&:hover': { bgcolor: '#065f46' }
                               }}
                             >
-                              Authorize Seal
+                              Adjust &amp; Approve
+                            </Button>
+                          )}
+
+                          {ts.status === 'APPROVED' && isSuperAdminOrBishop && (
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="primary"
+                              onClick={() => handleOpenAdminAdjustmentsModal(ts, 'POST_SIGN_ADJUST')}
+                              sx={{
+                                width: '100%',
+                                fontWeight: 700,
+                                textTransform: 'none',
+                                borderRadius: 1.5,
+                                fontSize: '0.7rem',
+                                py: 0.3,
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              Add / Deduct (+/-)
                             </Button>
                           )}
                         </Stack>
@@ -4704,7 +4781,8 @@ export default function TimesheetPage() {
       {/* ═══════════════════════════════════════════════════════════════════════
           TAB 2: HR & ADMIN HOLIDAYS & LEAVE MANAGEMENT DESK
           ═══════════════════════════════════════════════════════════════════════ */}
-      {activeTab === 2 && (
+      {/* TAB 2 (HR & Admin Holidays & Leave Management Desk) disabled/commented out — hospital runs 24/7 shifts */}
+      {false && activeTab === 2 && (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           {/* Top Banner */}
           <Paper
@@ -7601,6 +7679,214 @@ export default function TimesheetPage() {
             </>
           );
         })()}
+      </Dialog>
+
+      {/* ── Hospital Administrator: Payroll Additions / Deductions & Approval Dialog ── */}
+      <Dialog
+        open={adminAdjModalOpen}
+        onClose={() => !adminAdjSaving && setAdminAdjModalOpen(false)}
+        maxWidth="md"
+        fullWidth
+      >
+        <DialogTitle sx={{ fontWeight: 900, bgcolor: '#047857', color: '#fff', display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Shield />
+          {adminAdjMode === 'SEAL_AND_APPROVE'
+            ? `Approve & Send to Finance Payment Schedule — ${adminAdjTargetTs?.name || ''}`
+            : `Adjust Payroll Additions / Deductions — ${adminAdjTargetTs?.name || ''}`}
+        </DialogTitle>
+        <DialogContent dividers sx={{ bgcolor: '#f8fafc' }}>
+          {(() => {
+            const matchedEmp = employees.find((e: any) =>
+              (adminAdjTargetTs?.staffCode && String(e.id).toLowerCase() === String(adminAdjTargetTs.staffCode).toLowerCase()) ||
+              (adminAdjTargetTs?.empId && (String(e.id).toLowerCase() === String(adminAdjTargetTs.empId).toLowerCase() || String(e.userId || '').toLowerCase() === String(adminAdjTargetTs.empId).toLowerCase())) ||
+              (adminAdjTargetTs?.name && `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase() === String(adminAdjTargetTs.name).trim().toLowerCase())
+            );
+            const baseSalary = Number(matchedEmp?.baseSalary || 0);
+            const totalAdd = adminAdjItems.filter((i) => i.type === 'ADDITION').reduce((s, i) => s + Number(i.amount || 0), 0);
+            const totalDed = adminAdjItems.filter((i) => i.type === 'DEDUCTION').reduce((s, i) => s + Number(i.amount || 0), 0);
+            const netPayable = Math.max(0, baseSalary + totalAdd - totalDed);
+
+            return (
+              <>
+                <Alert severity="info" sx={{ mb: 2, borderRadius: 2 }}>
+                  {adminAdjMode === 'SEAL_AND_APPROVE'
+                    ? 'Optionally record any Additions (+) or Deductions (−) before signing. Once approved, this staff member and their Net Payable automatically flow into Finance Management → Salary Payment Schedule.'
+                    : 'Add or update Additions (+) / Deductions (−) before Finance marks this month’s Salary Payment Schedule as PAID. Changes sync automatically.'}
+                </Alert>
+
+                <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
+                  <Grid item xs={6} sm={3}>
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#fff' }}>
+                      <Typography variant="caption" color="text.secondary" fontWeight={700}>BASE SALARY</Typography>
+                      <Typography variant="subtitle1" fontWeight={900} color="#0f172a">₦{baseSalary.toLocaleString()}</Typography>
+                    </Paper>
+                  </Grid>
+                  <Grid item xs={6} sm={3}>
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#f0fdf4', borderColor: '#bbf7d0' }}>
+                      <Typography variant="caption" color="#15803d" fontWeight={700}>ADDITIONS (+)</Typography>
+                      <Typography variant="subtitle1" fontWeight={900} color="#15803d">+₦{totalAdd.toLocaleString()}</Typography>
+                    </Paper>
+                  </Grid>
+                  <Grid item xs={6} sm={3}>
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#fef2f2', borderColor: '#fecaca' }}>
+                      <Typography variant="caption" color="#b91c1c" fontWeight={700}>DEDUCTIONS (−)</Typography>
+                      <Typography variant="subtitle1" fontWeight={900} color="#b91c1c">-₦{totalDed.toLocaleString()}</Typography>
+                    </Paper>
+                  </Grid>
+                  <Grid item xs={6} sm={3}>
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: '#eff6ff', borderColor: '#bfdbfe' }}>
+                      <Typography variant="caption" color="#1d4ed8" fontWeight={700}>NET PAYABLE</Typography>
+                      <Typography variant="subtitle1" fontWeight={900} color="#1e3a8a">₦{netPayable.toLocaleString()}</Typography>
+                    </Paper>
+                  </Grid>
+                </Grid>
+
+                {/* Add new adjustment row */}
+                <Paper variant="outlined" sx={{ p: 2, mb: 2, borderRadius: 2, bgcolor: '#fff' }}>
+                  <Typography variant="subtitle2" fontWeight={800} color="#1e3a8a" sx={{ mb: 1.5 }}>
+                    Add Payroll Adjustment (Optional)
+                  </Typography>
+                  <Grid container spacing={1.5} alignItems="center">
+                    <Grid item xs={12} sm={2.5}>
+                      <TextField
+                        select
+                        label="Type"
+                        size="small"
+                        fullWidth
+                        value={adminAdjDraft.type}
+                        onChange={(e) => setAdminAdjDraft({ ...adminAdjDraft, type: e.target.value as 'ADDITION' | 'DEDUCTION' })}
+                      >
+                        <MenuItem value="DEDUCTION">Deduction (−)</MenuItem>
+                        <MenuItem value="ADDITION">Addition (+)</MenuItem>
+                      </TextField>
+                    </Grid>
+                    <Grid item xs={12} sm={3.5}>
+                      <TextField
+                        label="Title (e.g. Call Allowance / Lateness)"
+                        size="small"
+                        fullWidth
+                        value={adminAdjDraft.label}
+                        onChange={(e) => setAdminAdjDraft({ ...adminAdjDraft, label: e.target.value })}
+                      />
+                    </Grid>
+                    <Grid item xs={6} sm={2.5}>
+                      <TextField
+                        label="Amount (₦)"
+                        type="number"
+                        size="small"
+                        fullWidth
+                        inputProps={{ min: 0 }}
+                        value={adminAdjDraft.amount}
+                        onChange={(e) => setAdminAdjDraft({ ...adminAdjDraft, amount: e.target.value })}
+                      />
+                    </Grid>
+                    <Grid item xs={6} sm={3.5}>
+                      <Button
+                        fullWidth
+                        variant="outlined"
+                        color={adminAdjDraft.type === 'ADDITION' ? 'success' : 'error'}
+                        onClick={() => {
+                          const amt = Number(adminAdjDraft.amount || 0);
+                          if (!adminAdjDraft.label.trim() || amt <= 0) {
+                            enqueueSnackbar('Enter a title and amount greater than ₦0.', { variant: 'warning' });
+                            return;
+                          }
+                          setAdminAdjItems([
+                            ...adminAdjItems,
+                            {
+                              id: `ADJ-${Date.now()}`,
+                              type: adminAdjDraft.type,
+                              label: adminAdjDraft.label.trim(),
+                              amount: amt,
+                              reason: adminAdjDraft.reason.trim(),
+                            },
+                          ]);
+                          setAdminAdjDraft({ type: adminAdjDraft.type, label: '', amount: '', reason: '' });
+                        }}
+                        sx={{ fontWeight: 800, textTransform: 'none' }}
+                      >
+                        + Add {adminAdjDraft.type === 'ADDITION' ? 'Addition' : 'Deduction'}
+                      </Button>
+                    </Grid>
+                    <Grid item xs={12}>
+                      <TextField
+                        label="Reason / Justification Note (Recorded on Audit Trail & Payment Schedule)"
+                        size="small"
+                        fullWidth
+                        value={adminAdjDraft.reason}
+                        onChange={(e) => setAdminAdjDraft({ ...adminAdjDraft, reason: e.target.value })}
+                      />
+                    </Grid>
+                  </Grid>
+                </Paper>
+
+                {/* Itemized list of current adjustments */}
+                {adminAdjItems.length > 0 && (
+                  <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+                    <Table size="small">
+                      <TableHead sx={{ bgcolor: '#f1f5f9' }}>
+                        <TableRow>
+                          <TableCell sx={{ fontWeight: 800 }}>Type</TableCell>
+                          <TableCell sx={{ fontWeight: 800 }}>Title</TableCell>
+                          <TableCell sx={{ fontWeight: 800 }}>Reason</TableCell>
+                          <TableCell sx={{ fontWeight: 800 }} align="right">Amount (₦)</TableCell>
+                          <TableCell sx={{ fontWeight: 800 }} align="center">Remove</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {adminAdjItems.map((it) => (
+                          <TableRow key={it.id}>
+                            <TableCell>
+                              <Chip
+                                size="small"
+                                label={it.type === 'ADDITION' ? 'ADDITION (+)' : 'DEDUCTION (−)'}
+                                color={it.type === 'ADDITION' ? 'success' : 'error'}
+                                sx={{ fontWeight: 800, fontSize: '0.68rem' }}
+                              />
+                            </TableCell>
+                            <TableCell sx={{ fontWeight: 700 }}>{it.label}</TableCell>
+                            <TableCell sx={{ color: 'text.secondary', fontSize: '0.78rem' }}>{it.reason || '—'}</TableCell>
+                            <TableCell align="right" sx={{ fontWeight: 800, color: it.type === 'ADDITION' ? '#15803d' : '#b91c1c' }}>
+                              {it.type === 'ADDITION' ? '+' : '-'}₦{Number(it.amount).toLocaleString()}
+                            </TableCell>
+                            <TableCell align="center">
+                              <IconButton
+                                size="small"
+                                color="error"
+                                onClick={() => setAdminAdjItems(adminAdjItems.filter((x) => x.id !== it.id))}
+                              >
+                                <Close fontSize="small" />
+                              </IconButton>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                )}
+              </>
+            );
+          })()}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setAdminAdjModalOpen(false)} disabled={adminAdjSaving}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="success"
+            disabled={adminAdjSaving}
+            startIcon={<Shield />}
+            onClick={handleSaveAdminAdjustmentsOnly}
+            sx={{ fontWeight: 800, textTransform: 'none', px: 3 }}
+          >
+            {adminAdjSaving
+              ? 'Saving...'
+              : adminAdjMode === 'SEAL_AND_APPROVE'
+              ? (adminAdjItems.length > 0 ? 'Apply Adjustments & Approve for Finance' : 'Approve & Send to Finance (No Adjustments)')
+              : 'Save Adjustments & Sync to Finance'}
+          </Button>
+        </DialogActions>
       </Dialog>
     </Box>
   );

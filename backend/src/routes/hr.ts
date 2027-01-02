@@ -6781,24 +6781,62 @@ router.patch('/timesheets/:id/supervisor-sign', async (req: Request, res: Respon
   }
 });
 
-// Tier 3: Hospital Administrator / Bishop Final Seal & Archiving
+// Shared sanitizer for Hospital Administrator payroll additions & deductions on a timesheet
+function sanitizeAdminAdjustments(raw: any): {
+  items: Array<{ id: string; type: 'ADDITION' | 'DEDUCTION'; label: string; amount: number; reason: string; addedAt: string }>;
+  additionsTotal: number;
+  deductionsTotal: number;
+} {
+  if (!Array.isArray(raw)) return { items: [], additionsTotal: 0, deductionsTotal: 0 };
+  const items = raw
+    .map((it: any, idx: number) => {
+      const amount = Math.max(0, Number(it?.amount || 0));
+      const label = String(it?.label || '').trim();
+      if (!label || amount <= 0) return null;
+      const t = String(it?.type || 'DEDUCTION').toUpperCase() === 'ADDITION' ? 'ADDITION' : 'DEDUCTION';
+      return {
+        id: String(it?.id || `ADJ-${Date.now()}-${idx}`),
+        type: t as 'ADDITION' | 'DEDUCTION',
+        label,
+        amount: Math.round(amount * 100) / 100,
+        reason: String(it?.reason || '').trim(),
+        addedAt: String(it?.addedAt || new Date().toISOString()),
+      };
+    })
+    .filter(Boolean) as Array<{ id: string; type: 'ADDITION' | 'DEDUCTION'; label: string; amount: number; reason: string; addedAt: string }>;
+
+  const additionsTotal = items.filter((i) => i.type === 'ADDITION').reduce((s, i) => s + i.amount, 0);
+  const deductionsTotal = items.filter((i) => i.type === 'DEDUCTION').reduce((s, i) => s + i.amount, 0);
+  return { items, additionsTotal, deductionsTotal };
+}
+
+// Tier 3: Hospital Administrator / Bishop Final Seal & Archiving (with optional Additions/Deductions -> Finance Payment Schedule)
 router.patch('/timesheets/:id/admin-sign', async (req: Request, res: Response) => {
   try {
     const ts = timesheets.find(t => t.id === req.params.id);
     if (!ts) return res.status(404).json({ success: false, message: 'Timesheet not found' });
-    const { adminName, signatureData, comments, isBishop } = req.body;
+    const { adminName, signatureData, comments, isBishop, adminAdjustments } = req.body;
     
     if (!signatureData) {
       return res.status(400).json({ success: false, message: 'Administrator digital signature is required before approving and sealing timesheets.' });
     }
 
     const roleTitle = isBishop || (adminName && (adminName.toLowerCase().includes('bishop') || adminName.toLowerCase().includes('most rev') || adminName.toLowerCase().includes('fr.')))
-      ? 'Catholic Diocesan Bishop & Patron'
+      ? 'Anglican Diocesan Bishop & Patron'
       : 'Hospital Administrator';
+
+    if (adminAdjustments !== undefined) {
+      const sanitized = sanitizeAdminAdjustments(adminAdjustments);
+      ts.adminAdjustments = sanitized.items;
+      ts.adminAdditionsTotal = sanitized.additionsTotal;
+      ts.adminDeductionsTotal = sanitized.deductionsTotal;
+      ts.adminAdjustmentUpdatedAt = new Date().toISOString();
+      ts.adminAdjustmentUpdatedBy = adminName || (req as any).user?.name || 'Hospital Administrator';
+    }
 
     ts.adminSignature = {
       signed: true,
-      name: adminName || (req as any).user?.name || 'Amedu Alapa',
+      name: adminName || (req as any).user?.name || 'Hospital Administrator',
       role: roleTitle,
       date: new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
       signatureData: signatureData
@@ -6809,10 +6847,135 @@ router.patch('/timesheets/:id/admin-sign', async (req: Request, res: Response) =
     ts.archiveRef = ts.archiveRef || `ARC-${ts.year || new Date().getFullYear()}-${ts.id}`;
     if (comments) ts.comments = comments;
     persistTimesheets();
-    await logAudit({ userId: (req as any).user?.id, action: 'ADMIN_SIGN_TIMESHEET', resourceType: 'Timesheet', resourceId: ts.id });
+    await logAudit({
+      userId: (req as any).user?.id,
+      action: 'ADMIN_SIGN_TIMESHEET',
+      resourceType: 'Timesheet',
+      resourceId: ts.id,
+      changes: {
+        additionsTotal: ts.adminAdditionsTotal || 0,
+        deductionsTotal: ts.adminDeductionsTotal || 0,
+        adjustmentsCount: Array.isArray(ts.adminAdjustments) ? ts.adminAdjustments.length : 0,
+      },
+    });
     res.json({ success: true, data: ts });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to approve timesheet as administrator' });
+  }
+});
+
+// Post-Sign / Pre-Payment Additions & Deductions by Hospital Administrator (syncs live to unpaid Finance Payment Schedules)
+router.patch('/timesheets/:id/admin-adjustments', async (req: Request, res: Response) => {
+  try {
+    await ensureFinancePaymentScheduleTable();
+    const ts = timesheets.find(t => t.id === req.params.id);
+    if (!ts) return res.status(404).json({ success: false, message: 'Timesheet not found' });
+
+    const reqUser = (req as any).user || {};
+    const rolesArr: string[] = [
+      String(reqUser.role || ''),
+      ...(Array.isArray(reqUser.roles) ? reqUser.roles.map((r: any) => String(r?.name || r || '')) : []),
+    ].map(r => r.toUpperCase());
+    const uname = String(reqUser.username || '').toLowerCase();
+    const isAdminAuthorized =
+      rolesArr.some(r => r.includes('SUPER_ADMIN') || r === 'ADMIN' || r.includes('HOSPITAL_ADMIN') || r.includes('BISHOP')) ||
+      uname === 'superadmin' ||
+      uname === 'faithfoundation';
+
+    if (!isAdminAuthorized) {
+      return res.status(403).json({ success: false, message: 'Only the Hospital Administrator or Super Admin can modify payroll additions/deductions.' });
+    }
+
+    // Check if this timesheet is already locked inside a PAID Finance Payment Schedule
+    const schedules = (await prisma.$queryRawUnsafe(
+      `SELECT id, schedule_ref, status, items FROM finance_payment_schedules ORDER BY created_at DESC LIMIT 100`
+    )) as any[];
+
+    const paidSchedule = schedules.find(
+      (sch) =>
+        String(sch.status || '').toUpperCase() === 'PAID' &&
+        Array.isArray(sch.items) &&
+        sch.items.some((it: any) => it.timesheetId === ts.id)
+    );
+    if (paidSchedule) {
+      return res.status(409).json({
+        success: false,
+        message: `This timesheet was already paid under Schedule ${paidSchedule.schedule_ref} and is locked for audit integrity.`,
+      });
+    }
+
+    const sanitized = sanitizeAdminAdjustments(req.body?.adminAdjustments);
+    const actorName = req.body?.adminName || `${reqUser.firstName || ''} ${reqUser.lastName || ''}`.trim() || reqUser.username || 'Hospital Administrator';
+
+    ts.adminAdjustments = sanitized.items;
+    ts.adminAdditionsTotal = sanitized.additionsTotal;
+    ts.adminDeductionsTotal = sanitized.deductionsTotal;
+    ts.adminAdjustmentUpdatedAt = new Date().toISOString();
+    ts.adminAdjustmentUpdatedBy = actorName;
+    persistTimesheets();
+
+    // Automatically sync changes into any unpaid (READY_FOR_PAYMENT) Finance Payment Schedule containing this timesheet
+    let syncedSchedules = 0;
+    for (const sch of schedules) {
+      if (String(sch.status || '').toUpperCase() === 'PAID' || !Array.isArray(sch.items)) continue;
+      const hasRow = sch.items.some((it: any) => it.timesheetId === ts.id);
+      if (!hasRow) continue;
+
+      const updatedItems = sch.items.map((it: any) => {
+        if (it.timesheetId !== ts.id) return it;
+        const baseSalary = Math.max(0, Number(it.baseSalary || 0));
+        const allowances = sanitized.additionsTotal;
+        const deductions = sanitized.deductionsTotal;
+        const gross = baseSalary + allowances;
+        const netPay = Math.max(0, gross - deductions);
+        return {
+          ...it,
+          allowances,
+          deductions,
+          gross,
+          netPay,
+          adminAdjustments: sanitized.items,
+        };
+      });
+
+      const totalGross = updatedItems.reduce((s: number, x: any) => s + Number(x.gross || 0), 0);
+      const totalDeductions = updatedItems.reduce((s: number, x: any) => s + Number(x.deductions || 0), 0);
+      const totalNet = updatedItems.reduce((s: number, x: any) => s + Number(x.netPay || 0), 0);
+
+      await prisma.$executeRawUnsafe(
+        `UPDATE finance_payment_schedules SET items = $1::jsonb, total_gross = $2, total_deductions = $3, total_net = $4 WHERE id = $5`,
+        JSON.stringify(updatedItems),
+        totalGross,
+        totalDeductions,
+        totalNet,
+        sch.id
+      );
+      syncedSchedules++;
+    }
+
+    await logAudit({
+      userId: reqUser.id || reqUser.userId,
+      action: 'ADMIN_ADJUST_TIMESHEET_PAYROLL',
+      resourceType: 'Timesheet',
+      resourceId: ts.id,
+      changes: {
+        updatedBy: actorName,
+        additionsTotal: sanitized.additionsTotal,
+        deductionsTotal: sanitized.deductionsTotal,
+        itemsCount: sanitized.items.length,
+        syncedSchedules,
+      },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: `Saved adjustments (+₦${sanitized.additionsTotal.toLocaleString()} / -₦${sanitized.deductionsTotal.toLocaleString()}) and synced to Finance Payment Schedule.`,
+      data: ts,
+      syncedSchedules,
+    });
+  } catch (err: any) {
+    console.error('[HR] Admin timesheet adjustments error:', err);
+    res.status(500).json({ success: false, message: err?.message || 'Failed to save administrator adjustments.' });
   }
 });
 
@@ -8579,17 +8742,41 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
       (ts: any) => String(ts.status || '').toUpperCase() === 'APPROVED' || Boolean(ts.adminSignature?.signed)
     );
 
+    const paidTimesheetIds = new Set<string>();
+    const existingSchedules = (await prisma.$queryRawUnsafe(
+      `SELECT status, items FROM finance_payment_schedules WHERE status = 'PAID' ORDER BY created_at DESC LIMIT 100`
+    ).catch(() => [])) as any[];
+    for (const sch of existingSchedules) {
+      if (Array.isArray(sch.items)) {
+        for (const it of sch.items) {
+          if (it?.timesheetId) paidTimesheetIds.add(String(it.timesheetId));
+        }
+      }
+    }
+
     const rows = approvedList.map((ts: any) => {
-      const empMeta = meta[ts.empId] || {};
-      const st = staffByEmpId.get(String(ts.empId));
+      const st =
+        staffByEmpId.get(String(ts.staffCode || '')) ||
+        staffByEmpId.get(String(ts.empId || '')) ||
+        dbStaff.find((s: any) => s.userId === ts.empId);
+      const resolvedCode = ts.staffCode || st?.employeeId || ts.empId;
+      const empMeta = meta[resolvedCode] || meta[ts.empId] || {};
       const baseSalary = Number(empMeta.baseSalary ?? 0);
       const excludeFromPayroll = Boolean(empMeta.excludeFromPayroll);
       const netBase = excludeFromPayroll ? 0 : baseSalary;
+      const adjList = Array.isArray(ts.adminAdjustments) ? ts.adminAdjustments : [];
+      const allowances = excludeFromPayroll
+        ? 0
+        : Number(ts.adminAdditionsTotal ?? adjList.filter((a: any) => a.type === 'ADDITION').reduce((s: number, a: any) => s + Number(a.amount || 0), 0));
+      const deductions = excludeFromPayroll
+        ? 0
+        : Number(ts.adminDeductionsTotal ?? adjList.filter((a: any) => a.type === 'DEDUCTION').reduce((s: number, a: any) => s + Number(a.amount || 0), 0));
+      const netPay = Math.max(0, netBase + allowances - deductions);
       return {
         timesheetId: ts.id,
-        empId: ts.empId,
+        empId: resolvedCode,
         name: ts.name || (st ? `${st.firstName} ${st.lastName}`.trim() : 'Staff Officer'),
-        department: ts.department || st?.user?.departments?.[0]?.department?.name || 'Hospital Services',
+        department: ts.department || empMeta.department || st?.user?.departments?.[0]?.department?.name || 'Hospital Services',
         designation: ts.designation || empMeta.designation || st?.designation || 'Staff',
         month: ts.month,
         year: Number(ts.year || year),
@@ -8600,10 +8787,12 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
         accountNo: empMeta.accountNo || '—',
         salaryGrade: empMeta.salaryGrade || '—',
         baseSalary: netBase,
-        allowances: 0,
-        deductions: 0,
-        netPay: netBase,
+        allowances,
+        deductions,
+        adminAdjustments: adjList,
+        netPay,
         excludeFromPayroll,
+        paidLocked: paidTimesheetIds.has(String(ts.id)),
         adminApprovedBy: ts.adminSignature?.name || 'Hospital Administrator',
         adminApprovedDate: ts.adminSignature?.date || ts.updatedAt || null,
       };
