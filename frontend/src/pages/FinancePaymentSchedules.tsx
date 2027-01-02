@@ -19,6 +19,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import {
@@ -94,7 +95,8 @@ export const FinancePaymentSchedules: React.FC = () => {
       ]);
       const approvedData: ApprovedRow[] = tsRes.data?.data || [];
       setRows(approvedData);
-      setSelectedIds(approvedData.filter((r) => !r.excludeFromPayroll).map((r) => r.timesheetId));
+      // Only auto-select unscheduled, payroll-eligible staff (prevents duplicate payment)
+      setSelectedIds(approvedData.filter((r: any) => !r.excludeFromPayroll && !r.alreadyScheduled).map((r) => r.timesheetId));
       setPendingTimesheetsCount(Number(tsRes.data?.pendingCount || 0));
       setSchedules(schRes.data?.data || []);
     } catch {
@@ -417,26 +419,43 @@ export const FinancePaymentSchedules: React.FC = () => {
               <TableHead>
                 <TableRow sx={{ bgcolor: '#1e3a8a' }}>
                   <TableCell padding="checkbox" sx={{ color: '#fff !important' }}>
-                    <Checkbox
-                      size="small"
-                      sx={{ color: '#fff', '&.Mui-checked': { color: '#fff' } }}
-                      checked={selectedIds.length === rows.length && rows.length > 0}
-                      onChange={(e) => setSelectedIds(e.target.checked ? rows.map((r) => r.timesheetId) : [])}
-                    />
+                    {(() => {
+                      const selectableRows = rows.filter((r: any) => !r.excludeFromPayroll && !r.alreadyScheduled);
+                      return (
+                        <Checkbox
+                          size="small"
+                          sx={{ color: '#fff', '&.Mui-checked': { color: '#fff' } }}
+                          disabled={selectableRows.length === 0}
+                          checked={selectableRows.length > 0 && selectedIds.length === selectableRows.length}
+                          onChange={(e) => setSelectedIds(e.target.checked ? selectableRows.map((r) => r.timesheetId) : [])}
+                        />
+                      );
+                    })()}
                   </TableCell>
-                  {['Staff & Dept', 'Hours / Compliance', 'Bank & Account', 'Base Salary (₦)', 'Allowances (₦)', 'Deductions (₦)', 'Net Pay (₦)', 'Approved By'].map((h) => (
+                  {['Staff & Dept', 'Hours / Compliance', 'Bank & Account', 'Base Salary (₦)', 'Admin Additions (+)', 'Admin Deductions (−)', 'Net Pay (₦)', 'Approved By'].map((h) => (
                     <TableCell key={h} sx={{ color: '#fff !important', fontWeight: 700, fontSize: '0.74rem' }}>{h}</TableCell>
                   ))}
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map((r) => {
-                  const checked = selectedIds.includes(r.timesheetId);
+                {rows.map((r: any) => {
+                  const isLocked = Boolean(r.alreadyScheduled || r.excludeFromPayroll);
+                  const checked = !isLocked && selectedIds.includes(r.timesheetId);
+                  const addList = (r.adminAdjustments || []).filter((a: any) => a.type === 'ADDITION');
+                  const dedList = (r.adminAdjustments || []).filter((a: any) => a.type === 'DEDUCTION');
+                  const addTooltip = addList.length > 0
+                    ? addList.map((a: any) => `${a.label}: +${fmtNaira(a.amount)}${a.reason ? ` (${a.reason})` : ''}`).join(' • ')
+                    : 'Configured by Hospital Administrator on /timesheets';
+                  const dedTooltip = dedList.length > 0
+                    ? dedList.map((a: any) => `${a.label}: -${fmtNaira(a.amount)}${a.reason ? ` (${a.reason})` : ''}`).join(' • ')
+                    : 'Configured by Hospital Administrator on /timesheets';
+
                   return (
-                    <TableRow key={r.timesheetId} hover selected={checked}>
+                    <TableRow key={r.timesheetId} hover selected={checked} sx={isLocked ? { opacity: 0.7, bgcolor: '#f8fafc' } : undefined}>
                       <TableCell padding="checkbox">
                         <Checkbox
                           size="small"
+                          disabled={isLocked}
                           checked={checked}
                           onChange={(e) =>
                             setSelectedIds((prev) =>
@@ -446,43 +465,49 @@ export const FinancePaymentSchedules: React.FC = () => {
                         />
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2" fontWeight={700}>{r.name}</Typography>
+                        <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap">
+                          <Typography variant="body2" fontWeight={700}>{r.name}</Typography>
+                          {r.alreadyScheduled && (
+                            <Chip
+                              size="small"
+                              label={r.paidLocked ? 'PAID' : `Scheduled (${r.scheduleRef || 'Batch'})`}
+                              color={r.paidLocked ? 'success' : 'info'}
+                              sx={{ height: 18, fontSize: '0.62rem', fontWeight: 800 }}
+                            />
+                          )}
+                        </Stack>
                         <Typography variant="caption" color="text.secondary">{r.empId} · {r.department}</Typography>
                       </TableCell>
                       <TableCell>
-                        <Typography variant="body2" fontWeight={700}>{r.hoursWorked}h</Typography>
-                        <Chip label={`${r.compliancePercentage}%`} size="small" color="success" variant="outlined" sx={{ height: 18, fontSize: '0.64rem', fontWeight: 700 }} />
+                        <Typography variant="body2" fontWeight={700}>
+                          {Number(r.hoursWorked || 0).toFixed(1)}h / {Number(r.expectedHours || 0).toFixed(1)}h
+                        </Typography>
+                        <Chip
+                          label={`${r.compliancePercentage}%`}
+                          size="small"
+                          color={r.compliancePercentage >= 95 ? 'success' : r.compliancePercentage >= 70 ? 'warning' : 'error'}
+                          variant="outlined"
+                          sx={{ height: 18, fontSize: '0.64rem', fontWeight: 700 }}
+                        />
                       </TableCell>
                       <TableCell>
                         <Typography variant="caption" fontWeight={700} sx={{ display: 'block' }}>{r.bankName}</Typography>
                         <Typography variant="caption" sx={{ fontFamily: 'monospace', color: 'text.secondary' }}>{r.accountNo}</Typography>
                       </TableCell>
-                      <TableCell>
-                        <TextField
-                          size="small"
-                          type="number"
-                          value={r.baseSalary}
-                          onChange={(e) => updateRowField(r.timesheetId, 'baseSalary', e.target.value)}
-                          sx={{ width: 110 }}
-                        />
+                      <TableCell sx={{ fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap' }}>
+                        <Tooltip title="Read-only: Sourced directly from Staff Management">
+                          <span>{fmtNaira(r.baseSalary)}</span>
+                        </Tooltip>
                       </TableCell>
-                      <TableCell>
-                        <TextField
-                          size="small"
-                          type="number"
-                          value={r.allowances}
-                          onChange={(e) => updateRowField(r.timesheetId, 'allowances', e.target.value)}
-                          sx={{ width: 100 }}
-                        />
+                      <TableCell sx={{ fontWeight: 700, color: r.allowances > 0 ? '#15803d' : '#64748b', whiteSpace: 'nowrap' }}>
+                        <Tooltip title={addTooltip}>
+                          <span>{r.allowances > 0 ? `+${fmtNaira(r.allowances)}` : '₦0'}</span>
+                        </Tooltip>
                       </TableCell>
-                      <TableCell>
-                        <TextField
-                          size="small"
-                          type="number"
-                          value={r.deductions}
-                          onChange={(e) => updateRowField(r.timesheetId, 'deductions', e.target.value)}
-                          sx={{ width: 100 }}
-                        />
+                      <TableCell sx={{ fontWeight: 700, color: r.deductions > 0 ? '#b91c1c' : '#64748b', whiteSpace: 'nowrap' }}>
+                        <Tooltip title={dedTooltip}>
+                          <span>{r.deductions > 0 ? `-${fmtNaira(r.deductions)}` : '₦0'}</span>
+                        </Tooltip>
                       </TableCell>
                       <TableCell sx={{ fontWeight: 900, color: '#15803d', whiteSpace: 'nowrap' }}>
                         {fmtNaira(r.netPay)}

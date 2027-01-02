@@ -6815,10 +6815,18 @@ router.patch('/timesheets/:id/admin-sign', async (req: Request, res: Response) =
   try {
     const ts = timesheets.find(t => t.id === req.params.id);
     if (!ts) return res.status(404).json({ success: false, message: 'Timesheet not found' });
-    const { adminName, signatureData, comments, isBishop, adminAdjustments } = req.body;
+    const { adminName, signatureData, comments, isBishop, adminAdjustments, hoursWorked, expectedHours, compliancePercentage } = req.body;
     
     if (!signatureData) {
       return res.status(400).json({ success: false, message: 'Administrator digital signature is required before approving and sealing timesheets.' });
+    }
+
+    if (hoursWorked !== undefined) ts.hoursWorked = Math.max(0, Number(hoursWorked) || 0);
+    if (expectedHours !== undefined) ts.expectedHours = Math.max(0, Number(expectedHours) || 0);
+    if (compliancePercentage !== undefined) {
+      ts.compliancePercentage = Math.min(100, Math.max(0, Number(compliancePercentage) || 0));
+    } else if (ts.expectedHours > 0) {
+      ts.compliancePercentage = Math.min(100, Math.round((Number(ts.hoursWorked || 0) / Number(ts.expectedHours)) * 100));
     }
 
     const roleTitle = isBishop || (adminName && (adminName.toLowerCase().includes('bishop') || adminName.toLowerCase().includes('most rev') || adminName.toLowerCase().includes('fr.')))
@@ -6861,6 +6869,79 @@ router.patch('/timesheets/:id/admin-sign', async (req: Request, res: Response) =
     res.json({ success: true, data: ts });
   } catch (err) {
     res.status(500).json({ success: false, message: 'Failed to approve timesheet as administrator' });
+  }
+});
+
+// Tier 3 Bulk Action: Hospital Administrator / Super Admin Approve All Pending Timesheets in One Click
+router.post('/timesheets/admin-approve-all', async (req: Request, res: Response) => {
+  try {
+    const reqUser = (req as any).user || {};
+    const { adminName, signatureData, isBishop, timesheetIds } = req.body || {};
+
+    if (!signatureData) {
+      return res.status(400).json({ success: false, message: 'Administrator digital signature is required before approving timesheets.' });
+    }
+
+    const effectiveAdmin = adminName || `${reqUser.firstName || ''} ${reqUser.lastName || ''}`.trim() || reqUser.username || 'Hospital Administrator';
+    const roleTitle = isBishop || effectiveAdmin.toLowerCase().includes('bishop')
+      ? 'Anglican Diocesan Bishop & Patron'
+      : 'Hospital Administrator';
+
+    const targets = timesheets.filter((t) => {
+      const isPendingAdmin = String(t.status || '').toUpperCase() === 'PENDING_ADMIN_APPROVAL';
+      if (!isPendingAdmin) return false;
+      if (Array.isArray(timesheetIds) && timesheetIds.length > 0) {
+        return timesheetIds.includes(t.id);
+      }
+      return true;
+    });
+
+    if (targets.length === 0) {
+      return res.json({ success: true, approvedCount: 0, message: 'No timesheets are currently awaiting Hospital Administrator approval.' });
+    }
+
+    const nowDateStr = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+    const nowIso = new Date().toISOString();
+
+    for (const ts of targets) {
+      if (ts.grid) {
+        ts.grid = enforceTimesheetDailyHoursCap(ts.grid);
+        ts.hoursWorked = ts.grid.totalHoursWorked;
+        ts.expectedHours = ts.grid.expectedShiftHours || ts.grid.totalExpectedHours;
+        ts.compliancePercentage = ts.expectedHours > 0
+          ? Math.min(100, Math.round((ts.hoursWorked / ts.expectedHours) * 100))
+          : 0;
+      }
+      ts.adminSignature = {
+        signed: true,
+        name: effectiveAdmin,
+        role: roleTitle,
+        date: nowDateStr,
+        signatureData,
+      };
+      ts.status = 'APPROVED';
+      ts.archived = true;
+      ts.archivedAt = nowIso;
+      ts.archiveRef = ts.archiveRef || `ARC-${ts.year || new Date().getFullYear()}-${ts.id}`;
+      ts.comments = `Bulk Executive Seal Authorized by ${effectiveAdmin}. Ready for Finance Salary Payment Schedule.`;
+    }
+
+    persistTimesheets();
+    await logAudit({
+      userId: reqUser.id || reqUser.userId,
+      action: 'ADMIN_BULK_APPROVE_TIMESHEETS',
+      resourceType: 'Timesheet',
+      resourceId: 'BULK',
+      changes: { approvedCount: targets.length, approvedBy: effectiveAdmin, ids: targets.map((t) => t.id) },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      approvedCount: targets.length,
+      message: `Approved and sealed ${targets.length} timesheet(s) — now ready in Finance → Salary Payment Schedule!`,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to bulk-approve timesheets' });
   }
 });
 
@@ -8743,18 +8824,30 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
     );
 
     const paidTimesheetIds = new Set<string>();
+    const scheduledRefByTsId = new Map<string, { scheduleRef: string; status: string }>();
     const existingSchedules = (await prisma.$queryRawUnsafe(
-      `SELECT status, items FROM finance_payment_schedules WHERE status = 'PAID' ORDER BY created_at DESC LIMIT 100`
+      `SELECT schedule_ref, status, items FROM finance_payment_schedules ORDER BY created_at DESC LIMIT 100`
     ).catch(() => [])) as any[];
     for (const sch of existingSchedules) {
       if (Array.isArray(sch.items)) {
         for (const it of sch.items) {
-          if (it?.timesheetId) paidTimesheetIds.add(String(it.timesheetId));
+          if (it?.timesheetId) {
+            const key = String(it.timesheetId);
+            if (!scheduledRefByTsId.has(key)) {
+              scheduledRefByTsId.set(key, { scheduleRef: sch.schedule_ref, status: String(sch.status || 'READY_FOR_PAYMENT') });
+            }
+            if (String(sch.status || '').toUpperCase() === 'PAID') {
+              paidTimesheetIds.add(key);
+            }
+          }
         }
       }
     }
 
     const rows = approvedList.map((ts: any) => {
+      if (ts.grid) {
+        ts.grid = enforceTimesheetDailyHoursCap(ts.grid);
+      }
       const st =
         staffByEmpId.get(String(ts.staffCode || '')) ||
         staffByEmpId.get(String(ts.empId || '')) ||
@@ -8772,6 +8865,12 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
         ? 0
         : Number(ts.adminDeductionsTotal ?? adjList.filter((a: any) => a.type === 'DEDUCTION').reduce((s: number, a: any) => s + Number(a.amount || 0), 0));
       const netPay = Math.max(0, netBase + allowances - deductions);
+      const liveHours = Number(ts.hoursWorked ?? ts.grid?.totalHoursWorked ?? 0);
+      const liveExpected = Number(ts.expectedHours ?? ts.grid?.expectedShiftHours ?? ts.grid?.totalExpectedHours ?? 0);
+      const liveCompliance = liveExpected > 0
+        ? Math.min(100, Math.round((liveHours / liveExpected) * 100))
+        : Number(ts.compliancePercentage || 0);
+      const schedInfo = scheduledRefByTsId.get(String(ts.id));
       return {
         timesheetId: ts.id,
         empId: resolvedCode,
@@ -8780,9 +8879,9 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
         designation: ts.designation || empMeta.designation || st?.designation || 'Staff',
         month: ts.month,
         year: Number(ts.year || year),
-        hoursWorked: Number(ts.hoursWorked || 0),
-        expectedHours: Number(ts.expectedHours || 0),
-        compliancePercentage: Number(ts.compliancePercentage || 0),
+        hoursWorked: liveHours,
+        expectedHours: liveExpected,
+        compliancePercentage: liveCompliance,
         bankName: empMeta.bankName || 'Not Configured',
         accountNo: empMeta.accountNo || '—',
         salaryGrade: empMeta.salaryGrade || '—',
@@ -8792,6 +8891,9 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
         adminAdjustments: adjList,
         netPay,
         excludeFromPayroll,
+        alreadyScheduled: Boolean(schedInfo),
+        scheduleRef: schedInfo?.scheduleRef || null,
+        scheduleStatus: schedInfo?.status || null,
         paidLocked: paidTimesheetIds.has(String(ts.id)),
         adminApprovedBy: ts.adminSignature?.name || 'Hospital Administrator',
         adminApprovedDate: ts.adminSignature?.date || ts.updatedAt || null,
@@ -8855,28 +8957,63 @@ router.post('/finance/payment-schedules', async (req: Request, res: Response) =>
       return res.status(400).json({ success: false, message: 'Month, year, and at least one approved timesheet staff row are required.' });
     }
 
+    // Duplicate-Payment Prevention + Authoritative Server-Side Salary/Adjustments Enforcement
+    const existingSchedules = (await prisma.$queryRawUnsafe(
+      `SELECT schedule_ref, items FROM finance_payment_schedules ORDER BY created_at DESC LIMIT 100`
+    ).catch(() => [])) as any[];
+    const alreadyScheduledIds = new Set<string>();
+    for (const sch of existingSchedules) {
+      if (Array.isArray(sch.items)) {
+        for (const it of sch.items) {
+          if (it?.timesheetId) alreadyScheduledIds.add(String(it.timesheetId));
+        }
+      }
+    }
+
+    const duplicates = items.filter((it: any) => it?.timesheetId && alreadyScheduledIds.has(String(it.timesheetId)));
+    if (duplicates.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `Duplicate payment blocked: ${duplicates.map((d: any) => d.name || d.empId).join(', ')} already included in a prepared payment schedule.`,
+      });
+    }
+
+    const meta = loadEmployeeMetadata();
     const sanitizedItems = items.map((it: any) => {
-      const baseSalary = Math.max(0, Number(it.baseSalary || 0));
-      const allowances = Math.max(0, Number(it.allowances || 0));
-      const deductions = Math.max(0, Number(it.deductions || 0));
+      const ts = timesheets.find((t: any) => t.id === it.timesheetId);
+      const resolvedCode = ts?.staffCode || it.empId || ts?.empId || '';
+      const empMeta = meta[resolvedCode] || meta[ts?.empId] || {};
+      const excludeFromPayroll = Boolean(empMeta.excludeFromPayroll);
+      // Authoritative Base Salary from Staff Management (never overridable by Finance)
+      const baseSalary = excludeFromPayroll ? 0 : Math.max(0, Number(empMeta.baseSalary ?? it.baseSalary ?? 0));
+      // Authoritative Additions & Deductions from Hospital Administrator's approved timesheet
+      const adjList = Array.isArray(ts?.adminAdjustments) ? ts.adminAdjustments : [];
+      const allowances = excludeFromPayroll
+        ? 0
+        : Math.max(0, Number(ts?.adminAdditionsTotal ?? adjList.filter((a: any) => a.type === 'ADDITION').reduce((s: number, a: any) => s + Number(a.amount || 0), 0)));
+      const deductions = excludeFromPayroll
+        ? 0
+        : Math.max(0, Number(ts?.adminDeductionsTotal ?? adjList.filter((a: any) => a.type === 'DEDUCTION').reduce((s: number, a: any) => s + Number(a.amount || 0), 0)));
       const gross = baseSalary + allowances;
       const netPay = Math.max(0, gross - deductions);
       return {
         timesheetId: it.timesheetId || '',
-        empId: it.empId || '',
-        name: it.name || 'Staff',
-        department: it.department || '',
-        designation: it.designation || '',
-        bankName: it.bankName || '',
-        accountNo: it.accountNo || '',
-        hoursWorked: Number(it.hoursWorked || 0),
-        compliancePercentage: Number(it.compliancePercentage || 0),
+        empId: resolvedCode,
+        name: ts?.name || it.name || 'Staff',
+        department: ts?.department || empMeta.department || it.department || '',
+        designation: ts?.designation || empMeta.designation || it.designation || '',
+        bankName: empMeta.bankName || it.bankName || '',
+        accountNo: empMeta.accountNo || it.accountNo || '',
+        hoursWorked: Number(ts?.hoursWorked ?? it.hoursWorked ?? 0),
+        expectedHours: Number(ts?.expectedHours ?? it.expectedHours ?? 0),
+        compliancePercentage: Number(ts?.compliancePercentage ?? it.compliancePercentage ?? 0),
         baseSalary,
         allowances,
         deductions,
+        adminAdjustments: adjList,
         gross,
         netPay,
-        adminApprovedBy: it.adminApprovedBy || 'Hospital Administrator',
+        adminApprovedBy: ts?.adminSignature?.name || it.adminApprovedBy || 'Hospital Administrator',
       };
     });
 

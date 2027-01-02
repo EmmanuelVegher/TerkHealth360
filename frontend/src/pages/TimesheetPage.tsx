@@ -369,6 +369,7 @@ export default function TimesheetPage() {
     reason: '',
   });
   const [adminAdjSaving, setAdminAdjSaving] = useState(false);
+  const [bulkApprovingAdmin, setBulkApprovingAdmin] = useState(false);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [selectedReviewTs, setSelectedReviewTs] = useState<any | null>(null);
   const [reviewTargetAdmin, setReviewTargetAdmin] = useState<string>('');
@@ -2135,6 +2136,13 @@ export default function TimesheetPage() {
         signatureData: sigData,
         isBishop,
         ...(adjustments !== undefined ? { adminAdjustments: adjustments } : {}),
+        ...(adminAdjTargetTs?.id === tsId && adminAdjTargetTs?._liveHoursWorked !== undefined
+          ? {
+              hoursWorked: adminAdjTargetTs._liveHoursWorked,
+              expectedHours: adminAdjTargetTs._liveExpectedHours,
+              compliancePercentage: adminAdjTargetTs._liveCompliance,
+            }
+          : {}),
         comments: `Executive Seal Affixed and Authorized by ${effectiveAdmin}. Ready for Finance Salary Payment Schedule.`
       });
       if (activeTimesheet?.id === tsId) {
@@ -4470,8 +4478,46 @@ export default function TimesheetPage() {
               </Typography>
             </Box>
             
-            {/* Status Filter Chips */}
-            <Stack direction="row" spacing={1} flexWrap="wrap">
+            {/* Status Filter Chips + Bulk Approve All for Hospital Administrator */}
+            <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center" useFlexGap>
+              {isSuperAdminOrBishop && reviewableTimesheets.filter(t => t.status === 'PENDING_ADMIN_APPROVAL').length > 0 && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="success"
+                  disabled={bulkApprovingAdmin}
+                  startIcon={<Shield fontSize="small" />}
+                  onClick={async () => {
+                    if (!savedSignature?.signatureData) {
+                      enqueueSnackbar('Please configure your digital signature in "My Profile & Digital Signature" first.', { variant: 'error' });
+                      setActiveTab(3);
+                      return;
+                    }
+                    const pendingIds = reviewableTimesheets.filter(t => t.status === 'PENDING_ADMIN_APPROVAL').map(t => t.id);
+                    if (!window.confirm(`Approve & seal all ${pendingIds.length} pending timesheet(s) and send them to Finance → Salary Payment Schedule?`)) return;
+                    setBulkApprovingAdmin(true);
+                    try {
+                      const effectiveAdmin = selectedAdmin || currentUserName;
+                      const res = await api.post('/hr/timesheets/admin-approve-all', {
+                        adminName: effectiveAdmin,
+                        signatureData: savedSignature.signatureData,
+                        timesheetIds: pendingIds,
+                      });
+                      enqueueSnackbar(res.data?.message || `Approved ${pendingIds.length} timesheet(s)!`, { variant: 'success' });
+                      fetchTimesheets();
+                    } catch (err: any) {
+                      enqueueSnackbar(err?.response?.data?.message || 'Failed to approve all pending timesheets.', { variant: 'error' });
+                    } finally {
+                      setBulkApprovingAdmin(false);
+                    }
+                  }}
+                  sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2, px: 2 }}
+                >
+                  {bulkApprovingAdmin
+                    ? 'Approving All...'
+                    : `Approve All Pending (${reviewableTimesheets.filter(t => t.status === 'PENDING_ADMIN_APPROVAL').length})`}
+                </Button>
+              )}
               {[
                 { key: 'ALL', label: 'All Submissions', count: reviewableTimesheets.length },
                 { key: 'SUBMITTED', label: 'Pending Supervisor', count: reviewableTimesheets.filter(t => t.status === 'SUBMITTED').length, color: 'info' },
@@ -4729,7 +4775,17 @@ export default function TimesheetPage() {
                               size="small"
                               variant="contained"
                               startIcon={<Shield sx={{ fontSize: '14px !important' }} />}
-                              onClick={() => handleOpenAdminAdjustmentsModal(ts, 'SEAL_AND_APPROVE')}
+                              onClick={() =>
+                                handleOpenAdminAdjustmentsModal(
+                                  {
+                                    ...ts,
+                                    _liveHoursWorked: liveHoursWorked,
+                                    _liveExpectedHours: liveExpectedHours,
+                                    _liveCompliance: liveCompliance,
+                                  },
+                                  'SEAL_AND_APPROVE'
+                                )
+                              }
                               sx={{
                                 width: '100%',
                                 bgcolor: '#047857',
@@ -7705,6 +7761,13 @@ export default function TimesheetPage() {
             const totalAdd = adminAdjItems.filter((i) => i.type === 'ADDITION').reduce((s, i) => s + Number(i.amount || 0), 0);
             const totalDed = adminAdjItems.filter((i) => i.type === 'DEDUCTION').reduce((s, i) => s + Number(i.amount || 0), 0);
             const netPayable = Math.max(0, baseSalary + totalAdd - totalDed);
+            const workedH = Number(adminAdjTargetTs?._liveHoursWorked ?? adminAdjTargetTs?.hoursWorked ?? 0);
+            const expectedH = Number(adminAdjTargetTs?._liveExpectedHours ?? adminAdjTargetTs?.expectedHours ?? 0);
+            const compliancePct = expectedH > 0 ? Math.min(100, Math.round((workedH / expectedH) * 100)) : Number(adminAdjTargetTs?.compliancePercentage ?? 100);
+            const shortfallHours = Math.max(0, Math.round((expectedH - workedH) * 10) / 10);
+            const suggestedShortfallDed = expectedH > 0 && shortfallHours > 0 && baseSalary > 0
+              ? Math.round(baseSalary * (shortfallHours / expectedH))
+              : 0;
 
             return (
               <>
@@ -7713,6 +7776,37 @@ export default function TimesheetPage() {
                     ? 'Optionally record any Additions (+) or Deductions (−) before signing. Once approved, this staff member and their Net Payable automatically flow into Finance Management → Salary Payment Schedule.'
                     : 'Add or update Additions (+) / Deductions (−) before Finance marks this month’s Salary Payment Schedule as PAID. Changes sync automatically.'}
                 </Alert>
+
+                {suggestedShortfallDed > 0 && (
+                  <Alert
+                    severity="warning"
+                    sx={{ mb: 2, borderRadius: 2, alignItems: 'center' }}
+                    action={
+                      <Button
+                        size="small"
+                        variant="contained"
+                        color="warning"
+                        onClick={() => {
+                          setAdminAdjItems((prev) => [
+                            ...prev.filter((x) => x.label !== 'Short-Hours Proration Deduction'),
+                            {
+                              id: `ADJ-SHORT-${Date.now()}`,
+                              type: 'DEDUCTION',
+                              label: 'Short-Hours Proration Deduction',
+                              amount: suggestedShortfallDed,
+                              reason: `Worked ${workedH.toFixed(1)}h of ${expectedH.toFixed(1)}h (${compliancePct}% compliance; shortfall ${shortfallHours.toFixed(1)}h)`,
+                            },
+                          ]);
+                        }}
+                        sx={{ fontWeight: 800, textTransform: 'none', whiteSpace: 'nowrap' }}
+                      >
+                        Apply −₦{suggestedShortfallDed.toLocaleString()}
+                      </Button>
+                    }
+                  >
+                    <strong>Short-Hours Notice:</strong> Worked <strong>{workedH.toFixed(1)}h / {expectedH.toFixed(1)}h</strong> ({compliancePct}% compliance, shortfall {shortfallHours.toFixed(1)}h). Suggested proration deduction: <strong>₦{suggestedShortfallDed.toLocaleString()}</strong>.
+                  </Alert>
+                )}
 
                 <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
                   <Grid item xs={6} sm={3}>
