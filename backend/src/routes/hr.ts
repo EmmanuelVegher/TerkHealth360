@@ -3578,6 +3578,7 @@ router.post('/attendance/clock-out', async (req: Request, res: Response) => {
     }
 
     persistAttendanceLogs();
+    reconcileSubmittedTimesheetOnClockOut(todayLog);
 
     res.json({ 
       success: true, 
@@ -5600,7 +5601,7 @@ router.patch(['/leave/:id/approve', '/leaves/:id/approve', '/leave/requests/:id/
     timesheets.forEach(ts => {
       if (ts.empId === request.empId || (request.empId === 'EMP-006' && ts.empId === 'EMP-006')) {
         const isCashier = ts.designation?.toLowerCase().includes('cashier') || ts.projectName?.includes('Revenue');
-        ts.grid = generateMonthlyTimesheetGrid(ts.month || 'September', Number(ts.year) || 2026, ts.projectName, [1], isCashier ? 'cashier' : 'clinical', ts.empId);
+        ts.grid = generateMonthlyTimesheetGrid(ts.month || 'September', Number(ts.year) || 2026, ts.projectName, [], isCashier ? 'cashier' : 'clinical', ts.empId);
         ts.hoursWorked = ts.grid.totalHoursWorked;
         ts.expectedHours = ts.grid.totalExpectedHours;
         ts.compliancePercentage = ts.grid.compliancePercentage;
@@ -5678,68 +5679,9 @@ router.delete(['/leave/:id', '/leaves/:id', '/leave/requests/:id'], async (req: 
 // §19.8 - GAZETTED & PUBLIC HOLIDAYS STORE & API
 // ─────────────────────────────────────────────────────────────────────────────
 
-export let publicHolidays: any[] = [
-  {
-    id: 'HOL-001',
-    title: 'National Independence Day',
-    date: '2026-10-01',
-    scope: 'ALL_STAFF', // 'ALL_STAFF' | 'DEPARTMENT' | 'CUSTOM_STAFF'
-    targetDepartment: null,
-    targetStaffIds: [],
-    notes: 'Official Federal Public Holiday (100% Timesheet Credit)',
-    createdBy: 'Hospital Admin'
-  },
-  {
-    id: 'HOL-002',
-    title: 'Christmas Day',
-    date: '2026-12-25',
-    scope: 'ALL_STAFF',
-    targetDepartment: null,
-    targetStaffIds: [],
-    notes: 'Christmas Celebration Gazetted Holiday',
-    createdBy: 'Hospital Admin'
-  },
-  {
-    id: 'HOL-003',
-    title: 'Boxing Day',
-    date: '2026-12-26',
-    scope: 'ALL_STAFF',
-    targetDepartment: null,
-    targetStaffIds: [],
-    notes: 'Boxing Day Gazetted Holiday',
-    createdBy: 'Hospital Admin'
-  },
-  {
-    id: 'HOL-004',
-    title: 'New Year Day',
-    date: '2027-01-01',
-    scope: 'ALL_STAFF',
-    targetDepartment: null,
-    targetStaffIds: [],
-    notes: 'New Year Federal Public Holiday',
-    createdBy: 'Hospital Admin'
-  },
-  {
-    id: 'HOL-005',
-    title: 'Workers Day (May Day)',
-    date: '2026-05-01',
-    scope: 'ALL_STAFF',
-    targetDepartment: null,
-    targetStaffIds: [],
-    notes: 'International Workers Day',
-    createdBy: 'Hospital Admin'
-  },
-  {
-    id: 'HOL-006',
-    title: 'Democracy Day',
-    date: '2026-06-12',
-    scope: 'ALL_STAFF',
-    targetDepartment: null,
-    targetStaffIds: [],
-    notes: 'National Democracy Day',
-    createdBy: 'Hospital Admin'
-  }
-];
+// Hospital runs a 24/7 shift system — do NOT seed default public holidays automatically.
+// Holidays only appear on timesheets if explicitly configured by Hospital Admin or approved via Leave Management.
+export let publicHolidays: any[] = [];
 
 router.get('/holidays', (req: Request, res: Response) => {
   res.json({ success: true, data: publicHolidays, total: publicHolidays.length });
@@ -5927,11 +5869,19 @@ export function generateMonthlyTimesheetGrid(
     'July', 'August', 'September', 'October', 'November', 'December'
   ];
   const monthIdx = monthNames.indexOf(monthName) >= 0 ? monthNames.indexOf(monthName) : 8;
-  const totalDays = new Date(year, monthIdx + 1, 0).getDate();
-  
-  // Current active date in hospital timeline is September 14, 2026
-  const isCurrentMonth = monthName === 'September' && year === 2026;
-  const currentDayOfMonth = isCurrentMonth ? 14 : (year < 2026 || (year === 2026 && monthIdx < 8) ? 31 : 0);
+
+  // Hospital Payroll Cut-Off Cycle: 26th of previous month -> 25th of selected month (payday = 26th)
+  const periodStartDate = new Date(year, monthIdx - 1, 26);
+  const periodEndDate = new Date(year, monthIdx, 25);
+  const cycleDates: Date[] = [];
+  for (let cur = new Date(periodStartDate); cur <= periodEndDate; cur.setDate(cur.getDate() + 1)) {
+    cycleDates.push(new Date(cur));
+  }
+  const totalDays = cycleDates.length;
+  const fmtPeriod = (dt: Date) => dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const payPeriodLabel = `${fmtPeriod(periodStartDate)} – ${fmtPeriod(periodEndDate)}`;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const currentDayOfMonth = new Date().getDate();
 
   const emp = employees.find(e => e.id === empId);
   const empDept = emp?.department || 'Revenue & Billing';
@@ -5960,12 +5910,13 @@ export function generateMonthlyTimesheetGrid(
   let totalActualTrainingHours = 0;
   let totalOffDutyDays = 0;
 
-  for (let d = 1; d <= totalDays; d++) {
-    const dateObj = new Date(year, monthIdx, d);
+  for (const dateObj of cycleDates) {
+    const d = dateObj.getDate();
     const dayOfWeekIdx = dateObj.getDay(); // 0 = Sun, 1 = Mon, ... 6 = Sat
     const isSunday = dayOfWeekIdx === 0;
     const isSaturday = dayOfWeekIdx === 6;
-    const dateStr = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const dateStr = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const monthShort = dateObj.toLocaleDateString('en-US', { month: 'short' });
 
     // Dynamic Public Holiday Check (respects scope: ALL_STAFF, DEPARTMENT, CUSTOM_STAFF)
     const matchingHoliday = publicHolidays.find(h => {
@@ -5991,9 +5942,9 @@ export function generateMonthlyTimesheetGrid(
       return dateStr >= l.startDate && dateStr <= l.endDate;
     });
 
-    const isPastOrToday = d <= currentDayOfMonth;
-    const isToday = isCurrentMonth && d === 14;
-    const isFuture = d > currentDayOfMonth;
+    const isPastOrToday = dateStr <= todayIso;
+    const isToday = dateStr === todayIso;
+    const isFuture = dateStr > todayIso;
 
     const isConfiguredShiftDay = configuredDays.includes(d);
 
@@ -6138,6 +6089,7 @@ export function generateMonthlyTimesheetGrid(
 
     days.push({
       day: d,
+      monthShort,
       date: dateStr,
       dayOfWeek: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dayOfWeekIdx],
       isWeekend: isSunday,
@@ -6184,6 +6136,9 @@ export function generateMonthlyTimesheetGrid(
 
   return {
     totalDays,
+    payPeriodLabel,
+    periodStart: periodStartDate.toISOString().slice(0, 10),
+    periodEnd: periodEndDate.toISOString().slice(0, 10),
     currentDayOfMonth,
     totalScheduledShifts,
     scheduledShiftsToDate,
@@ -6215,13 +6170,161 @@ const TS_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July
 function getTimesheetPeriodBounds(monthName?: string, yearVal?: string | number) {
   const mIdx = Math.max(0, TS_MONTHS.findIndex(m => m.toLowerCase() === String(monthName || '').toLowerCase()));
   const yNum = Number(yearVal) || new Date().getFullYear();
-  const start = new Date(yNum, mIdx, 1, 0, 0, 0, 0);
-  const end = new Date(yNum, mIdx + 1, 0, 23, 59, 59, 999);
+  // 26th of previous month -> 25th of current month payroll cut-off cycle
+  const start = new Date(yNum, mIdx - 1, 26, 0, 0, 0, 0);
+  const end = new Date(yNum, mIdx, 25, 23, 59, 59, 999);
   return { start, end };
 }
 
-router.get('/timesheets', (req: Request, res: Response) => {
+// Enforce strict daily hours cap (actualProjectHours <= expectedHours) on any saved timesheet grid
+function enforceTimesheetDailyHoursCap(grid: any): any {
+  if (!grid || !Array.isArray(grid.days)) return grid;
+  let totalProject = 0;
+  let totalExpected = 0;
+  let totalHoliday = 0;
+  let totalAnnual = 0;
+  let totalSick = 0;
+  let totalMaternity = 0;
+  let totalPaternity = 0;
+  let totalCasual = 0;
+  let totalCompassionate = 0;
+  let totalStudy = 0;
+  let totalTraining = 0;
+
+  const cappedDays = grid.days.map((d: any) => {
+    const exp = Math.min(24, Math.max(0, Number(d.expectedHours || 0)));
+    const rawActual = Math.max(0, Number(d.actualProjectHours ?? d.projectHours ?? 0));
+    const cappedActual = exp > 0 ? Math.min(rawActual, exp) : Math.min(rawActual, 24);
+    const roundedActual = Math.round(cappedActual * 10) / 10;
+
+    const hol = Number(d.holiday || 0);
+    const ann = Number(d.annualLeave || 0);
+    const sick = Number(d.sickLeave || 0);
+    const mat = Number(d.maternityLeave ?? d.maternity ?? 0);
+    const pat = Number(d.paternityLeave || 0);
+    const cas = Number(d.casualLeave || 0);
+    const comp = Number(d.compassionateLeave || 0);
+    const study = Number(d.studyLeave || 0);
+    const train = Number(d.training || 0);
+
+    totalExpected += exp;
+    totalProject += roundedActual;
+    totalHoliday += hol;
+    totalAnnual += ann;
+    totalSick += sick;
+    totalMaternity += mat;
+    totalPaternity += pat;
+    totalCasual += cas;
+    totalCompassionate += comp;
+    totalStudy += study;
+    totalTraining += train;
+
+    return {
+      ...d,
+      expectedHours: exp,
+      rawWorkedHours: d.rawWorkedHours ?? rawActual,
+      actualProjectHours: roundedActual,
+      projectHours: roundedActual,
+      totalDaily: Math.round((roundedActual + hol + ann + sick + mat + pat + cas + comp + study + train) * 10) / 10,
+    };
+  });
+
+  const totalWorked = Math.round((totalProject + totalHoliday + totalAnnual + totalSick + totalMaternity + totalPaternity + totalCasual + totalCompassionate + totalStudy + totalTraining) * 10) / 10;
+  const roundedExpected = Math.round(totalExpected * 10) / 10;
+  return {
+    ...grid,
+    days: cappedDays,
+    expectedShiftHours: roundedExpected,
+    totalExpectedHours: roundedExpected,
+    totalProjectHours: Math.round(totalProject * 10) / 10,
+    totalHoursWorked: totalWorked,
+  };
+}
+
+// Option A Auto-Reconciliation: When a staff member clocks out (especially after submitting early on the 25th cut-off day),
+// reconcile any unsealed timesheet containing that date so early clock-outs adjust down to actual hours (capped to shift hours).
+function reconcileSubmittedTimesheetOnClockOut(attLog: any): void {
+  if (!attLog || !attLog.date) return;
+  let actualDecimal = 0;
+  if (attLog.clockInIso && attLog.clockOutIso) {
+    const tIn = new Date(attLog.clockInIso).getTime();
+    const tOut = new Date(attLog.clockOutIso).getTime();
+    if (!isNaN(tIn) && !isNaN(tOut) && tOut > tIn) {
+      actualDecimal = Math.min(24, Math.round(((tOut - tIn) / 3600000) * 10) / 10);
+    }
+  } else if (typeof attLog.hours === 'string') {
+    const hm = attLog.hours.match(/(\d+)\s*h(?:\s*(\d+)\s*m)?/i);
+    if (hm) {
+      actualDecimal = Math.min(24, Math.round((parseInt(hm[1], 10) + (parseInt(hm[2] || '0', 10) / 60)) * 10) / 10);
+    }
+  }
+
+  const logEmpId = String(attLog.empId || '').toLowerCase();
+  const logUserId = String(attLog.userId || '').toLowerCase();
+  const logName = String(attLog.name || '').trim().toLowerCase();
+  let changed = false;
+
+  for (const ts of timesheets) {
+    if (String(ts.status || '').toUpperCase() === 'APPROVED') continue;
+    if (!ts.grid || !Array.isArray(ts.grid.days)) continue;
+
+    const tsEmpId = String(ts.empId || '').toLowerCase();
+    const tsStaffCode = String(ts.staffCode || '').toLowerCase();
+    const tsName = String(ts.name || '').trim().toLowerCase();
+    const isMatch =
+      (logEmpId && (logEmpId === tsEmpId || logEmpId === tsStaffCode)) ||
+      (logUserId && (logUserId === tsEmpId || logUserId === tsStaffCode)) ||
+      (logName && tsName && logName === tsName);
+    if (!isMatch) continue;
+
+    const dayEntry = ts.grid.days.find((d: any) => d.date === attLog.date);
+    if (!dayEntry) continue;
+
+    const exp = Math.max(0, Number(dayEntry.expectedHours || 0));
+    const reconciled = exp > 0 ? Math.min(actualDecimal, exp) : Math.min(actualDecimal, 24);
+    dayEntry.actualProjectHours = Math.round(reconciled * 10) / 10;
+    dayEntry.projectHours = dayEntry.actualProjectHours;
+    dayEntry.rawWorkedHours = actualDecimal;
+    dayEntry.clockOut = attLog.clockOut || dayEntry.clockOut;
+    dayEntry.shiftStatus = 'CLOSED_HANDOVER';
+    dayEntry.isCompletedShift = true;
+
+    ts.grid = enforceTimesheetDailyHoursCap(ts.grid);
+    ts.hoursWorked = ts.grid.totalHoursWorked;
+    ts.expectedHours = ts.grid.expectedShiftHours || ts.grid.totalExpectedHours;
+    ts.compliancePercentage = ts.expectedHours > 0
+      ? Math.min(100, Math.round((ts.hoursWorked / ts.expectedHours) * 100))
+      : 0;
+    changed = true;
+  }
+
+  if (changed) {
+    persistTimesheets();
+  }
+}
+
+router.get('/timesheets', async (req: Request, res: Response) => {
+  const liveStaff = await getLiveEmployeesList().catch(() => employees);
+  const byId = new Map<string, any>();
+  const byUserId = new Map<string, any>();
+  const byName = new Map<string, any>();
+  for (const e of liveStaff) {
+    if (e.id) byId.set(String(e.id).toLowerCase(), e);
+    if (e.userId) byUserId.set(String(e.userId).toLowerCase(), e);
+    const full = `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase();
+    if (full) byName.set(full, e);
+  }
+
   timesheets.forEach(ts => {
+    const matchedEmp =
+      (ts.empId && (byId.get(String(ts.empId).toLowerCase()) || byUserId.get(String(ts.empId).toLowerCase()))) ||
+      (ts.name && byName.get(String(ts.name).trim().toLowerCase()));
+    if (matchedEmp) {
+      ts.staffCode = matchedEmp.id;
+      if (matchedEmp.department) ts.department = matchedEmp.department;
+      if (matchedEmp.designation || matchedEmp.role) ts.designation = matchedEmp.designation || matchedEmp.role;
+    }
+
     const isFrozen = Boolean(ts.grid?.frozenSnapshot) || (
       ['SUBMITTED', 'PENDING_ADMIN_APPROVAL', 'APPROVED'].includes(String(ts.status || '').toUpperCase()) &&
       Array.isArray(ts.grid?.days) &&
@@ -6229,10 +6332,15 @@ router.get('/timesheets', (req: Request, res: Response) => {
     );
     if (!isFrozen) {
       const isCashier = ts.designation?.toLowerCase().includes('cashier') || ts.projectName?.includes('Revenue');
-      ts.grid = generateMonthlyTimesheetGrid(ts.month || 'September', Number(ts.year) || 2026, ts.projectName, [1], isCashier ? 'cashier' : 'clinical', ts.empId);
+      ts.grid = generateMonthlyTimesheetGrid(ts.month || 'September', Number(ts.year) || 2026, ts.projectName, [], isCashier ? 'cashier' : 'clinical', ts.empId);
+    }
+    if (ts.grid) {
+      ts.grid = enforceTimesheetDailyHoursCap(ts.grid);
       ts.hoursWorked = ts.grid.totalHoursWorked;
       ts.expectedHours = ts.grid.expectedShiftHours || ts.grid.totalExpectedHours;
-      ts.compliancePercentage = ts.grid.compliancePercentage;
+      ts.compliancePercentage = ts.expectedHours > 0
+        ? Math.min(100, Math.round((ts.hoursWorked / ts.expectedHours) * 100))
+        : 0;
     }
   });
   res.json({ success: true, data: timesheets, total: timesheets.length });

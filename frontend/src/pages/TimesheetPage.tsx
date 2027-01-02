@@ -743,7 +743,7 @@ export default function TimesheetPage() {
         const tIn = new Date(att.clockInIso).getTime();
         const tOut = new Date(att.clockOutIso).getTime();
         if (!isNaN(tIn) && !isNaN(tOut) && tOut > tIn) {
-          return Math.round(((tOut - tIn) / 3600000) * 10) / 10;
+          return Math.min(24, Math.round(((tOut - tIn) / 3600000) * 10) / 10);
         }
       }
       if (att.clockInIso && (!att.clockOut || att.clockOut === '—')) {
@@ -755,11 +755,22 @@ export default function TimesheetPage() {
       if (att.hours && typeof att.hours === 'string') {
         const hm = att.hours.match(/(\d+)\s*h(?:\s*(\d+)\s*m)?/i);
         if (hm) {
-          return Math.round((parseInt(hm[1], 10) + (parseInt(hm[2] || '0', 10) / 60)) * 10) / 10;
+          return Math.min(24, Math.round((parseInt(hm[1], 10) + (parseInt(hm[2] || '0', 10) / 60)) * 10) / 10);
         }
       }
       return 0;
     };
+
+    // Hospital Payroll Cut-Off Cycle: 26th of previous month -> 25th of selected month (payday = 26th)
+    const periodStartDate = new Date(year, monthIdx - 1, 26);
+    const periodEndDate = new Date(year, monthIdx, 25);
+    const cycleDates: Date[] = [];
+    for (let cur = new Date(periodStartDate); cur <= periodEndDate; cur.setDate(cur.getDate() + 1)) {
+      cycleDates.push(new Date(cur));
+    }
+    const fmtPeriod = (dt: Date) => dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    const payPeriodLabel = `${fmtPeriod(periodStartDate)} – ${fmtPeriod(periodEndDate)}`;
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
     const shiftHours = 8;
     const shiftStart = '07:00';
@@ -802,12 +813,13 @@ export default function TimesheetPage() {
       clockOut: string;
     }> = [];
 
-    for (let d = 1; d <= totalDays; d++) {
-      const dateObj = new Date(year, monthIdx, d);
+    for (const dateObj of cycleDates) {
+      const d = dateObj.getDate();
       const dayOfWeekIdx = dateObj.getDay();
       const isSunday = dayOfWeekIdx === 0;
       const isSaturday = dayOfWeekIdx === 6;
-      const dateStr = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const dateStr = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const monthShort = dateObj.toLocaleDateString('en-US', { month: 'short' });
 
       const matchingHoliday = holidaysList.find((h: any) => {
         if (h.date !== dateStr) return false;
@@ -908,9 +920,9 @@ export default function TimesheetPage() {
 
       const isHoliday = !!matchingHoliday;
       const isLeave = !!matchingLeave;
-      const isPastOrToday = d <= currentDayOfMonth;
-      const isToday = isCurrentMonth && d === now.getDate();
-      const isFuture = d > currentDayOfMonth;
+      const isPastOrToday = dateStr <= todayIso;
+      const isToday = dateStr === todayIso;
+      const isFuture = dateStr > todayIso;
 
       let expectedH = 0;
       let actualProjH = 0;
@@ -951,11 +963,11 @@ export default function TimesheetPage() {
         shiftStatus = 'HOLIDAY_CREDIT';
 
         // Option 1 (Dual Credit): If staff actually clocked in and worked on this Public Holiday,
-        // record their real worked hours under Actual Worked AND preserve their 8.0h statutory Holiday/Comp entitlement.
+        // record their real worked hours (capped at expected shift hours) AND preserve their statutory Holiday/Comp entitlement.
         if (primaryAtt) {
           workedOnHoliday = true;
-          const worked = dayAttendanceLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0);
-          actualProjH = Math.round(worked * 10) / 10;
+          const rawWorked = Math.round(dayAttendanceLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0) * 10) / 10;
+          actualProjH = Math.min(rawWorked, expectedH || shiftHours);
           totalActualProjectHours = Math.round((totalActualProjectHours + actualProjH) * 10) / 10;
           const closedLogs = dayAttendanceLogs.filter((a: any) => a.clockOut && a.clockOut !== '—');
           const activeLog = dayAttendanceLogs.find((a: any) => !a.clockOut || a.clockOut === '—');
@@ -1006,25 +1018,37 @@ export default function TimesheetPage() {
         shiftTime = matchingShift ? `${sStart} – ${sEnd}` : (primaryAtt?.shift || 'Logged Shift');
 
         if (primaryAtt) {
-          const worked = dayAttendanceLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0);
-          actualProjH = Math.round(worked * 10) / 10;
-          totalActualProjectHours = Math.round((totalActualProjectHours + actualProjH) * 10) / 10;
           const closedLogs = dayAttendanceLogs.filter((a: any) => a.clockOut && a.clockOut !== '—');
           const activeLog = dayAttendanceLogs.find((a: any) => !a.clockOut || a.clockOut === '—');
+          const rawWorked = Math.round(dayAttendanceLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0) * 10) / 10;
+          const is25thActiveCutoff = d === 25 && isToday && Boolean(activeLog) && closedLogs.length === 0 && expectedH > 0;
+
+          // Option A (25th Cut-Off Provisional Credit + Strict Daily Hours Cap):
+          // - On the 25th cut-off day, if the staff member is biometrically clocked in (active shift) and submits
+          //   before shift end for 26th payroll processing, provisionally credit their full assigned shift hours
+          //   (automatically reconciled down if they clock out early).
+          // - Otherwise strictly cap worked hours to expectedH: min(actual, expected).
+          actualProjH = is25thActiveCutoff
+            ? expectedH
+            : (expectedH > 0 ? Math.min(rawWorked, expectedH) : Math.min(rawWorked, 24));
+          totalActualProjectHours = Math.round((totalActualProjectHours + actualProjH) * 10) / 10;
+
           if (closedLogs.length > 0 && activeLog) {
             clockIn = closedLogs[0].clockIn || primaryAtt.clockIn || '—';
             clockOut = `${closedLogs[0].clockOut} (+${activeLog.clockIn})`;
           } else {
             clockIn = primaryAtt.clockIn || '—';
-            clockOut = (primaryAtt.clockOut && primaryAtt.clockOut !== '—') ? primaryAtt.clockOut : 'Active';
+            clockOut = (primaryAtt.clockOut && primaryAtt.clockOut !== '—') ? primaryAtt.clockOut : (is25thActiveCutoff ? 'Active (25th Cut-Off)' : 'Active');
           }
-          handoverTo = dayAttendanceLogs.map((a: any) => a.notes).filter(Boolean).join(' | ') || 'Biometric Shift Logged';
+          handoverTo = is25thActiveCutoff
+            ? 'Active Shift (25th Cut-Off Provisional Credit — auto-reconciles on clock-out)'
+            : (dayAttendanceLogs.map((a: any) => a.notes).filter(Boolean).join(' | ') || 'Biometric Shift Logged');
           handoverMemoId = primaryAtt.id || '—';
           const hasClosed = closedLogs.length > 0;
-          isCompleted = hasClosed;
+          isCompleted = hasClosed || is25thActiveCutoff;
           scheduledShiftsToDate++;
-          if (hasClosed) completedShiftsToDate++;
-          shiftStatus = hasClosed ? 'CLOSED_HANDOVER' : 'ACTIVE_SHIFT';
+          if (hasClosed || is25thActiveCutoff) completedShiftsToDate++;
+          shiftStatus = hasClosed ? 'CLOSED_HANDOVER' : (is25thActiveCutoff ? 'ACTIVE_CUTOFF_CREDIT' : 'ACTIVE_SHIFT');
         } else if (isPastOrToday) {
           scheduledShiftsToDate++;
           actualProjH = 0;
@@ -1048,6 +1072,7 @@ export default function TimesheetPage() {
 
       days.push({
         day: d,
+        monthShort,
         date: dateStr,
         dayOfWeek: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dayOfWeekIdx],
         isWeekend: isSunday,
@@ -1098,7 +1123,10 @@ export default function TimesheetPage() {
     const compliancePercentage = scheduledShiftsToDate > 0 ? Math.min(100, Math.round((completedShiftsToDate / scheduledShiftsToDate) * 100)) : 0;
 
     return {
-      totalDays,
+      totalDays: cycleDates.length,
+      payPeriodLabel,
+      periodStart: periodStartDate.toISOString().slice(0, 10),
+      periodEnd: periodEndDate.toISOString().slice(0, 10),
       currentDayOfMonth,
       totalScheduledShifts,
       scheduledShiftsToDate,
@@ -3161,15 +3189,21 @@ export default function TimesheetPage() {
                       </Select>
                     </TableCell>
 
-                    {currentGrid.days.map((d: any) => (
+                    {currentGrid.days.map((d: any, idx: number) => (
                       <TableCell
-                        key={`daynum-${d.day}`}
+                        key={`daynum-${d.date || idx}`}
                         sx={{
                           fontWeight: 800,
+                          lineHeight: 1.15,
                           bgcolor: d.isWeekend ? `${COLORS.weekendDark} !important` : '#f8fafc',
                           color: d.isWeekend ? '#ffffff !important' : '#1e293b'
                         }}
                       >
+                        {(idx === 0 || d.day === 1) && d.monthShort ? (
+                          <Typography component="div" sx={{ fontSize: '8px', opacity: 0.75, fontWeight: 700, lineHeight: 1 }}>
+                            {d.monthShort}
+                          </Typography>
+                        ) : null}
                         {d.day}
                       </TableCell>
                     ))}
@@ -4434,35 +4468,81 @@ export default function TimesheetPage() {
                 ) : (
                   reviewableTimesheets
                     .filter(ts => reviewFilter === 'ALL' || ts.status === reviewFilter)
-                    .map((ts) => (
+                    .map((ts) => {
+                      const matchedEmp = employees.find((e: any) =>
+                        (ts.staffCode && String(e.id).toLowerCase() === String(ts.staffCode).toLowerCase()) ||
+                        (ts.empId && (String(e.id).toLowerCase() === String(ts.empId).toLowerCase() || String(e.userId || '').toLowerCase() === String(ts.empId).toLowerCase())) ||
+                        (ts.name && `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase() === String(ts.name).trim().toLowerCase())
+                      );
+                      const displayDept = matchedEmp?.department || ts.department || 'General';
+                      const displayDesig = matchedEmp?.designation || matchedEmp?.role || ts.designation || 'Staff';
+                      const displayStaffId = matchedEmp?.id || ts.staffCode || ts.empId;
+
+                      const hasValid26thFrozen = Boolean(
+                        ts.grid &&
+                        Array.isArray(ts.grid.days) &&
+                        ts.grid.days.length > 0 &&
+                        ts.grid.days[0]?.day === 26 &&
+                        (ts.grid.frozenSnapshot || ts.archived || ts.status === 'APPROVED')
+                      );
+                      const isCashierRow =
+                        String(displayDesig).toLowerCase().includes('cashier') ||
+                        String(ts.projectName || '').toLowerCase().includes('revenue');
+                      const liveRowGrid = hasValid26thFrozen
+                        ? ts.grid
+                        : generateRosterGrid(
+                            ts.month || MONTHS_LIST[new Date().getMonth()] || 'January',
+                            Number(ts.year) || new Date().getFullYear(),
+                            ts.projectName || 'Hospital Clinical & Operational Services',
+                            isCashierRow ? 'cashier' : 'clinical',
+                            displayStaffId || ts.empId || '',
+                            holidays,
+                            leaves,
+                            displayDept,
+                            attendanceRecords,
+                            rosterShiftRecords,
+                            ts.name || ''
+                          );
+                      const liveHoursWorked = Number(liveRowGrid?.totalHoursWorked ?? ts.hoursWorked ?? 0);
+                      const liveExpectedHours = Number(liveRowGrid?.expectedShiftHours ?? liveRowGrid?.totalExpectedHours ?? ts.expectedHours ?? 0);
+                      const liveCompliance = liveExpectedHours > 0
+                        ? Math.min(100, Math.round((liveHoursWorked / liveExpectedHours) * 100))
+                        : 0;
+
+                      return (
                     <TableRow key={ts.id} hover>
                       <TableCell>
                         <Typography variant="subtitle2" fontWeight={800}>
                           {ts.name}
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
-                          {ts.designation} • {ts.empId}
+                          {displayDesig} • <span style={{ fontFamily: 'monospace' }}>{displayStaffId}</span>
                         </Typography>
                       </TableCell>
-                      <TableCell>{ts.department || 'Clinical'}</TableCell>
+                      <TableCell sx={{ fontWeight: 600 }}>{displayDept}</TableCell>
                       <TableCell>
-                        <Chip label={ts.projectName || 'Revenue & Cash Desk Operations'} size="small" variant="outlined" sx={{ fontWeight: 600 }} />
+                        <Chip label={ts.projectName || 'Hospital Clinical & Operational Services'} size="small" variant="outlined" sx={{ fontWeight: 600 }} />
                       </TableCell>
                       <TableCell>
                         <Typography variant="body2" fontWeight={700}>
-                          {ts.month} {ts.year || '2026'}
+                          {ts.month} {ts.year || new Date().getFullYear()}
                         </Typography>
+                        {liveRowGrid?.payPeriodLabel && (
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.66rem' }}>
+                            {liveRowGrid.payPeriodLabel}
+                          </Typography>
+                        )}
                       </TableCell>
                       <TableCell>
                         <Typography variant="body2" fontWeight={800} color="#2563eb">
-                          {ts.hoursWorked || ts.grid?.totalHoursWorked || 176} hrs
+                          {liveHoursWorked.toFixed(1)} / {liveExpectedHours.toFixed(1)} hrs
                         </Typography>
                       </TableCell>
                       <TableCell>
                         <Chip
-                          label={`${ts.compliancePercentage || 100}%`}
+                          label={`${liveCompliance}%`}
                           size="small"
-                          color={Number(ts.compliancePercentage || 100) >= 95 ? 'success' : 'warning'}
+                          color={liveCompliance >= 95 ? 'success' : liveCompliance >= 70 ? 'warning' : 'error'}
                           sx={{ fontWeight: 800 }}
                         />
                       </TableCell>
@@ -4612,7 +4692,8 @@ export default function TimesheetPage() {
                         </Stack>
                       </TableCell>
                     </TableRow>
-                  ))
+                      );
+                    })
                 )}
               </TableBody>
             </Table>
@@ -6746,6 +6827,7 @@ export default function TimesheetPage() {
             selectedReviewTs.grid &&
             Array.isArray(selectedReviewTs.grid.days) &&
             selectedReviewTs.grid.days.length > 0 &&
+            selectedReviewTs.grid.days[0]?.day === 26 &&
             (selectedReviewTs.grid.frozenSnapshot || selectedReviewTs.archived || selectedReviewTs.status === 'APPROVED')
           );
           const grid = hasFrozenGrid
@@ -6795,7 +6877,14 @@ export default function TimesheetPage() {
                       />
                     </Stack>
                     <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.85)', fontWeight: 500 }}>
-                      {selectedReviewTs.designation} • {selectedReviewTs.department} • {selectedReviewTs.empId}
+                      {(() => {
+                        const mEmp = employees.find((e: any) =>
+                          (selectedReviewTs.staffCode && String(e.id).toLowerCase() === String(selectedReviewTs.staffCode).toLowerCase()) ||
+                          (selectedReviewTs.empId && (String(e.id).toLowerCase() === String(selectedReviewTs.empId).toLowerCase() || String(e.userId || '').toLowerCase() === String(selectedReviewTs.empId).toLowerCase())) ||
+                          (selectedReviewTs.name && `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase() === String(selectedReviewTs.name).trim().toLowerCase())
+                        );
+                        return `${mEmp?.designation || mEmp?.role || selectedReviewTs.designation} • ${mEmp?.department || selectedReviewTs.department} • ${mEmp?.id || selectedReviewTs.staffCode || selectedReviewTs.empId}`;
+                      })()}
                     </Typography>
                   </Box>
                 </Box>
@@ -6912,19 +7001,31 @@ export default function TimesheetPage() {
 
                 {/* Monthly Timesheet Grid Table */}
                 <Card elevation={0} sx={{ p: 2, mb: 2.5, borderRadius: 2.5, bgcolor: '#ffffff', border: '1px solid #e2e8f0' }}>
-                  <Typography variant="subtitle1" fontWeight={800} color="#1e3a8a" sx={{ mb: 1.5 }}>
-                    Monthly Roster Shift Schedule & Activity Breakdown
-                  </Typography>
+                  <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1} sx={{ mb: 1.5 }}>
+                    <Typography variant="subtitle1" fontWeight={800} color="#1e3a8a">
+                      Monthly Roster Shift Schedule &amp; Activity Breakdown
+                    </Typography>
+                    <Chip
+                      size="small"
+                      label={grid.payPeriodLabel ? `Pay Cycle: ${grid.payPeriodLabel}` : 'Pay Cycle: 26th (Prev Mo) – 25th (Current Mo)'}
+                      sx={{ bgcolor: '#eff6ff', color: '#1e3a8a', fontWeight: 800, fontSize: '0.72rem' }}
+                    />
+                  </Stack>
 
                   <Box sx={{ overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: 2 }}>
                     <Table size="small" sx={{ minWidth: 1200, '& th, & td': { p: '4px 6px', textAlign: 'center', fontSize: '0.75rem' } }}>
                       <TableHead sx={{ '& .MuiTableCell-head': { color: '#ffffff !important' }, '& th': { color: '#ffffff !important' } }}>
                         <TableRow sx={{ bgcolor: '#1e3a8a !important' }}>
                           <TableCell sx={{ fontWeight: 800, color: '#ffffff !important', textAlign: 'left !important', minWidth: 220, position: 'sticky', left: 0, zIndex: 4, bgcolor: '#1e3a8a !important' }}>
-                            Day of Month
+                            Pay Cycle Day (26th–25th)
                           </TableCell>
-                          {grid.days.map((d: any) => (
-                            <TableCell key={`rev-head-day-${d.day}`} sx={{ fontWeight: 800, color: '#ffffff !important', minWidth: 32, bgcolor: '#1e3a8a !important' }}>
+                          {grid.days.map((d: any, idx: number) => (
+                            <TableCell key={`rev-head-day-${d.date || idx}`} sx={{ fontWeight: 800, color: '#ffffff !important', minWidth: 34, bgcolor: '#1e3a8a !important', lineHeight: 1.1 }}>
+                              {(idx === 0 || d.day === 1) && d.monthShort ? (
+                                <Typography component="div" sx={{ fontSize: '8px', opacity: 0.85, fontWeight: 700, lineHeight: 1 }}>
+                                  {d.monthShort}
+                                </Typography>
+                              ) : null}
                               {d.day}
                             </TableCell>
                           ))}
