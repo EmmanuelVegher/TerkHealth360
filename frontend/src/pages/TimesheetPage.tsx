@@ -246,6 +246,30 @@ export default function TimesheetPage() {
   const [activeTimesheet, setActiveTimesheet] = useState<any | null>(null);
   const [holidays, setHolidays] = useState<any[]>([]);
   const [leaves, setLeaves] = useState<any[]>([]);
+  const [configuredLeavePolicies, setConfiguredLeavePolicies] = useState<any[]>([]);
+
+  const activeLeaveCategories: LeaveCategoryDef[] = useMemo(() => {
+    if (!Array.isArray(configuredLeavePolicies) || configuredLeavePolicies.length === 0) {
+      return LEAVE_AND_OFF_CATEGORIES;
+    }
+    const baseByKey = new Map(LEAVE_AND_OFF_CATEGORIES.map((c) => [c.key.toUpperCase(), c]));
+    return configuredLeavePolicies
+      .filter((p: any) => p && p.enabled !== false)
+      .map((p: any) => {
+        const code = String(p.code || '').toUpperCase();
+        const preset = baseByKey.get(code);
+        return {
+          key: code,
+          label: p.label || preset?.label || code,
+          gridKey: preset?.gridKey || code.toLowerCase(),
+          color: p.color || preset?.color || '#4f46e5',
+          badge: preset?.badge || `📋 ${p.label || code}`,
+          bg: preset?.bg || '#eef2ff',
+          icon: preset?.icon || '📋',
+          desc: p.description || preset?.desc || '',
+        };
+      });
+  }, [configuredLeavePolicies]);
 
   // HR Holiday & Leave Modals & Form States
   const [holidayModalOpen, setHolidayModalOpen] = useState(false);
@@ -1168,14 +1192,15 @@ export default function TimesheetPage() {
   const fetchTimesheets = async () => {
     try {
       setLoading(true);
-      const [tsRes, empRes, holRes, leaveRes, sigRes, attRes, shiftRes] = await Promise.all([
+      const [tsRes, empRes, holRes, leaveRes, sigRes, attRes, shiftRes, polRes] = await Promise.all([
         api.get('/hr/timesheets').catch(() => ({ data: { data: [] } })),
         api.get('/hr/employees').catch(() => ({ data: { data: [] } })),
         api.get('/hr/holidays').catch(() => ({ data: { data: [] } })),
         api.get('/hr/leave').catch(() => ({ data: { data: [] } })),
         api.get('/hr/signatures/me').catch(() => ({ data: { data: null } })),
         api.get('/hr/attendance?all=true').catch(() => ({ data: { data: [] } })),
-        api.get('/hr/roster/shifts').catch(() => ({ data: { data: [] } }))
+        api.get('/hr/roster/shifts').catch(() => ({ data: { data: [] } })),
+        api.get('/hr/leave/policies').catch(() => ({ data: { data: [] } }))
       ]);
 
       const tsData = tsRes.data?.data || [];
@@ -1185,6 +1210,7 @@ export default function TimesheetPage() {
       const sigData = sigRes.data?.data || null;
       const attData = attRes.data?.data || [];
       const shiftData = shiftRes.data?.data || [];
+      const polData = polRes.data?.data || [];
 
       setTimesheets(tsData);
       setEmployees(empData);
@@ -1192,6 +1218,9 @@ export default function TimesheetPage() {
       setLeaves(leaveData);
       setAttendanceRecords(attData);
       setRosterShiftRecords(shiftData);
+      if (Array.isArray(polData) && polData.length > 0) {
+        setConfiguredLeavePolicies(polData);
+      }
 
       // Determine the logged-in user profile
       const userFullName = `${user?.firstName || ''} ${user?.lastName || ''}`.trim() || user?.username || '';
@@ -1690,7 +1719,7 @@ export default function TimesheetPage() {
 
   // ─── Cell Background Color Helper ─────────────────────────────────────────
   const getCellBgColor = (day: any) => {
-    if (day.isOffDuty || day.isWeekend) return '#f1f5f9';
+    if (day.isOffDuty) return '#f1f5f9';
     switch (day.deductionStatus) {
       case 'Partial':
         return COLORS.deductionYellow;
@@ -2280,7 +2309,7 @@ export default function TimesheetPage() {
     csv += `Category,` + days.map((d: any) => `${d.dayOfWeek} ${d.day}`).join(',') + `,Total Hours,Percentage\n`;
     
     // Primary Project Row
-    csv += `"${selectedProject}",` + days.map((d: any) => d.isOffDuty || d.isWeekend ? 'OFF' : d.projectHours).join(',') + `,${currentGrid.totalProjectHours} hrs,${Math.round((currentGrid.totalProjectHours / maxExpectedHours) * 100)}%\n`;
+    csv += `"${selectedProject}",` + days.map((d: any) => d.isOffDuty ? 'OFF' : d.projectHours).join(',') + `,${currentGrid.totalProjectHours} hrs,${Math.round((currentGrid.totalProjectHours / maxExpectedHours) * 100)}%\n`;
     
     // Off days / Leave categories
     LEAVE_AND_OFF_CATEGORIES.forEach(catDef => {
@@ -2306,12 +2335,12 @@ export default function TimesheetPage() {
         else if (catDef.key === 'COMPASSIONATE') cellHours = d.compassionateLeave || 0;
         else if (catDef.key === 'STUDY') cellHours = d.studyLeave || 0;
         else if (catDef.key === 'TRAINING') cellHours = d.training || 0;
-        return d.isOffDuty || d.isWeekend ? 'OFF' : (cellHours > 0 ? cellHours : '0');
+        return d.isOffDuty ? 'OFF' : (cellHours > 0 ? cellHours : '0');
       }).join(',') + `,${hours} hrs,${Math.round((hours / maxExpectedHours) * 100)}%\n`;
     });
 
     // Grand Total
-    csv += `Total,` + days.map((d: any) => d.isOffDuty || d.isWeekend ? '' : d.totalDaily).join(',') + `,${currentGrid.totalHoursWorked} hrs,${complianceScore}%\n`;
+    csv += `Total,` + days.map((d: any) => d.isOffDuty ? '' : d.totalDaily).join(',') + `,${currentGrid.totalHoursWorked} hrs,${complianceScore}%\n`;
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -2353,8 +2382,8 @@ export default function TimesheetPage() {
 
     // ── Build the primary project row ─────────────────────────────────────────
     const projectCells = days.map((d: any) => {
-      const v = d.isOffDuty || d.isWeekend ? 'OFF' : (d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? 0);
-      return `<td style="background:${d.isWeekend ? '#000' : '#fff'};color:${d.isWeekend ? '#fff' : '#000'};padding:2px 1px;font-size:7pt;border:1px solid #000;text-align:center;">${d.isOffDuty || d.isWeekend ? 'OFF' : (Number(v) > 0 ? Number(v).toFixed(0) : '0')}</td>`;
+      const v = d.isOffDuty ? 'OFF' : (d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? 0);
+      return `<td style="background:${d.isOffDuty ? '#f1f5f9' : '#fff'};color:${d.isOffDuty ? '#64748b' : '#000'};padding:2px 1px;font-size:7pt;border:1px solid #000;text-align:center;">${d.isOffDuty ? 'OFF' : (Number(v) > 0 ? Number(v).toFixed(0) : '0')}</td>`;
     }).join('');
 
     // ── Build leave category rows ─────────────────────────────────────────────
@@ -2374,7 +2403,7 @@ export default function TimesheetPage() {
       const cells = days.map((d: any) => {
         let h = (d.leaves && d.leaves[cat.key]) ?? d[cat.key + 'Leave'] ?? d[cat.key] ?? 0;
         if (!h && d.isLeave && d.shiftType?.toLowerCase().includes(cat.key)) h = d.expectedHours || 8;
-        return `<td style="background:${d.isWeekend ? '#000' : '#fff'};color:${d.isWeekend ? '#fff' : '#000'};padding:2px 1px;font-size:7pt;border:1px solid #000;text-align:center;">${d.isWeekend ? '' : (h > 0 ? String(h) : '0')}</td>`;
+        return `<td style="background:${d.isOffDuty ? '#f1f5f9' : '#fff'};color:${d.isOffDuty ? '#64748b' : '#000'};padding:2px 1px;font-size:7pt;border:1px solid #000;text-align:center;">${d.isOffDuty ? '' : (h > 0 ? String(h) : '0')}</td>`;
       }).join('');
       const pct = docMaxExp > 0 ? Math.round((cat.total / docMaxExp) * 100) : 0;
       return `<tr>
@@ -2387,8 +2416,8 @@ export default function TimesheetPage() {
 
     // ── Build total row ───────────────────────────────────────────────────────
     const totalCells = days.map((d: any) => {
-      const v = d.isOffDuty || d.isWeekend ? '' : (d.totalDaily ?? d.hoursWorked ?? d.projectHours ?? 0);
-      return `<td style="background:${d.isWeekend ? '#000' : '#e2e8f0'};color:${d.isWeekend ? '#fff' : '#000'};font-weight:bold;padding:2px 1px;font-size:7pt;border:1px solid #000;text-align:center;">${v !== '' && v !== undefined ? (Number(v) > 0 ? Number(v).toFixed(0) : '0') : ''}</td>`;
+      const v = d.isOffDuty ? '' : (d.totalDaily ?? d.hoursWorked ?? d.projectHours ?? 0);
+      return `<td style="background:${d.isOffDuty ? '#f1f5f9' : '#e2e8f0'};color:${d.isOffDuty ? '#64748b' : '#000'};font-weight:bold;padding:2px 1px;font-size:7pt;border:1px solid #000;text-align:center;">${v !== '' && v !== undefined ? (Number(v) > 0 ? Number(v).toFixed(0) : '0') : ''}</td>`;
     }).join('');
 
     // ── Signature placeholder text (actual images are injected via DOM after doc.close) ──
@@ -3311,7 +3340,7 @@ export default function TimesheetPage() {
                     </TableCell>
 
                     {currentGrid.days.map((d: any) => {
-                      const isOff = d.isOffDuty || d.isWeekend;
+                      const isOff = d.isOffDuty;
                       return (
                         <TableCell
                           key={`exp-day-${d.day}`}
@@ -3365,7 +3394,7 @@ export default function TimesheetPage() {
 
                     {currentGrid.days.map((d: any) => {
                       const bgColor = getCellBgColor(d);
-                      const isOff = d.isOffDuty || d.isWeekend;
+                      const isOff = d.isOffDuty;
 
                       return (
                         <TableCell
@@ -3468,7 +3497,7 @@ export default function TimesheetPage() {
                     </TableCell>
 
                     {currentGrid.days.map((d: any) => {
-                      const isOff = d.isOffDuty || d.isWeekend;
+                      const isOff = d.isOffDuty;
                       return (
                         <TableCell
                           key={`shift-log-${d.day}`}
@@ -3596,18 +3625,23 @@ export default function TimesheetPage() {
                     </TableCell>
                   </TableRow>
 
-                  {/* ─── Off-Day / Leave Categories Rows ────────────────────── */}
-                  {LEAVE_AND_OFF_CATEGORIES.map(categoryDef => {
-                    let categoryTotal = 0;
-                    if (categoryDef.key === 'ANNUAL') categoryTotal = currentGrid.totalAnnualLeaveHours || 0;
-                    else if (categoryDef.key === 'SICK') categoryTotal = currentGrid.totalSickLeaveHours || 0;
-                    else if (categoryDef.key === 'MATERNITY') categoryTotal = currentGrid.totalMaternityHours || 0;
-                    else if (categoryDef.key === 'PATERNITY') categoryTotal = currentGrid.totalPaternityHours || 0;
-                    else if (categoryDef.key === 'HOLIDAY') categoryTotal = currentGrid.totalHolidayHours || 0;
-                    else if (categoryDef.key === 'CASUAL') categoryTotal = currentGrid.totalCasualLeaveHours || 0;
-                    else if (categoryDef.key === 'COMPASSIONATE') categoryTotal = currentGrid.totalCompassionateLeaveHours || 0;
-                    else if (categoryDef.key === 'STUDY') categoryTotal = currentGrid.totalStudyLeaveHours || 0;
-                    else if (categoryDef.key === 'TRAINING') categoryTotal = currentGrid.totalTrainingHours || 0;
+                  {/* ─── Off-Day / Leave Categories Rows (Driven by Configured Hospital Leave Policies) ─── */}
+                  {activeLeaveCategories.map(categoryDef => {
+                    const getDayCatHours = (d: any): number => {
+                      if (categoryDef.key === 'ANNUAL') return d.annualLeave || (d.isLeave && (d.shiftType === 'ANNUAL' || d.shiftType === 'ANNUAL_LEAVE') ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'SICK') return d.sickLeave || (d.isLeave && d.shiftType === 'SICK' ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'MATERNITY') return d.maternity || d.maternityLeave || (d.isLeave && d.shiftType === 'MATERNITY' ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'PATERNITY') return d.paternityLeave || (d.isLeave && d.shiftType === 'PATERNITY' ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'HOLIDAY') return d.holiday || (d.isHoliday ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'CASUAL') return d.casualLeave || (d.isLeave && d.shiftType === 'CASUAL' ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'COMPASSIONATE') return d.compassionateLeave || (d.isLeave && d.shiftType === 'COMPASSIONATE' ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'STUDY') return d.studyLeave || (d.isLeave && d.shiftType === 'STUDY' ? (d.expectedHours || 8) : 0);
+                      if (categoryDef.key === 'TRAINING') return d.training || (d.isLeave && d.shiftType === 'TRAINING' ? (d.expectedHours || 8) : 0);
+                      // Custom leave categories configured by Super Admin
+                      return (d.isLeave && String(d.shiftType || '').toUpperCase() === categoryDef.key) ? (d.expectedHours || 8) : 0;
+                    };
+
+                    const categoryTotal = Math.round(currentGrid.days.reduce((sum: number, d: any) => sum + Number(getDayCatHours(d) || 0), 0) * 10) / 10;
 
                     const categoryPercent = maxExpectedHours > 0 ? Math.round((categoryTotal / maxExpectedHours) * 100) : 0;
 
@@ -3634,29 +3668,20 @@ export default function TimesheetPage() {
                           </Stack>
                         </TableCell>
 
-                        {currentGrid.days.map((d: any) => {
-                          let cellHours = 0;
-                          if (categoryDef.key === 'ANNUAL') cellHours = d.annualLeave || (d.isLeave && (d.shiftType === 'ANNUAL' || d.shiftType === 'ANNUAL_LEAVE') ? 8 : 0);
-                          else if (categoryDef.key === 'SICK') cellHours = d.sickLeave || (d.isLeave && d.shiftType === 'SICK' ? 8 : 0);
-                          else if (categoryDef.key === 'MATERNITY') cellHours = d.maternity || d.maternityLeave || (d.isLeave && d.shiftType === 'MATERNITY' ? 8 : 0);
-                          else if (categoryDef.key === 'PATERNITY') cellHours = d.paternityLeave || (d.isLeave && d.shiftType === 'PATERNITY' ? 8 : 0);
-                          else if (categoryDef.key === 'HOLIDAY') cellHours = d.holiday || (d.isHoliday ? 8 : 0);
-                          else if (categoryDef.key === 'CASUAL') cellHours = d.casualLeave || (d.isLeave && d.shiftType === 'CASUAL' ? 8 : 0);
-                          else if (categoryDef.key === 'COMPASSIONATE') cellHours = d.compassionateLeave || (d.isLeave && d.shiftType === 'COMPASSIONATE' ? 8 : 0);
-                          else if (categoryDef.key === 'STUDY') cellHours = d.studyLeave || (d.isLeave && d.shiftType === 'STUDY' ? 8 : 0);
-                          else if (categoryDef.key === 'TRAINING') cellHours = d.training || (d.isLeave && d.shiftType === 'TRAINING' ? 8 : 0);
+                        {currentGrid.days.map((d: any, dIdx: number) => {
+                          const cellHours = getDayCatHours(d);
 
                           const hasHours = cellHours > 0;
 
                           return (
                             <TableCell
-                              key={`${categoryDef.key}-${d.day}`}
+                              key={`${categoryDef.key}-${d.date || dIdx}`}
                               sx={{
-                                bgcolor: d.isOffDuty || d.isWeekend ? '#f1f5f9' : '#ffffff',
-                                color: d.isOffDuty || d.isWeekend ? '#94a3b8' : '#2563eb'
+                                bgcolor: d.isOffDuty ? '#f1f5f9' : '#ffffff',
+                                color: d.isOffDuty ? '#94a3b8' : '#2563eb'
                               }}
                             >
-                              {d.isOffDuty || d.isWeekend ? (
+                              {d.isOffDuty ? (
                                 ''
                               ) : hasHours ? (
                                 <Tooltip title={`Approved ${categoryDef.label} (${cellHours.toFixed(1)}h Synced)`}>
@@ -3707,11 +3732,11 @@ export default function TimesheetPage() {
                         key={`total-day-${d.day}`}
                         sx={{
                           fontWeight: 800,
-                          bgcolor: d.isOffDuty || d.isWeekend ? '#f1f5f9' : (d.isFuture ? '#fafafa' : '#ffffff'),
+                          bgcolor: d.isOffDuty ? '#f1f5f9' : (d.isFuture ? '#fafafa' : '#ffffff'),
                           color: '#0f172a'
                         }}
                       >
-                        {d.isOffDuty || d.isWeekend ? '' : (d.isFuture ? '—' : d.totalDaily.toFixed(1))}
+                        {d.isOffDuty ? '' : (d.isFuture ? '—' : d.totalDaily.toFixed(1))}
                       </TableCell>
                     ))}
 
@@ -4585,7 +4610,7 @@ export default function TimesheetPage() {
                         Array.isArray(ts.grid.days) &&
                         ts.grid.days.length > 0 &&
                         ts.grid.days[0]?.day === 26 &&
-                        (ts.grid.frozenSnapshot || ts.archived || ts.status === 'APPROVED')
+                        (ts.archived || ts.status === 'APPROVED')
                       );
                       const isCashierRow =
                         String(displayDesig).toLowerCase().includes('cashier') ||
@@ -6364,10 +6389,10 @@ export default function TimesheetPage() {
                 <TableRow>
                   <TableCell sx={{ textAlign: 'left !important', fontWeight: 'bold' }}>{printDocTs?.projectName || selectedProject}</TableCell>
                   {printGrid.days.map((d: any) => {
-                    const cellVal = d.isOffDuty || d.isWeekend ? 'OFF' : (d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? 0);
+                    const cellVal = d.isOffDuty ? 'OFF' : (d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? 0);
                     return (
-                      <TableCell key={`pdf-h-${d.day}`} sx={{ bgcolor: d.isWeekend ? '#000' : '#fff', color: d.isWeekend ? '#fff' : '#000' }}>
-                        {d.isOffDuty || d.isWeekend ? 'OFF' : (cellVal > 0 ? Number(cellVal).toFixed(0) : '0')}
+                      <TableCell key={`pdf-h-${d.date || d.day}`} sx={{ bgcolor: d.isOffDuty ? '#f1f5f9' : '#fff', color: d.isOffDuty ? '#64748b' : '#000' }}>
+                        {d.isOffDuty ? 'OFF' : (cellVal > 0 ? Number(cellVal).toFixed(0) : '0')}
                       </TableCell>
                     );
                   })}
@@ -6397,8 +6422,8 @@ export default function TimesheetPage() {
                           cellHours = d.expectedHours || 8;
                         }
                         return (
-                          <TableCell key={`pdf-${catDef.key}-${d.day}`} sx={{ bgcolor: d.isWeekend ? '#000' : '#fff' }}>
-                            {d.isOffDuty || d.isWeekend ? '' : (cellHours > 0 ? String(cellHours) : '0')}
+                          <TableCell key={`pdf-${catDef.key}-${d.date || d.day}`} sx={{ bgcolor: d.isOffDuty ? '#f1f5f9' : '#fff' }}>
+                            {d.isOffDuty ? '' : (cellHours > 0 ? String(cellHours) : '0')}
                           </TableCell>
                         );
                       })}
@@ -6412,9 +6437,9 @@ export default function TimesheetPage() {
                 <TableRow sx={{ bgcolor: '#e2e8f0' }}>
                   <TableCell sx={{ fontWeight: 'bold', textAlign: 'left !important' }}>Total</TableCell>
                   {printGrid.days.map((d: any) => {
-                    const totVal = d.isOffDuty || d.isWeekend ? '' : (d.totalDaily ?? d.hoursWorked ?? d.projectHours ?? 0);
+                    const totVal = d.isOffDuty ? '' : (d.totalDaily ?? d.hoursWorked ?? d.projectHours ?? 0);
                     return (
-                      <TableCell key={`pdf-tot-${d.day}`} sx={{ fontWeight: 'bold', bgcolor: d.isWeekend ? '#000' : '#e2e8f0', color: d.isWeekend ? '#fff' : '#000' }}>
+                      <TableCell key={`pdf-tot-${d.date || d.day}`} sx={{ fontWeight: 'bold', bgcolor: d.isOffDuty ? '#f1f5f9' : '#e2e8f0', color: d.isOffDuty ? '#64748b' : '#000' }}>
                         {totVal !== '' && totVal !== undefined ? (Number(totVal) > 0 ? Number(totVal).toFixed(0) : '0') : ''}
                       </TableCell>
                     );
@@ -6961,7 +6986,7 @@ export default function TimesheetPage() {
             Array.isArray(selectedReviewTs.grid.days) &&
             selectedReviewTs.grid.days.length > 0 &&
             selectedReviewTs.grid.days[0]?.day === 26 &&
-            (selectedReviewTs.grid.frozenSnapshot || selectedReviewTs.archived || selectedReviewTs.status === 'APPROVED')
+            (selectedReviewTs.archived || selectedReviewTs.status === 'APPROVED')
           );
           const grid = hasFrozenGrid
             ? selectedReviewTs.grid
@@ -7186,8 +7211,8 @@ export default function TimesheetPage() {
                             Expected Shift Hours <Chip label="Plan" size="small" sx={{ height: 16, fontSize: '9px', fontWeight: 800, ml: 0.5 }} />
                           </TableCell>
                           {grid.days.map((d: any, idx: number) => (
-                            <TableCell key={`rev-exp-${d.date || idx}`} sx={{ fontWeight: 700, color: d.isOffDuty || d.isWeekend ? '#94a3b8' : '#1e3a8a', bgcolor: d.isOffDuty || d.isWeekend ? '#f8fafc' : '#ffffff' }}>
-                              {d.isOffDuty || d.isWeekend ? 'OFF' : Number(d.expectedHours ?? 0).toFixed(1)}
+                            <TableCell key={`rev-exp-${d.date || idx}`} sx={{ fontWeight: 700, color: d.isOffDuty ? '#94a3b8' : '#1e3a8a', bgcolor: d.isOffDuty ? '#f8fafc' : '#ffffff' }}>
+                              {d.isOffDuty ? 'OFF' : Number(d.expectedHours ?? 0).toFixed(1)}
                             </TableCell>
                           ))}
                           <TableCell sx={{ fontWeight: 800, color: '#1e3a8a' }}>{Number(grid.expectedShiftHours ?? 0).toFixed(1)} hrs</TableCell>
@@ -7198,32 +7223,28 @@ export default function TimesheetPage() {
                         {(() => {
                           const expShiftHours = Number(grid.expectedShiftHours ?? 0);
                           const actualWorkedTotal = Math.round(grid.days.reduce((acc: number, d: any) => {
-                            if (d.isOffDuty || d.isWeekend || d.isFuture) return acc;
+                            if (d.isOffDuty || d.isFuture) return acc;
                             const val = d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? 0;
                             return acc + Number(val || 0);
                           }, 0) * 10) / 10;
                           const actualWorkedPct = expShiftHours > 0 ? Math.min(100, Math.round((actualWorkedTotal / expShiftHours) * 100)) : 0;
 
-                          // Compute total leave hours across all categories
+                          // Compute total leave hours dynamically across configured hospital leave categories
                           let totalLeaveHoursAll = 0;
-                          const leaveRowData = [
-                            { key: 'annual',         label: '🏖️ Annual leave' },
-                            { key: 'sick',           label: '🤒 Sick / Medical leave' },
-                            { key: 'maternity',      label: '🤱 Maternity leave' },
-                            { key: 'paternity',      label: '👨‍👦 Paternity leave' },
-                            { key: 'holiday',        label: '🎉 Holiday / Comp leave' },
-                            { key: 'casual',         label: '✈️ Casual / Out-of-Office' },
-                            { key: 'compassionate',  label: '🕊️ Compassionate / Bereavement' },
-                            { key: 'study',          label: '📚 Study & Examination leave' },
-                            { key: 'training',       label: '🎓 Training / Off-duty' }
-                          ].map((row) => {
+                          const leaveRowData = activeLeaveCategories.map((cat) => {
+                            const key = cat.key.toLowerCase();
                             const rowTotal = grid.days.reduce((acc: number, d: any) => {
-                              const lVal = (d.leaves && d.leaves[row.key]) ?? d[row.key] ?? d[row.key + 'Leave'] ?? 0;
+                              const lVal =
+                                (d.leaves && d.leaves[key]) ??
+                                d[cat.gridKey] ??
+                                d[key] ??
+                                d[key + 'Leave'] ??
+                                (d.isLeave && String(d.shiftType || '').toUpperCase() === cat.key ? (d.expectedHours || 8) : 0);
                               return acc + Number(lVal || 0);
                             }, 0);
                             totalLeaveHoursAll += rowTotal;
                             const rowPct = expShiftHours > 0 ? Math.round((rowTotal / expShiftHours) * 100) : 0;
-                            return { ...row, rowTotal, rowPct };
+                            return { key, code: cat.key, gridKey: cat.gridKey, label: `${cat.icon} ${cat.label}`, rowTotal, rowPct };
                           });
 
                           const totalActualLogged = actualWorkedTotal + totalLeaveHoursAll;
@@ -7238,8 +7259,8 @@ export default function TimesheetPage() {
                                 {grid.days.map((d: any) => {
                                   const val = d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? (d.isFuture ? 0 : d.expectedHours) ?? 0;
                                   return (
-                                    <TableCell key={`rev-act-${d.day}`} sx={{ fontWeight: 800, color: d.isOffDuty || d.isWeekend ? '#94a3b8' : (d.isFuture ? '#cbd5e1' : '#166534'), bgcolor: d.isOffDuty || d.isWeekend ? '#f8fafc' : '#f0fdf4' }}>
-                                      {d.isOffDuty || d.isWeekend ? 'OFF' : (d.isFuture ? '—' : Number(val).toFixed(1))}
+                                    <TableCell key={`rev-act-${d.day}`} sx={{ fontWeight: 800, color: d.isOffDuty ? '#94a3b8' : (d.isFuture ? '#cbd5e1' : '#166534'), bgcolor: d.isOffDuty ? '#f8fafc' : '#f0fdf4' }}>
+                                      {d.isOffDuty ? 'OFF' : (d.isFuture ? '—' : Number(val).toFixed(1))}
                                     </TableCell>
                                   );
                                 })}
@@ -7253,10 +7274,15 @@ export default function TimesheetPage() {
                                   <TableCell sx={{ fontWeight: 600, color: '#475569', textAlign: 'left', position: 'sticky', left: 0, zIndex: 3, bgcolor: '#ffffff' }}>
                                     {row.label}
                                   </TableCell>
-                                  {grid.days.map((d: any) => {
-                                    const lVal = (d.leaves && d.leaves[row.key]) ?? d[row.key] ?? d[row.key + 'Leave'] ?? 0;
+                                  {grid.days.map((d: any, dIdx: number) => {
+                                    const lVal =
+                                      (d.leaves && d.leaves[row.key]) ??
+                                      d[row.gridKey] ??
+                                      d[row.key] ??
+                                      d[row.key + 'Leave'] ??
+                                      (d.isLeave && String(d.shiftType || '').toUpperCase() === row.code ? (d.expectedHours || 8) : 0);
                                     return (
-                                      <TableCell key={`rev-day-${row.key}-${d.day}`} sx={{ color: '#64748b', bgcolor: d.isOffDuty || d.isWeekend ? '#f8fafc' : '#ffffff' }}>
+                                      <TableCell key={`rev-day-${row.key}-${d.date || dIdx}`} sx={{ color: '#64748b', bgcolor: d.isOffDuty ? '#f8fafc' : '#ffffff' }}>
                                         {Number(lVal).toFixed(1)}
                                       </TableCell>
                                     );
@@ -7277,9 +7303,9 @@ export default function TimesheetPage() {
                                 </TableCell>
                                 {grid.days.map((d: any) => {
                                   const lVal = (d.annualLeave || 0) + (d.sickLeave || 0) + (d.maternity || 0) + (d.paternity || 0) + (d.holiday || 0) + (d.casualLeave || 0) + (d.compassionate || 0) + (d.study || 0) + (d.training || 0);
-                                  const totVal = d.isOffDuty || d.isWeekend ? '' : (d.isFuture ? (lVal > 0 ? lVal : '—') : (d.totalDaily ?? d.hoursWorked ?? d.projectHours ?? 8));
+                                  const totVal = d.isOffDuty ? '' : (d.isFuture ? (lVal > 0 ? lVal : '—') : (d.totalDaily ?? d.hoursWorked ?? d.projectHours ?? 8));
                                   return (
-                                    <TableCell key={`rev-total-${d.day}`} sx={{ fontWeight: 800, bgcolor: d.isOffDuty || d.isWeekend ? '#f8fafc' : '#ffffff', color: '#0f172a' }}>
+                                    <TableCell key={`rev-total-${d.day}`} sx={{ fontWeight: 800, bgcolor: d.isOffDuty ? '#f8fafc' : '#ffffff', color: '#0f172a' }}>
                                       {totVal !== '' && totVal !== '—' ? Number(totVal).toFixed(1) : (totVal === '—' ? '—' : '')}
                                     </TableCell>
                                   );

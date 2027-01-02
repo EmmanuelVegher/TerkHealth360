@@ -311,7 +311,7 @@ export default function LeaveManagementPage() {
   };
 
   const activeLeaveTypes = useMemo(() => {
-    if (leavePolicies.length === 0) return LEAVE_TYPES;
+    if (leavePolicies.length === 0) return LEAVE_TYPES.map((t) => ({ ...t, defaultDays: 10, color: '#2563eb' }));
     return leavePolicies
       .filter((p: any) => p.enabled !== false)
       .map((p: any) => ({
@@ -323,6 +323,7 @@ export default function LeaveManagementPage() {
         genderRestriction: p.genderRestriction || 'ALL',
         isPaid: p.isPaid !== false,
         requiresDocument: Boolean(p.requiresDocument),
+        color: p.color || '#2563eb',
       }));
   }, [leavePolicies]);
 
@@ -1416,29 +1417,36 @@ export default function LeaveManagementPage() {
                     My Leave Entitlements
                   </Typography>
                   <Stack spacing={2.5}>
-                    {[
-                      { name: 'Annual Leave', balance: effectiveBalances.annual.remaining, total: effectiveBalances.annual.total, color: '#f59e0b' },
-                      { name: 'Holiday Leave (In-Lieu)', balance: effectiveBalances.holiday.remaining, total: effectiveBalances.holiday.total, color: '#8b5cf6' },
-                      { name: effectiveBalances.maternity.total > 0 ? 'Maternity Leave' : 'Paternity Leave', balance: effectiveBalances.maternity.total > 0 ? effectiveBalances.maternity.remaining : effectiveBalances.paternity.remaining, total: effectiveBalances.maternity.total > 0 ? effectiveBalances.maternity.total : effectiveBalances.paternity.total, color: '#ec4899' },
-                      { name: 'Sick / Medical Leave', balance: effectiveBalances.sick.remaining, total: effectiveBalances.sick.total, color: '#ef4444' },
-                      { name: 'Casual / Emergency', balance: effectiveBalances.casual.remaining, total: effectiveBalances.casual.total, color: '#06b6d4' },
-                      { name: 'Compassionate / Bereavement', balance: effectiveBalances.compassionate.remaining, total: effectiveBalances.compassionate.total, color: '#64748b' },
-                      { name: 'Study & Examination', balance: effectiveBalances.study.remaining, total: effectiveBalances.study.total, color: '#10b981' }
-                    ].map(item => (
-                      <Box key={item.name}>
-                        <Stack direction="row" justifyContent="space-between" sx={{ mb: 0.5 }}>
-                          <Typography variant="body2" fontWeight={700}>{item.name}</Typography>
-                          <Typography variant="body2" fontWeight={800} color={item.color}>
-                            {item.balance} / {item.total} Days Left
-                          </Typography>
-                        </Stack>
-                        <LinearProgress
-                          variant="determinate"
-                          value={((item.total - item.balance) / item.total) * 100}
-                          sx={{ height: 6, borderRadius: 3, bgcolor: '#f1f5f9', '& .MuiLinearProgress-bar': { bgcolor: item.color } }}
-                        />
-                      </Box>
-                    ))}
+                    {activeLeaveTypes.map((type: any) => {
+                      const key = String(type.value || '').toLowerCase();
+                      const bal = (effectiveBalances as any)?.[key] || {
+                        total: Number(type.defaultDays) || 0,
+                        used: 0,
+                        remaining: Number(type.defaultDays) || 0,
+                      };
+                      const barColor = type.color || '#2563eb';
+                      const pct = bal.total > 0 ? Math.min(100, Math.round(((bal.total - bal.remaining) / bal.total) * 100)) : 0;
+                      return (
+                        <Box key={type.value}>
+                          <Stack direction="row" justifyContent="space-between" sx={{ mb: 0.5 }}>
+                            <Typography variant="body2" fontWeight={700}>{type.label}</Typography>
+                            <Typography variant="body2" fontWeight={800} color={barColor}>
+                              {bal.remaining} / {bal.total} Days Left
+                            </Typography>
+                          </Stack>
+                          <LinearProgress
+                            variant="determinate"
+                            value={pct}
+                            sx={{ height: 6, borderRadius: 3, bgcolor: '#f1f5f9', '& .MuiLinearProgress-bar': { bgcolor: barColor } }}
+                          />
+                        </Box>
+                      );
+                    })}
+                    {activeLeaveTypes.length === 0 && (
+                      <Typography variant="caption" color="text.secondary">
+                        No active leave categories configured. Use &quot;Configure Leave Types&quot; above to enable leave categories.
+                      </Typography>
+                    )}
                   </Stack>
 
                   <Button
