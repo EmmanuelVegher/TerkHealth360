@@ -6,7 +6,7 @@ import {
   Dialog, DialogTitle, DialogContent, DialogActions, Chip, Stack, Divider,
   Tooltip, IconButton, FormControl, InputLabel, Select, MenuItem,
   LinearProgress, Alert, AlertTitle, Badge, Avatar, List, ListItem,
-  ListItemText, ListItemAvatar, ListItemIcon, InputAdornment, Pagination
+  ListItemText, ListItemAvatar, ListItemIcon, InputAdornment, Pagination, Tabs, Tab
 } from '@mui/material';
 import {
   Shield, CheckCircle, Cancel, Receipt, People,
@@ -142,10 +142,8 @@ const SUB_ROUTES = [
   { id: 'financial-reports', label: 'Financial & Transactions', path: '/bishop-desk/financial-reports', icon: <AccountBalanceWallet /> },
   { id: 'audit-reports', label: 'Financial & Statutory Audits', path: '/bishop-desk/audit-reports', icon: <Assessment /> },
   { id: 'leave-reports', label: 'Staff Leave Reports', path: '/bishop-desk/leave-reports', icon: <BeachAccess /> },
-  { id: 'roster-reports', label: 'Duty Roster & Shifts', path: '/bishop-desk/roster-reports', icon: <CalendarMonth /> },
-  { id: 'attendance-reports', label: 'Clock-In & Attendance', path: '/bishop-desk/attendance-reports', icon: <AccessTime /> },
-  { id: 'payroll', label: 'Episcopal Payroll', path: '/bishop-desk/payroll', icon: <Gavel /> },
-  { id: 'timesheets', label: 'Admin Timesheets', path: '/bishop-desk/timesheets', icon: <WorkHistory /> },
+  { id: 'roster-reports', label: 'Staffs Duty Rosters & Shifts', path: '/bishop-desk/roster-reports', icon: <CalendarMonth /> },
+  { id: 'attendance-reports', label: 'Staff Attendance Report', path: '/bishop-desk/attendance-reports', icon: <AccessTime /> },
   { id: 'projects', label: 'Capital Projects', path: '/bishop-desk/projects', icon: <Assignment /> },
 ];
 
@@ -226,6 +224,48 @@ export default function BishopsDashboard() {
   const [filterDept, setFilterDept] = useState('ALL');
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [filterMethod, setFilterMethod] = useState('ALL');
+  const [rosterSubTab, setRosterSubTab] = useState<'today' | 'scheduled' | 'missed'>('today');
+  const [attendanceScope, setAttendanceScope] = useState<'all' | 'today'>('all');
+
+  // Pagination State across all Bishop Module sub-pages
+  const PAGE_SIZE = 10;
+  const [paymentsPage, setPaymentsPage] = useState(1);
+  const [auditsPage, setAuditsPage] = useState(1);
+  const [leavesPage, setLeavesPage] = useState(1);
+  const [rostersPage, setRostersPage] = useState(1);
+  const [attendancePage, setAttendancePage] = useState(1);
+  const [projectsPage, setProjectsPage] = useState(1);
+
+  const renderTablePagination = (totalCount: number, page: number, onChange: (p: number) => void) => {
+    if (totalCount <= PAGE_SIZE) return null;
+    const totalPages = Math.ceil(totalCount / PAGE_SIZE);
+    const safePage = Math.min(page, totalPages);
+    const startIdx = (safePage - 1) * PAGE_SIZE + 1;
+    const endIdx = Math.min(safePage * PAGE_SIZE, totalCount);
+    return (
+      <Stack
+        direction={{ xs: 'column', sm: 'row' }}
+        justifyContent="space-between"
+        alignItems="center"
+        spacing={1}
+        sx={{ mt: 2, pt: 1.5, borderTop: `1px solid ${C.border}` }}
+      >
+        <Typography variant="caption" sx={{ color: C.muted, fontWeight: 600 }}>
+          Showing {startIdx}–{endIdx} of {totalCount} records
+        </Typography>
+        <Pagination
+          count={totalPages}
+          page={safePage}
+          onChange={(_, p) => onChange(p)}
+          color="primary"
+          size="small"
+          shape="rounded"
+          showFirstButton
+          showLastButton
+        />
+      </Stack>
+    );
+  };
 
   // Dialogs
   const [paySealKey, setPaySealKey] = useState('');
@@ -268,7 +308,7 @@ export default function BishopsDashboard() {
         api.get('/hr/internal-requests').catch(() => ({ data: { success: false } })),
         api.get('/hr/leaves').catch(() => ({ data: { success: false } })),
         api.get('/hr/roster/shifts').catch(() => ({ data: { success: false } })),
-        api.get('/hr/attendance').catch(() => ({ data: { success: false } })),
+        api.get('/hr/attendance?all=true').catch(() => ({ data: { success: false } })),
         api.get('/finance/payables').catch(() => ({ data: { success: false, data: [] } })),
       ]);
 
@@ -572,7 +612,7 @@ export default function BishopsDashboard() {
             </Grid>
 
             {/* Quick Action Alerts */}
-            {(pendingPayrolls.length > 0 || pendingTs.length > 0 || pendingProj.length > 0) && (
+            {pendingProj.length > 0 && (
               <Alert
                 severity="warning"
                 icon={<NotificationsActive />}
@@ -587,36 +627,14 @@ export default function BishopsDashboard() {
               >
                 <AlertTitle sx={{ fontWeight: 800, color: C.warning }}>Episcopal Sign-Offs & Authorizations Required</AlertTitle>
                 <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} mt={1}>
-                  {pendingPayrolls.length > 0 && (
-                    <Button
-                      size="small"
-                      variant="contained"
-                      onClick={() => navigate('/bishop-desk/payroll')}
-                      sx={{ bgcolor: '#dc2626', color: '#fff', fontWeight: 700, borderRadius: 2 }}
-                    >
-                      Authorize {pendingPayrolls.length} Payroll Run(s)
-                    </Button>
-                  )}
-                  {pendingTs.length > 0 && (
-                    <Button
-                      size="small"
-                      variant="contained"
-                      onClick={() => navigate('/bishop-desk/timesheets')}
-                      sx={{ bgcolor: C.gold, color: '#fff', fontWeight: 700, borderRadius: 2 }}
-                    >
-                      Review {pendingTs.length} Timesheet(s)
-                    </Button>
-                  )}
-                  {pendingProj.length > 0 && (
-                    <Button
-                      size="small"
-                      variant="contained"
-                      onClick={() => navigate('/bishop-desk/projects')}
-                      sx={{ bgcolor: C.secondary, color: '#fff', fontWeight: 700, borderRadius: 2 }}
-                    >
-                      Clear {pendingProj.length} Capital Project(s)
-                    </Button>
-                  )}
+                  <Button
+                    size="small"
+                    variant="contained"
+                    onClick={() => navigate('/bishop-desk/projects')}
+                    sx={{ bgcolor: C.secondary, color: '#fff', fontWeight: 700, borderRadius: 2 }}
+                  >
+                    Clear {pendingProj.length} Capital Project(s)
+                  </Button>
                 </Stack>
               </Alert>
             )}
@@ -1103,7 +1121,9 @@ export default function BishopsDashboard() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {filteredPayments.map(p => (
+                    {filteredPayments
+                      .slice((Math.min(paymentsPage, Math.max(1, Math.ceil(filteredPayments.length / PAGE_SIZE))) - 1) * PAGE_SIZE, Math.min(paymentsPage, Math.max(1, Math.ceil(filteredPayments.length / PAGE_SIZE))) * PAGE_SIZE)
+                      .map(p => (
                       <TableRow key={p.id} hover>
                         <TableCell sx={{ fontWeight: 750, color: C.primary }}>{p.receiptNumber}</TableCell>
                         <TableCell>{p.invoiceNo}</TableCell>
@@ -1160,6 +1180,7 @@ export default function BishopsDashboard() {
                   </TableBody>
                 </Table>
               </TableContainer>
+              {renderTablePagination(filteredPayments.length, paymentsPage, setPaymentsPage)}
             </Card>
           </Box>
         )}
@@ -1314,7 +1335,9 @@ export default function BishopsDashboard() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {filteredAudits.map(a => (
+                    {filteredAudits
+                      .slice((Math.min(auditsPage, Math.max(1, Math.ceil(filteredAudits.length / PAGE_SIZE))) - 1) * PAGE_SIZE, Math.min(auditsPage, Math.max(1, Math.ceil(filteredAudits.length / PAGE_SIZE))) * PAGE_SIZE)
+                      .map(a => (
                       <TableRow key={a.id} hover>
                         <TableCell>
                           <Typography variant="body2" sx={{ fontWeight: 800, color: C.primary }}>
@@ -1396,6 +1419,7 @@ export default function BishopsDashboard() {
                   </TableBody>
                 </Table>
               </TableContainer>
+              {renderTablePagination(filteredAudits.length, auditsPage, setAuditsPage)}
             </Card>
           </Box>
         )}
@@ -1547,7 +1571,9 @@ export default function BishopsDashboard() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {filteredLeaves.map(l => (
+                    {filteredLeaves
+                      .slice((Math.min(leavesPage, Math.max(1, Math.ceil(filteredLeaves.length / PAGE_SIZE))) - 1) * PAGE_SIZE, Math.min(leavesPage, Math.max(1, Math.ceil(filteredLeaves.length / PAGE_SIZE))) * PAGE_SIZE)
+                      .map(l => (
                       <TableRow key={l.id} hover>
                         <TableCell>
                           <Typography variant="body2" sx={{ fontWeight: 700 }}>{l.name}</Typography>
@@ -1590,14 +1616,41 @@ export default function BishopsDashboard() {
                   </TableBody>
                 </Table>
               </TableContainer>
+              {renderTablePagination(filteredLeaves.length, leavesPage, setLeavesPage)}
             </Card>
           </Box>
         )}
 
         {/* ═══════════════════════════════════════════════════════════════════
-            5. DUTY ROSTER & SHIFTS REPORT SUB-PAGE
+            5. STAFFS DUTY ROSTERS & SHIFTS SUB-PAGE (Today / Scheduled / Missed)
         ═══════════════════════════════════════════════════════════════════ */}
-        {activeTabIndex === 4 && (
+        {activeTabIndex === 4 && (() => {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const getShiftDate = (s: any) => String(s.scheduledDate || s.date || '').slice(0, 10);
+
+          const todayShifts = filteredRosters.filter((s: any) => {
+            const d = getShiftDate(s);
+            return d === todayIso || s.status === 'OPEN';
+          });
+          const scheduledShifts = filteredRosters.filter((s: any) => {
+            const d = getShiftDate(s);
+            const st = String(s.status || '').toUpperCase();
+            return (st === 'SCHEDULED' || st === 'PENDING_MATRON_APPROVAL') && (!d || d >= todayIso);
+          });
+          const missedShifts = filteredRosters.filter((s: any) => {
+            const d = getShiftDate(s);
+            const st = String(s.status || '').toUpperCase();
+            return st === 'MISSED' || ((st === 'SCHEDULED' || st === 'PENDING_MATRON_APPROVAL') && Boolean(d) && d < todayIso);
+          });
+
+          const activeRosterTabRows =
+            rosterSubTab === 'today'
+              ? todayShifts
+              : rosterSubTab === 'scheduled'
+              ? scheduledShifts
+              : missedShifts;
+
+          return (
           <Box>
             {/* Top Shift Coverage Metrics */}
             <Grid container spacing={2.5} mb={3.5}>
@@ -1609,14 +1662,14 @@ export default function BishopsDashboard() {
                       <CalendarMonth fontSize="small" />
                     </Avatar>
                     <Typography variant="caption" sx={{ color: C.muted, fontWeight: 750, textTransform: 'uppercase' }}>
-                      Active Rostered Shifts
+                      Today&apos;s Shifts
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.text, my: 0.3 }}>
-                    {rosterShifts.length} Slots
+                    {todayShifts.length} Shifts
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.primary, fontWeight: 650 }}>
-                    Morning, Afternoon & Night
+                    {todayShifts.filter((s: any) => s.status === 'OPEN').length} currently active on post
                   </Typography>
                 </Card>
               </Grid>
@@ -1628,14 +1681,33 @@ export default function BishopsDashboard() {
                       <CheckCircle fontSize="small" />
                     </Avatar>
                     <Typography variant="caption" sx={{ color: C.muted, fontWeight: 750, textTransform: 'uppercase' }}>
-                      Open Active Duty Shifts
+                      Scheduled Shifts
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.success, my: 0.3 }}>
-                    {rosterShifts.filter(s => s.status === 'OPEN').length} Active
+                    {scheduledShifts.length} Upcoming
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
-                    Staff actively on post
+                    Today &amp; future rostered slots
+                  </Typography>
+                </Card>
+              </Grid>
+              <Grid item xs={12} sm={6} md={3}>
+                <Card sx={{ p: 2.5, borderRadius: 3, border: `1px solid ${C.border}`, bgcolor: '#fff', position: 'relative', overflow: 'hidden' }}>
+                  <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, height: 4, bgcolor: C.danger }} />
+                  <Stack direction="row" spacing={1.5} alignItems="center" mb={1}>
+                    <Avatar sx={{ bgcolor: `${C.danger}15`, color: C.danger, width: 40, height: 40 }}>
+                      <Warning fontSize="small" />
+                    </Avatar>
+                    <Typography variant="caption" sx={{ color: C.muted, fontWeight: 750, textTransform: 'uppercase' }}>
+                      Missed Shifts
+                    </Typography>
+                  </Stack>
+                  <Typography variant="h5" sx={{ fontWeight: 900, color: C.danger, my: 0.3 }}>
+                    {missedShifts.length} Missed
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: C.danger, fontWeight: 650 }}>
+                    Unattended / past unclosed shifts
                   </Typography>
                 </Card>
               </Grid>
@@ -1658,55 +1730,46 @@ export default function BishopsDashboard() {
                   </Typography>
                 </Card>
               </Grid>
-              <Grid item xs={12} sm={6} md={3}>
-                <Card sx={{ p: 2.5, borderRadius: 3, border: `1px solid ${C.border}`, bgcolor: '#fff', position: 'relative', overflow: 'hidden' }}>
-                  <Box sx={{ position: 'absolute', top: 0, left: 0, right: 0, height: 4, bgcolor: C.secondary }} />
-                  <Stack direction="row" spacing={1.5} alignItems="center" mb={1}>
-                    <Avatar sx={{ bgcolor: `${C.secondary}15`, color: C.secondary, width: 40, height: 40 }}>
-                      <LocalHospital fontSize="small" />
-                    </Avatar>
-                    <Typography variant="caption" sx={{ color: C.muted, fontWeight: 750, textTransform: 'uppercase' }}>
-                      24/7 Ward Coverage
-                    </Typography>
-                  </Stack>
-                  <Typography variant="h5" sx={{ fontWeight: 900, color: C.secondary, my: 0.3 }}>
-                    {rosterShifts.length > 0 ? '100%' : '0%'}
-                  </Typography>
-                  <Typography variant="caption" sx={{ color: rosterShifts.length > 0 ? C.success : C.muted, fontWeight: 650 }}>
-                    {rosterShifts.length > 0 ? 'Emergency & ICU manned' : 'No ward shifts scheduled'}
-                  </Typography>
-                </Card>
-              </Grid>
             </Grid>
 
-            {/* Roster Table Card */}
+            {/* Roster Table Card with Today / Scheduled / Missed Tabs */}
             <Card sx={{ p: 3, borderRadius: 3, border: `1px solid ${C.border}`, boxShadow: 'none' }}>
-              <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} spacing={2} mb={3}>
+              <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} spacing={2} mb={2}>
                 <Box>
                   <Typography variant="h6" sx={{ fontWeight: 850, color: C.text }}>
-                    Duty Roster & Shift Schedules (Live DB)
+                    Staffs Duty Rosters &amp; Shifts (Live DB)
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    Active shift distribution, duty leads, ward coverages, and cashier till allocations.
+                    Monitor today&apos;s active shifts, upcoming scheduled rosters, and missed shifts across all hospital units.
                   </Typography>
                 </Box>
                 <Button
                   variant="outlined"
                   size="small"
                   startIcon={<FileDownload />}
-                  onClick={() => exportToCSV(filteredRosters, 'Duty_Roster_Report')}
+                  onClick={() => exportToCSV(activeRosterTabRows, `Staffs_Duty_Roster_${rosterSubTab}`)}
                   sx={{ fontWeight: 700, borderRadius: 2 }}
                 >
-                  Export Roster
+                  Export {rosterSubTab === 'today' ? "Today's" : rosterSubTab === 'scheduled' ? 'Scheduled' : 'Missed'} Roster
                 </Button>
               </Stack>
+
+              <Tabs
+                value={rosterSubTab}
+                onChange={(_, val) => { setRosterSubTab(val); setRostersPage(1); }}
+                sx={{ mb: 2.5, borderBottom: `1px solid ${C.border}`, '& .MuiTab-root': { textTransform: 'none', fontWeight: 800 } }}
+              >
+                <Tab value="today" label={`Today's Shifts (${todayShifts.length})`} />
+                <Tab value="scheduled" label={`Scheduled Shifts (${scheduledShifts.length})`} />
+                <Tab value="missed" label={`Missed Shifts (${missedShifts.length})`} />
+              </Tabs>
 
               <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
                 <Table size="small">
                   <TableHead sx={{ bgcolor: C.surface }}>
                     <TableRow>
                       <TableCell sx={{ fontWeight: 800 }}>Shift Number</TableCell>
-                      <TableCell sx={{ fontWeight: 800 }}>Staff Name & Role</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }}>Staff Name &amp; Role</TableCell>
                       <TableCell sx={{ fontWeight: 800 }}>Location / Ward</TableCell>
                       <TableCell sx={{ fontWeight: 800 }}>Shift Slot</TableCell>
                       <TableCell sx={{ fontWeight: 800 }}>Date</TableCell>
@@ -1715,61 +1778,96 @@ export default function BishopsDashboard() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {filteredRosters.map(s => (
-                      <TableRow key={s.id} hover>
-                        <TableCell sx={{ fontWeight: 750, color: C.primary }}>{s.shiftNumber || s.id}</TableCell>
-                        <TableCell>
-                          <Typography variant="body2" sx={{ fontWeight: 700 }}>{s.cashierName}</Typography>
-                          <Typography variant="caption" sx={{ color: C.muted }}>{s.staffRole}</Typography>
-                        </TableCell>
-                        <TableCell>{s.location}</TableCell>
-                        <TableCell>
-                          <Chip
-                            size="small"
-                            label={`${s.startTime || '08:00'} - ${s.endTime || '16:00'}`}
-                            sx={{ fontSize: '0.72rem', fontWeight: 650 }}
-                          />
-                        </TableCell>
-                        <TableCell>{s.scheduledDate || s.date}</TableCell>
-                        <TableCell align="center">
-                          {s.isPrimary || s.onCallLead ? (
-                            <Chip size="small" label="Duty Lead" sx={{ bgcolor: '#dbeafe', color: '#1e40af', fontWeight: 800, fontSize: '0.7rem' }} />
-                          ) : (
-                            <Typography variant="caption" sx={{ color: C.muted }}>Staff</Typography>
-                          )}
-                        </TableCell>
-                        <TableCell align="center">
-                          <Chip
-                            size="small"
-                            label={s.status}
-                            sx={{
-                              fontWeight: 800,
-                              fontSize: '0.7rem',
-                              bgcolor: s.status === 'OPEN' ? C.successBg : s.status === 'CLOSED' ? '#f1f5f9' : C.warningBg,
-                              color: s.status === 'OPEN' ? C.success : s.status === 'CLOSED' ? '#475569' : C.warning,
-                            }}
-                          />
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                    {filteredRosters.length === 0 && (
+                    {activeRosterTabRows
+                      .slice((Math.min(rostersPage, Math.max(1, Math.ceil(activeRosterTabRows.length / PAGE_SIZE))) - 1) * PAGE_SIZE, Math.min(rostersPage, Math.max(1, Math.ceil(activeRosterTabRows.length / PAGE_SIZE))) * PAGE_SIZE)
+                      .map((s: any) => {
+                      const d = getShiftDate(s);
+                      const isMissed = s.status === 'MISSED' || ((s.status === 'SCHEDULED' || s.status === 'PENDING_MATRON_APPROVAL') && Boolean(d) && d < todayIso);
+                      const displayStatus = isMissed ? 'MISSED' : s.status;
+                      return (
+                        <TableRow key={s.id} hover>
+                          <TableCell sx={{ fontWeight: 750, color: C.primary }}>{s.shiftNumber || s.id}</TableCell>
+                          <TableCell>
+                            <Typography variant="body2" sx={{ fontWeight: 700 }}>{s.cashierName || s.name}</Typography>
+                            <Typography variant="caption" sx={{ color: C.muted }}>{s.staffRole || s.role}</Typography>
+                          </TableCell>
+                          <TableCell>{s.location}</TableCell>
+                          <TableCell>
+                            <Chip
+                              size="small"
+                              label={`${s.startTime || '08:00'} - ${s.endTime || '16:00'}`}
+                              sx={{ fontSize: '0.72rem', fontWeight: 650 }}
+                            />
+                          </TableCell>
+                          <TableCell>{s.scheduledDate || s.date}</TableCell>
+                          <TableCell align="center">
+                            {s.isPrimary || s.onCallLead ? (
+                              <Chip size="small" label="Duty Lead" sx={{ bgcolor: '#dbeafe', color: '#1e40af', fontWeight: 800, fontSize: '0.7rem' }} />
+                            ) : (
+                              <Typography variant="caption" sx={{ color: C.muted }}>Staff</Typography>
+                            )}
+                          </TableCell>
+                          <TableCell align="center">
+                            <Chip
+                              size="small"
+                              label={displayStatus}
+                              sx={{
+                                fontWeight: 800,
+                                fontSize: '0.7rem',
+                                bgcolor: isMissed ? C.dangerBg : s.status === 'OPEN' ? C.successBg : s.status === 'CLOSED' ? '#f1f5f9' : C.warningBg,
+                                color: isMissed ? C.danger : s.status === 'OPEN' ? C.success : s.status === 'CLOSED' ? '#475569' : C.warning,
+                              }}
+                            />
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                    {activeRosterTabRows.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={7} align="center" sx={{ py: 4, color: C.muted }}>
-                          No roster shifts found.
+                          {rosterSubTab === 'today'
+                            ? 'No shifts scheduled for today.'
+                            : rosterSubTab === 'scheduled'
+                            ? 'No upcoming scheduled shifts found.'
+                            : 'No missed shifts recorded.'}
                         </TableCell>
                       </TableRow>
                     )}
                   </TableBody>
                 </Table>
               </TableContainer>
+              {renderTablePagination(activeRosterTabRows.length, rostersPage, setRostersPage)}
             </Card>
           </Box>
-        )}
+          );
+        })()}
 
         {/* ═══════════════════════════════════════════════════════════════════
-            6. CLOCK-IN & BIOMETRIC ATTENDANCE SUB-PAGE
+            6. STAFF ATTENDANCE REPORT SUB-PAGE (All Staff Clock-Ins)
         ═══════════════════════════════════════════════════════════════════ */}
-        {activeTabIndex === 5 && (
+        {activeTabIndex === 5 && (() => {
+          const todayIso = new Date().toISOString().slice(0, 10);
+          const sortedAllLogs = [...clockLogs].sort((a: any, b: any) => {
+            const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+            if (dCmp !== 0) return dCmp;
+            return String(b.clockIn || '').localeCompare(String(a.clockIn || ''));
+          });
+          const visibleLogs = (attendanceScope === 'today'
+            ? sortedAllLogs.filter((c: any) => String(c.date || '').slice(0, 10) === todayIso)
+            : sortedAllLogs
+          ).filter((c: any) => {
+            if (!searchTerm.trim()) return true;
+            const q = searchTerm.toLowerCase();
+            return (
+              String(c.name || '').toLowerCase().includes(q) ||
+              String(c.empId || '').toLowerCase().includes(q) ||
+              String(c.department || c.role || '').toLowerCase().includes(q) ||
+              String(c.date || '').toLowerCase().includes(q)
+            );
+          });
+          const todayClockInsCount = sortedAllLogs.filter((c: any) => String(c.date || '').slice(0, 10) === todayIso).length;
+
+          return (
           <Box>
             {/* Top Attendance Metrics */}
             <Grid container spacing={2.5} mb={3.5}>
@@ -1785,7 +1883,7 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.success, my: 0.3 }}>
-                    {clockLogs.length > 0 ? Math.round((clockLogs.filter(c => c.status !== 'LATE').length / clockLogs.length) * 100) : 0}%
+                    {visibleLogs.length > 0 ? Math.round((visibleLogs.filter(c => c.status !== 'LATE').length / visibleLogs.length) * 100) : 0}%
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.success, fontWeight: 650 }}>
                     On-time biometric arrivals
@@ -1800,14 +1898,14 @@ export default function BishopsDashboard() {
                       <AccessTime fontSize="small" />
                     </Avatar>
                     <Typography variant="caption" sx={{ color: C.muted, fontWeight: 750, textTransform: 'uppercase' }}>
-                      Today's Clock-Ins
+                      Total Staff Clock-Ins
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.text, my: 0.3 }}>
-                    {clockLogs.length} Records
+                    {sortedAllLogs.length} Records
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.muted, fontWeight: 650 }}>
-                    Biometric terminal capture
+                    {todayClockInsCount} clock-in(s) today across all staff
                   </Typography>
                 </Card>
               </Grid>
@@ -1823,7 +1921,7 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.danger, my: 0.3 }}>
-                    {clockLogs.filter(c => c.status === 'LATE').length} Staff
+                    {visibleLogs.filter(c => c.status === 'LATE').length} Staff
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.danger, fontWeight: 650 }}>
                     Arrived post grace period
@@ -1842,7 +1940,7 @@ export default function BishopsDashboard() {
                     </Typography>
                   </Stack>
                   <Typography variant="h5" sx={{ fontWeight: 900, color: C.info, my: 0.3 }}>
-                    {clockLogs.filter(c => !c.clockOut || c.clockOut === 'Active').length} On Duty
+                    {sortedAllLogs.filter(c => !c.clockOut || c.clockOut === 'Active' || c.clockOut === '—').length} On Duty
                   </Typography>
                   <Typography variant="caption" sx={{ color: C.muted, fontWeight: 650 }}>
                     Currently stationed in hospital
@@ -1853,31 +1951,49 @@ export default function BishopsDashboard() {
 
             {/* Attendance Log Table Card */}
             <Card sx={{ p: 3, borderRadius: 3, border: `1px solid ${C.border}`, boxShadow: 'none' }}>
-              <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} spacing={2} mb={3}>
+              <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'flex-start', md: 'center' }} spacing={2} mb={2.5}>
                 <Box>
                   <Typography variant="h6" sx={{ fontWeight: 850, color: C.text }}>
-                    Biometric Attendance & Clock-In Log (Live DB)
+                    Staff Attendance Report (All Hospital Staff)
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    Punctuality, arrival timestamps, active duty clock-ins, and late shift logs.
+                    Complete biometric clock-in &amp; clock-out log for all hospital staff, arrival timestamps, and punctuality status.
                   </Typography>
                 </Box>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<FileDownload />}
-                  onClick={() => exportToCSV(clockLogs, 'Attendance_Clock_Logs')}
-                  sx={{ fontWeight: 700, borderRadius: 2 }}
-                >
-                  Export Logs
-                </Button>
+                <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                  <Chip
+                    clickable
+                    label={`All Clock-Ins (${sortedAllLogs.length})`}
+                    color={attendanceScope === 'all' ? 'primary' : 'default'}
+                    variant={attendanceScope === 'all' ? 'filled' : 'outlined'}
+                    onClick={() => { setAttendanceScope('all'); setAttendancePage(1); }}
+                    sx={{ fontWeight: 700 }}
+                  />
+                  <Chip
+                    clickable
+                    label={`Today Only (${todayClockInsCount})`}
+                    color={attendanceScope === 'today' ? 'primary' : 'default'}
+                    variant={attendanceScope === 'today' ? 'filled' : 'outlined'}
+                    onClick={() => { setAttendanceScope('today'); setAttendancePage(1); }}
+                    sx={{ fontWeight: 700 }}
+                  />
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    startIcon={<FileDownload />}
+                    onClick={() => exportToCSV(visibleLogs, 'Staff_Attendance_Report')}
+                    sx={{ fontWeight: 700, borderRadius: 2 }}
+                  >
+                    Export Report
+                  </Button>
+                </Stack>
               </Stack>
 
               <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
                 <Table size="small">
                   <TableHead sx={{ bgcolor: C.surface }}>
                     <TableRow>
-                      <TableCell sx={{ fontWeight: 800 }}>Staff Name & ID</TableCell>
+                      <TableCell sx={{ fontWeight: 800 }}>Staff Name &amp; ID</TableCell>
                       <TableCell sx={{ fontWeight: 800 }}>Role / Unit</TableCell>
                       <TableCell sx={{ fontWeight: 800 }}>Date</TableCell>
                       <TableCell sx={{ fontWeight: 800 }}>Clock In</TableCell>
@@ -1886,16 +2002,27 @@ export default function BishopsDashboard() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {clockLogs.map(att => (
+                    {visibleLogs
+                      .slice((Math.min(attendancePage, Math.max(1, Math.ceil(visibleLogs.length / PAGE_SIZE))) - 1) * PAGE_SIZE, Math.min(attendancePage, Math.max(1, Math.ceil(visibleLogs.length / PAGE_SIZE))) * PAGE_SIZE)
+                      .map((att: any) => (
                       <TableRow key={att.id} hover>
                         <TableCell>
                           <Typography variant="body2" sx={{ fontWeight: 700 }}>{att.name}</Typography>
-                          <Typography variant="caption" sx={{ color: C.muted }}>{att.empId}</Typography>
+                          <Typography variant="caption" sx={{ color: C.muted, fontFamily: 'monospace' }}>{att.staffCode || att.empId}</Typography>
                         </TableCell>
-                        <TableCell>{att.role || att.department}</TableCell>
+                        <TableCell>
+                          <Typography variant="body2" sx={{ fontWeight: 650, color: C.text }}>
+                            {att.designation || att.role || 'Staff'}
+                          </Typography>
+                          {att.department && att.department !== (att.designation || att.role) && (
+                            <Typography variant="caption" sx={{ color: C.muted, display: 'block' }}>
+                              {att.department}
+                            </Typography>
+                          )}
+                        </TableCell>
                         <TableCell>{att.date}</TableCell>
                         <TableCell sx={{ fontWeight: 700, color: C.success }}>{att.clockIn || '—'}</TableCell>
-                        <TableCell sx={{ fontWeight: 700, color: C.muted }}>{att.clockOut || 'Active'}</TableCell>
+                        <TableCell sx={{ fontWeight: 700, color: C.muted }}>{att.clockOut && att.clockOut !== '—' ? att.clockOut : 'Active'}</TableCell>
                         <TableCell align="center">
                           <Chip
                             size="small"
@@ -1910,24 +2037,26 @@ export default function BishopsDashboard() {
                         </TableCell>
                       </TableRow>
                     ))}
-                    {clockLogs.length === 0 && (
+                    {visibleLogs.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={6} align="center" sx={{ py: 4, color: C.muted }}>
-                          No biometric attendance logs found for today.
+                          {attendanceScope === 'today'
+                            ? 'No staff clock-in records found for today.'
+                            : 'No staff attendance records found.'}
                         </TableCell>
                       </TableRow>
                     )}
                   </TableBody>
                 </Table>
               </TableContainer>
+              {renderTablePagination(visibleLogs.length, attendancePage, setAttendancePage)}
             </Card>
           </Box>
-        )}
+          );
+        })()}
 
-        {/* ═══════════════════════════════════════════════════════════════════
-            7. EPISCOPAL PAYROLL AUTHORIZATION SUB-PAGE
-        ═══════════════════════════════════════════════════════════════════ */}
-        {activeTabIndex === 6 && (
+        {/* Payroll (old index 6) and Timesheets (old index 7) removed from Bishop Module */}
+        {false && activeTabIndex === 99 && (
           <Box>
             {/* Top Payroll KPI Cards */}
             <Grid container spacing={2.5} mb={3.5}>
@@ -2219,7 +2348,7 @@ export default function BishopsDashboard() {
         {/* ═══════════════════════════════════════════════════════════════════
             8. ADMIN TIMESHEETS SUB-PAGE
         ═══════════════════════════════════════════════════════════════════ */}
-        {activeTabIndex === 7 && (
+        {false && activeTabIndex === 98 && (
           <Box>
             {/* Top Timesheet Metrics */}
             <Grid container spacing={2.5} mb={3.5}>
@@ -2376,7 +2505,7 @@ export default function BishopsDashboard() {
         {/* ═══════════════════════════════════════════════════════════════════
             9. CAPITAL PROJECTS SUB-PAGE
         ═══════════════════════════════════════════════════════════════════ */}
-        {activeTabIndex === 8 && (
+        {activeTabIndex === 6 && (
           <Box>
             {/* Top Capital Projects Metrics */}
             <Grid container spacing={2.5} mb={3.5}>
@@ -2482,41 +2611,45 @@ export default function BishopsDashboard() {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {projects.filter(r => r.type === 'CAPITAL_PROJECT' || r.type === 'BILL_REQUISITION').map(p => (
-                      <TableRow key={p.id} hover>
-                        <TableCell sx={{ fontWeight: 750, color: C.text }}>{p.title || p.description}</TableCell>
-                        <TableCell>{p.department || 'Clinical Services'}</TableCell>
-                        <TableCell sx={{ fontWeight: 800, color: C.primary }}>{fmtNGN(p.amount || 5000000)}</TableCell>
-                        <TableCell>{fmtDate(p.createdAt || p.date)}</TableCell>
-                        <TableCell align="center">
-                          <Chip
-                            size="small"
-                            label={p.status}
-                            sx={{
-                              fontWeight: 800,
-                              fontSize: '0.7rem',
-                              bgcolor: p.status === 'APPROVED' ? C.successBg : p.status === 'PENDING' ? C.warningBg : C.dangerBg,
-                              color: p.status === 'APPROVED' ? C.success : p.status === 'PENDING' ? C.warning : C.danger,
-                            }}
-                          />
-                        </TableCell>
-                        <TableCell align="right">
-                          {p.status === 'PENDING' ? (
-                            <Button
-                              variant="contained"
+                    {(() => {
+                      const capList = projects.filter(r => r.type === 'CAPITAL_PROJECT' || r.type === 'BILL_REQUISITION');
+                      const safeP = Math.min(projectsPage, Math.max(1, Math.ceil(capList.length / PAGE_SIZE)));
+                      return capList.slice((safeP - 1) * PAGE_SIZE, safeP * PAGE_SIZE).map(p => (
+                        <TableRow key={p.id} hover>
+                          <TableCell sx={{ fontWeight: 750, color: C.text }}>{p.title || p.description}</TableCell>
+                          <TableCell>{p.department || 'Clinical Services'}</TableCell>
+                          <TableCell sx={{ fontWeight: 800, color: C.primary }}>{fmtNGN(p.amount || 0)}</TableCell>
+                          <TableCell>{fmtDate(p.createdAt || p.date)}</TableCell>
+                          <TableCell align="center">
+                            <Chip
                               size="small"
-                              onClick={() => { setSelProj(p); setProjDialog(true); }}
-                              sx={{ bgcolor: C.secondary, fontWeight: 750, borderRadius: 2 }}
-                            >
-                              Clearance
-                            </Button>
-                          ) : (
-                            <Typography variant="caption" sx={{ color: C.muted, fontWeight: 700 }}>{p.status}</Typography>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                    {projects.length === 0 && (
+                              label={p.status}
+                              sx={{
+                                fontWeight: 800,
+                                fontSize: '0.7rem',
+                                bgcolor: p.status === 'APPROVED' ? C.successBg : p.status === 'PENDING' ? C.warningBg : C.dangerBg,
+                                color: p.status === 'APPROVED' ? C.success : p.status === 'PENDING' ? C.warning : C.danger,
+                              }}
+                            />
+                          </TableCell>
+                          <TableCell align="right">
+                            {p.status === 'PENDING' ? (
+                              <Button
+                                variant="contained"
+                                size="small"
+                                onClick={() => { setSelProj(p); setProjDialog(true); }}
+                                sx={{ bgcolor: C.secondary, fontWeight: 750, borderRadius: 2 }}
+                              >
+                                Clearance
+                              </Button>
+                            ) : (
+                              <Typography variant="caption" sx={{ color: C.muted, fontWeight: 700 }}>{p.status}</Typography>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ));
+                    })()}
+                    {projects.filter(r => r.type === 'CAPITAL_PROJECT' || r.type === 'BILL_REQUISITION').length === 0 && (
                       <TableRow>
                         <TableCell colSpan={6} align="center" sx={{ py: 4, color: C.muted }}>
                           No capital project requests recorded.
@@ -2526,6 +2659,7 @@ export default function BishopsDashboard() {
                   </TableBody>
                 </Table>
               </TableContainer>
+              {renderTablePagination(projects.filter(r => r.type === 'CAPITAL_PROJECT' || r.type === 'BILL_REQUISITION').length, projectsPage, setProjectsPage)}
             </Card>
           </Box>
         )}

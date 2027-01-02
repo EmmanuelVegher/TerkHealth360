@@ -65,6 +65,7 @@ import {
   FilterList,
   Settings,
   BeachAccess,
+  Print,
 } from '@mui/icons-material';
 import { useLocation } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
@@ -552,6 +553,8 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
     openingBalance: 0,
     isPrimary: false,
     onCallLead: false,
+    autoMapUnitLead: true,
+    unitLeadSupervisorId: '',
   });
 
   // Staff list matching selected role in Assign Dialog (Admins see all staff; Supervisors only see their mapped subordinates)
@@ -602,14 +605,19 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
       'Antenatal & Maternity Clinic',
     ],
     Nurse: [
-      'Outpatient Triage & Vitals Desk',
-      'General Medical & Surgical Ward',
-      'Maternity & Labour Ward',
+      'Maternity Ward',
+      'Labour & Delivery Ward',
+      'Medical Ward',
+      'Surgical Ward',
+      'OPD (Outpatient Triage & Vitals)',
+      'Theatre (Operating Theatre & PACU)',
+      'Accident & Emergency (A&E)',
       'Paediatric Ward',
-      'Emergency & Resuscitation Bay',
       'Intensive Care Unit (ICU)',
       'Private / VIP Ward',
-      'Operating Theatre & PACU Recovery',
+      'Antenatal Clinic (ANC)',
+      'Immunization / EPI Clinic',
+      'TB-DOTS / ART Clinic',
     ],
     Cashier: [
       'Main Outpatient Cash Desk #01',
@@ -1120,6 +1128,293 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
     }
   };
 
+  // ── Official Printable Duty Roster (Supports both Schedule List & Monthly 1-31 Wall Matrix) ──
+  const handlePrintDutyRoster = (forcedMode?: 'list' | 'monthly') => {
+    const mode = forcedMode || (shiftViewMode === 'calendar' ? 'monthly' : 'list');
+    const esc = (v: any) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const unitLabel =
+      effectiveRoleFilter === 'ALL'
+        ? 'All Hospital Units & Departments'
+        : effectiveRoleFilter;
+    const filterNote = searchQuery.trim()
+      ? ` • Filter: "${searchQuery.trim()}"`
+      : '';
+    const printedAt = new Date().toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const getShortShiftCode = (s: any): { code: string; bg: string; fg: string } => {
+      const label = `${s.shiftType || ''} ${s.shiftName || ''} ${getShiftDisplayName(s)}`.toLowerCase();
+      if (label.includes('night')) return { code: 'N', bg: '#ede9fe', fg: '#5b21b6' };
+      if (label.includes('afternoon') || label.includes('evening')) return { code: 'A', bg: '#fef3c7', fg: '#92400e' };
+      if (label.includes('morning')) return { code: 'M', bg: '#dbeafe', fg: '#1e40af' };
+      if (label.includes('call') || label.includes('24')) return { code: '24H', bg: '#fee2e2', fg: '#991b1b' };
+      if (label.includes('off') || label.includes('leave')) return { code: 'OFF', bg: '#f1f5f9', fg: '#64748b' };
+      return { code: 'D', bg: '#dcfce7', fg: '#166534' };
+    };
+
+    let bodyHtml = '';
+
+    if (mode === 'monthly') {
+      const monthPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-`;
+      const monthShifts = filteredShifts.filter((s: any) =>
+        String(s.scheduledDate || '').startsWith(monthPrefix)
+      );
+
+      // Build unique staff rows from month shifts (or filtered employees if none scheduled yet)
+      const staffMap = new Map<
+        string,
+        { staffId: string; name: string; ward: string; role: string; byDay: Record<number, any[]> }
+      >();
+
+      for (const s of monthShifts) {
+        const sid = String(s.cashierId || s.userId || s.cashierName || s.name || '');
+        const cleanName = String(s.cashierName || s.name || sid).replace(/\s*\([^)]*\)\s*$/, '').trim();
+        const entry: { staffId: string; name: string; ward: string; role: string; byDay: Record<number, any[]> } =
+          staffMap.get(sid) || {
+            staffId: sid,
+            name: cleanName,
+            ward: s.location || '—',
+            role: s.staffRole || s.role || '',
+            byDay: {} as Record<number, any[]>,
+          };
+        if (s.location && entry.ward === '—') entry.ward = s.location;
+        const dayNum = parseInt(String(s.scheduledDate || '').slice(8, 10), 10);
+        if (!isNaN(dayNum) && dayNum >= 1 && dayNum <= daysInCurrentMonth) {
+          if (!entry.byDay[dayNum]) entry.byDay[dayNum] = [];
+          entry.byDay[dayNum].push(s);
+        }
+        staffMap.set(sid, entry);
+      }
+
+      const staffRows = Array.from(staffMap.values()).sort((a, b) =>
+        `${a.ward} ${a.name}`.localeCompare(`${b.ward} ${b.name}`)
+      );
+
+      const dayHeaders = Array.from({ length: daysInCurrentMonth }, (_, i) => {
+        const d = i + 1;
+        const dow = new Date(calYear, calMonth, d).toLocaleDateString('en-US', { weekday: 'narrow' });
+        const isWeekend = dow === 'S';
+        return `<th class="day-col ${isWeekend ? 'wknd' : ''}">${d}<br/><span class="dow">${dow}</span></th>`;
+      }).join('');
+
+      const rowsHtml =
+        staffRows.length === 0
+          ? `<tr><td colspan="${daysInCurrentMonth + 3}" style="text-align:center;padding:18px;color:#64748b;">No shifts scheduled for ${esc(monthName)} under the current filter.</td></tr>`
+          : staffRows
+              .map((row, idx) => {
+                const cells = Array.from({ length: daysInCurrentMonth }, (_, i) => {
+                  const d = i + 1;
+                  const list = row.byDay[d] || [];
+                  if (list.length === 0) return `<td class="day-cell empty">—</td>`;
+                  const badges = list
+                    .map((s) => {
+                      const b = getShortShiftCode(s);
+                      return `<span class="badge" style="background:${b.bg};color:${b.fg};">${b.code}</span>`;
+                    })
+                    .join('');
+                  return `<td class="day-cell">${badges}</td>`;
+                }).join('');
+                return `<tr>
+                  <td class="num-col">${idx + 1}</td>
+                  <td class="name-col"><strong>${esc(row.name)}</strong><div class="sub">${esc(row.staffId)}</div></td>
+                  <td class="ward-col">${esc(row.ward)}</td>
+                  ${cells}
+                </tr>`;
+              })
+              .join('');
+
+      bodyHtml = `
+        <div class="meta-bar">
+          <div><strong>Period:</strong> ${esc(monthName)} (Monthly Duty Roster Matrix)</div>
+          <div><strong>Unit / Scope:</strong> ${esc(unitLabel)}${esc(filterNote)}</div>
+          <div><strong>Staff Scheduled:</strong> ${staffRows.length} &bull; <strong>Total Slots:</strong> ${monthShifts.length}</div>
+        </div>
+        <table class="roster-table matrix-table">
+          <thead>
+            <tr>
+              <th class="num-col">#</th>
+              <th class="name-col">Staff Name / ID</th>
+              <th class="ward-col">Ward / Station</th>
+              ${dayHeaders}
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="legend">
+          <strong>Shift Legend:</strong>
+          <span class="badge" style="background:#dbeafe;color:#1e40af;">M</span> Morning &nbsp;
+          <span class="badge" style="background:#fef3c7;color:#92400e;">A</span> Afternoon/Evening &nbsp;
+          <span class="badge" style="background:#ede9fe;color:#5b21b6;">N</span> Night &nbsp;
+          <span class="badge" style="background:#fee2e2;color:#991b1b;">24H</span> 24-Hr Call &nbsp;
+          <span class="badge" style="background:#dcfce7;color:#166534;">D</span> Standard Day &nbsp;
+          <span class="badge" style="background:#f1f5f9;color:#64748b;">—</span> Off / Unassigned
+        </div>
+      `;
+    } else {
+      const sortedShifts = [...filteredShifts].sort((a: any, b: any) => {
+        const dCmp = String(a.scheduledDate || '').localeCompare(String(b.scheduledDate || ''));
+        if (dCmp !== 0) return dCmp;
+        const locCmp = String(a.location || '').localeCompare(String(b.location || ''));
+        if (locCmp !== 0) return locCmp;
+        return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+      });
+
+      const rowsHtml =
+        sortedShifts.length === 0
+          ? `<tr><td colspan="8" style="text-align:center;padding:18px;color:#64748b;">No duty shifts match the current filter.</td></tr>`
+          : sortedShifts
+              .map((s: any, idx: number) => {
+                const cleanName = String(s.cashierName || s.name || 'Staff Member').replace(/\s*\([^)]*\)\s*$/, '').trim();
+                const empRec = employees.find((e: any) => e.id === s.cashierId || e.userId === s.userId);
+                const empId = empRec?.id || s.cashierId || '—';
+                const statusLabel =
+                  s.status === 'OPEN'
+                    ? 'ON DUTY'
+                    : s.status === 'PENDING_MATRON_APPROVAL'
+                    ? 'PENDING MATRON'
+                    : String(s.status || 'SCHEDULED');
+                return `<tr>
+                  <td style="text-align:center;">${idx + 1}</td>
+                  <td style="white-space:nowrap;font-weight:600;">${esc(s.scheduledDate || todayStr)}</td>
+                  <td style="font-family:monospace;font-size:10px;">${esc(empId)}</td>
+                  <td><strong>${esc(cleanName)}</strong></td>
+                  <td>${esc(s.staffRole || empRec?.designation || empRec?.role || '—')}</td>
+                  <td><strong>${esc(s.location || '—')}</strong></td>
+                  <td>${esc(getShiftDisplayName(s))} (${esc(s.startTime || '07:00')} – ${esc(s.endTime || '15:00')})</td>
+                  <td style="font-weight:700;">${esc(statusLabel)}</td>
+                </tr>`;
+              })
+              .join('');
+
+      bodyHtml = `
+        <div class="meta-bar">
+          <div><strong>Report:</strong> Official Staff Duty Roster Schedule</div>
+          <div><strong>Unit / Scope:</strong> ${esc(unitLabel)}${esc(filterNote)}</div>
+          <div><strong>Total Duty Slots:</strong> ${sortedShifts.length}</div>
+        </div>
+        <table class="roster-table">
+          <thead>
+            <tr>
+              <th style="width:32px;text-align:center;">#</th>
+              <th>Date</th>
+              <th>Staff ID</th>
+              <th>Staff Name</th>
+              <th>Role / Cadre</th>
+              <th>Ward / Duty Station</th>
+              <th>Shift &amp; Duty Hours</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+    }
+
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Duty Roster - Faith Foundation Mission Hospital, Nsukka</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #0f172a; margin: 0; padding: 0; font-size: 11px; }
+    .header { text-align: center; border-bottom: 2.5px solid #1e3a8a; padding-bottom: 8px; margin-bottom: 10px; }
+    .header h1 { margin: 0; font-size: 17px; color: #1e3a8a; letter-spacing: 0.4px; text-transform: uppercase; }
+    .header .motto { font-size: 11px; color: #0d9488; font-weight: 700; margin-top: 2px; }
+    .header .doc-title { margin-top: 5px; font-size: 13px; font-weight: 800; color: #0f172a; letter-spacing: 0.6px; text-transform: uppercase; }
+    .meta-bar { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 12px; margin-bottom: 10px; font-size: 11px; }
+    .roster-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+    .roster-table th, .roster-table td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; vertical-align: middle; }
+    .roster-table thead th { background: #1e3a8a; color: #ffffff; font-weight: 700; font-size: 10px; }
+    .roster-table tbody tr:nth-child(even) { background: #f8fafc; }
+    .matrix-table th, .matrix-table td { padding: 3px 2px; font-size: 9px; }
+    .matrix-table .num-col { width: 22px; text-align: center; }
+    .matrix-table .name-col { min-width: 115px; padding-left: 5px; }
+    .matrix-table .name-col .sub { font-size: 8px; color: #64748b; font-family: monospace; }
+    .matrix-table .ward-col { min-width: 85px; padding-left: 4px; font-weight: 600; }
+    .matrix-table .day-col { text-align: center; width: 22px; line-height: 1.1; }
+    .matrix-table .day-col .dow { font-weight: 400; font-size: 8px; opacity: 0.85; }
+    .matrix-table .day-col.wknd { background: #312e81; }
+    .matrix-table .day-cell { text-align: center; }
+    .matrix-table .day-cell.empty { color: #cbd5e1; }
+    .badge { display: inline-block; padding: 1px 4px; border-radius: 3px; font-weight: 800; font-size: 8.5px; line-height: 1.2; }
+    .legend { font-size: 10px; margin-bottom: 16px; color: #334155; }
+    .signatures { display: flex; justify-content: space-between; gap: 24px; margin-top: 22px; page-break-inside: avoid; }
+    .sig-box { flex: 1; border-top: 1px solid #334155; padding-top: 5px; font-size: 10.5px; }
+    .sig-box .label { font-weight: 700; color: #1e3a8a; }
+    .sig-box .sub { color: #64748b; font-size: 9.5px; margin-top: 2px; }
+    .footer { margin-top: 14px; text-align: center; font-size: 9px; color: #64748b; border-top: 1px dashed #cbd5e1; padding-top: 6px; }
+    @media print {
+      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>Faith Foundation Mission Hospital, Nsukka</h1>
+    <div class="motto">JEHOVAH RAPHA &bull; Anglican Diocese of Nsukka</div>
+    <div class="doc-title">Official Staff Duty Roster Schedule</div>
+  </div>
+  ${bodyHtml}
+  <div class="signatures">
+    <div class="sig-box">
+      <div class="label">Prepared By (Unit Lead / Ward Head): ${esc(loggedInName)}</div>
+      <div class="sub">Signature &amp; Date: ____________________________</div>
+    </div>
+    <div class="sig-box">
+      <div class="label">Approved By (Matron / DNS / Hospital Administrator)</div>
+      <div class="sub">Signature &amp; Date: ____________________________</div>
+    </div>
+  </div>
+  <div class="footer">
+    Printed on ${esc(printedAt)} &bull; Faith Foundation Mission Hospital HMIS &bull; Built by Terk-Age LTD (info@terkage.com &bull; https://terkage.com)
+  </div>
+</body>
+</html>`;
+
+    // Print via hidden iframe so popup blockers never interfere (works in Chrome, Safari, Firefox & Electron)
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (doc) {
+      doc.open();
+      doc.write(html);
+      doc.close();
+      setTimeout(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } finally {
+          setTimeout(() => {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 2000);
+        }
+      }, 250);
+    } else {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      enqueueSnackbar('Unable to open print preview on this browser.', { variant: 'warning' });
+    }
+  };
+
   const handleAddShiftDefinition = async () => {
     if (!shiftForm.code || !shiftForm.name) {
       enqueueSnackbar('Please fill in Shift Code and Name', { variant: 'warning' });
@@ -1617,7 +1912,17 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
             )}
           </Tabs>
 
-          <Stack direction="row" spacing={1.5} alignItems="center">
+          <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+            <Button
+              size="small"
+              variant="outlined"
+              color="primary"
+              startIcon={<Print fontSize="small" />}
+              onClick={() => handlePrintDutyRoster()}
+              sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2, height: 30, px: 1.5 }}
+            >
+              {shiftViewMode === 'calendar' ? 'Print Monthly Roster' : 'Print Duty Roster'}
+            </Button>
             {isAdmin ? (
               <Chip
                 label={myShiftsOnly ? `Showing My Shifts (${loggedInName})` : 'Show All Hospital Staff'}
@@ -3073,7 +3378,7 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
               freeSolo
               options={ROLE_DUTY_STATIONS[assignRosterForm.role] || ['General Hospital Desk']}
               value={assignRosterForm.location}
-              onChange={(_, val) => setAssignRosterForm(f => ({ ...f, location: val || '' }))}
+              onChange={(_, val) => setAssignRosterForm(f => ({ ...f, location: val || '', unitLeadSupervisorId: '' }))}
               onInputChange={(_, val) => setAssignRosterForm(f => ({ ...f, location: val }))}
               renderInput={(params) => (
                 <TextField
@@ -3081,10 +3386,118 @@ export const CentralizedDutyRoster: React.FC<CentralizedDutyRosterProps> = ({ in
                   label="Step 5: Duty Station / Ward / Location *"
                   size="small"
                   fullWidth
-                  placeholder="Select a role station or type a custom location..."
+                  placeholder="Select ward (Maternity, Medical Ward, Surgical Ward, OPD, Theatre...)"
                 />
               )}
             />
+
+            {/* Auto-Map Nursing / Ward Staff Under Selected Ward's Unit Lead */}
+            {assignRosterForm.role === 'Nurse' && (() => {
+              const locLower = (assignRosterForm.location || '').toLowerCase();
+              const WARD_KEYWORDS: string[][] = [
+                ['maternity', 'labour', 'labor', 'anc', 'antenatal', 'postnatal', 'obstetric'],
+                ['medical ward', 'general medicine', 'medical'],
+                ['surgical ward', 'surgery', 'surgical'],
+                ['opd', 'outpatient', 'triage'],
+                ['theatre', 'theater', 'operating', 'pacu'],
+                ['emergency', 'a&e', 'trauma', 'resuscitation'],
+                ['paediatric', 'pediatric', 'paed', 'peds'],
+                ['icu', 'intensive care'],
+                ['private', 'vip'],
+                ['immunization', 'epi'],
+                ['tb-dots', 'tb ', 'art clinic', 'hiv'],
+              ];
+              const activeKws =
+                WARD_KEYWORDS.find(grp => grp.some(kw => locLower.includes(kw))) ||
+                locLower.split(/[\s/&()-]+/).filter(w => w.length >= 3);
+
+              const leaderCandidates = employees.filter((e: any) => {
+                if (e.id === assignRosterForm.staffId) return false;
+                const lr = String(e.unitLeadershipRole || '').toUpperCase();
+                const desig = String(e.designation || e.role || '').toLowerCase();
+                return (
+                  lr === 'DEPUTY_LEAD' ||
+                  lr === 'UNIT_LEAD' ||
+                  /unit\s*head|ward\s*head|in-charge|matron|director of nursing|chief nursing/i.test(desig)
+                );
+              });
+
+              const matchesWard = (e: any) => {
+                const hay = [
+                  e.department || '',
+                  e.designation || '',
+                  ...(Array.isArray(e.additionalDepartments) ? e.additionalDepartments : []),
+                ].join(' ').toLowerCase();
+                return activeKws.some(kw => hay.includes(kw));
+              };
+
+              const autoMatchedLead =
+                leaderCandidates.find((e: any) => String(e.unitLeadershipRole || '').toUpperCase() === 'DEPUTY_LEAD' && matchesWard(e)) ||
+                leaderCandidates.find((e: any) => matchesWard(e)) ||
+                leaderCandidates.find((e: any) =>
+                  String(e.unitLeadershipRole || '').toUpperCase() === 'UNIT_LEAD' &&
+                  /nurs|matron|midwif|dns/i.test(`${e.department || ''} ${e.designation || ''}`)
+                );
+
+              const effectiveLead = assignRosterForm.unitLeadSupervisorId
+                ? leaderCandidates.find((e: any) => e.id === assignRosterForm.unitLeadSupervisorId) || autoMatchedLead
+                : autoMatchedLead;
+
+              return (
+                <Box sx={{ p: 1.5, bgcolor: '#f0f9ff', borderRadius: 2, border: '1px solid #bae6fd' }}>
+                  <FormControlLabel
+                    control={
+                      <Switch
+                        size="small"
+                        checked={assignRosterForm.autoMapUnitLead}
+                        onChange={e => setAssignRosterForm(f => ({ ...f, autoMapUnitLead: e.target.checked }))}
+                        color="primary"
+                      />
+                    }
+                    label={
+                      <Typography variant="caption" fontWeight={800} color="#0369a1">
+                        Auto-map nurse under this ward&apos;s Unit Lead (Supervisor)
+                      </Typography>
+                    }
+                  />
+                  {assignRosterForm.autoMapUnitLead && (
+                    <Box sx={{ mt: 1, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      {effectiveLead ? (
+                        <Typography variant="caption" color="#0c4a6e" sx={{ display: 'block' }}>
+                          Will map supervisor to:{' '}
+                          <strong>
+                            {effectiveLead.firstName} {effectiveLead.lastName}
+                          </strong>{' '}
+                          ({effectiveLead.designation || effectiveLead.role}
+                          {effectiveLead.unitLeadershipRole && effectiveLead.unitLeadershipRole !== 'NONE'
+                            ? ` • ${effectiveLead.unitLeadershipRole === 'DEPUTY_LEAD' ? 'Ward/Deputy Unit Lead' : 'Unit Lead'}`
+                            : ''})
+                        </Typography>
+                      ) : (
+                        <Typography variant="caption" color="warning.main">
+                          No Unit Lead / Deputy Lead is currently tagged for &quot;{assignRosterForm.location}&quot;. Select one below or assign a Ward Unit Head in Staff Management.
+                        </Typography>
+                      )}
+                      <FormControl fullWidth size="small">
+                        <InputLabel>Ward Unit Lead / Supervisor (Auto or Override)</InputLabel>
+                        <Select
+                          value={assignRosterForm.unitLeadSupervisorId || effectiveLead?.id || ''}
+                          label="Ward Unit Lead / Supervisor (Auto or Override)"
+                          onChange={e => setAssignRosterForm(f => ({ ...f, unitLeadSupervisorId: e.target.value }))}
+                          sx={{ bgcolor: '#fff', borderRadius: 1.5 }}
+                        >
+                          {leaderCandidates.map((ld: any) => (
+                            <MenuItem key={ld.id} value={ld.id}>
+                              {ld.firstName} {ld.lastName} — {ld.designation || ld.role} ({ld.department || 'Nursing'})
+                            </MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                    </Box>
+                  )}
+                </Box>
+              );
+            })()}
 
             {/* Step 6: Role Specific Fields (Float/Till for Cashiers, Lead for clinical) */}
             {assignRosterForm.role === 'Cashier' && (

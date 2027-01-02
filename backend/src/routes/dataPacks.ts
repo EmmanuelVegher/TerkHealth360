@@ -770,4 +770,295 @@ router.post('/import/commit', adminOnlyGuard, async (req: Request, res: Response
   }
 });
 
+// ── Safe .sql Upsert Parser & Validator (Rejects DROP / TRUNCATE / DELETE) ──
+function splitSqlStatements(sqlText: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let dollarTag: string | null = null;
+
+  for (let i = 0; i < sqlText.length; i++) {
+    const ch = sqlText[i];
+    const next = sqlText[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        current += '\n';
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+
+    if (dollarTag !== null) {
+      if (sqlText.startsWith(dollarTag, i)) {
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        dollarTag = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (inSingleQuote) {
+      current += ch;
+      if (ch === "'" && next === "'") {
+        current += next;
+        i++;
+      } else if (ch === "'") {
+        inSingleQuote = false;
+      }
+      continue;
+    }
+
+    if (inDoubleQuote) {
+      current += ch;
+      if (ch === '"' && next === '"') {
+        current += next;
+        i++;
+      } else if (ch === '"') {
+        inDoubleQuote = false;
+      }
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inDoubleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '$') {
+      const match = sqlText.slice(i).match(/^\$[A-Za-z0-9_]*\$/);
+      if (match) {
+        dollarTag = match[0];
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        continue;
+      }
+    }
+
+    if (ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) {
+        statements.push(trimmed);
+      }
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail.length > 0) {
+    statements.push(tail);
+  }
+  return statements;
+}
+
+function analyzeAndValidateSafeSql(sqlText: string, filename = '') {
+  const packHeaderMatch = sqlText.match(/^--\s*Pack:\s*(.+)$/m);
+  const packTitle = packHeaderMatch ? packHeaderMatch[1].trim() : (filename || 'Selective .sql Upsert Pack');
+
+  const rawStatements = splitSqlStatements(sqlText);
+  const insertStatements: Array<{ sql: string; table: string; hasOnConflict: boolean }> = [];
+  const tableMap = new Map<string, { table: string; statementCount: number; hasOnConflict: boolean }>();
+  let usesReplicaRole = false;
+
+  for (const stmt of rawStatements) {
+    const normalized = stmt.replace(/\s+/g, ' ').trim();
+    const upper = normalized.toUpperCase();
+
+    // Ignore transaction wrappers (we manage the transaction + SAVEPOINTs server-side)
+    if (upper === 'BEGIN' || upper === 'BEGIN TRANSACTION' || upper === 'COMMIT' || upper === 'END') {
+      continue;
+    }
+
+    // Track session_replication_role directives (applied safely via SAVEPOINT server-side)
+    if (/^SET\s+(LOCAL\s+)?SESSION_REPLICATION_ROLE\s*=/i.test(normalized)) {
+      if (/'replica'/i.test(normalized)) usesReplicaRole = true;
+      continue;
+    }
+
+    // Hard-block any destructive SQL
+    if (/^(DROP|TRUNCATE|DELETE|ALTER|GRANT|REVOKE|CREATE|COPY|VACUUM|REINDEX)\b/i.test(normalized)) {
+      const keyword = normalized.split(/\s+/)[0].toUpperCase();
+      throw new Error(
+        `Blocked unsafe SQL statement starting with "${keyword}". Safe Merge Import only allows non-destructive INSERT ... ON CONFLICT upsert files exported from Data Packs.`
+      );
+    }
+
+    // Only allow INSERT INTO statements
+    const insertMatch = normalized.match(/^INSERT\s+INTO\s+(?:"?public"?\.)?"?([A-Za-z0-9_]+)"?\s*\(/i);
+    if (!insertMatch) {
+      throw new Error(
+        `Unsupported SQL statement detected ("${normalized.slice(0, 60)}..."). Only INSERT INTO upsert statements are allowed in Safe Merge Import.`
+      );
+    }
+
+    const tableName = insertMatch[1];
+    const hasOnConflict = /\bON\s+CONFLICT\b/i.test(normalized);
+    insertStatements.push({ sql: stmt, table: tableName, hasOnConflict });
+
+    const existing = tableMap.get(tableName) || { table: tableName, statementCount: 0, hasOnConflict: true };
+    existing.statementCount += 1;
+    if (!hasOnConflict) existing.hasOnConflict = false;
+    tableMap.set(tableName, existing);
+  }
+
+  if (insertStatements.length === 0) {
+    throw new Error('No INSERT upsert statements were found in this .sql file.');
+  }
+
+  return {
+    packTitle,
+    usesReplicaRole,
+    insertStatements,
+    tableSummaries: Array.from(tableMap.values()),
+  };
+}
+
+// ── POST /api/data-packs/import/sql/preview — Dry-Run Preview for .sql Upsert ──
+router.post('/import/sql/preview', adminOnlyGuard, async (req: Request, res: Response) => {
+  try {
+    const sqlText = typeof req.body?.sql === 'string' ? req.body.sql : '';
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename : '';
+    if (!sqlText.trim()) {
+      return res.status(400).json({ success: false, message: 'Uploaded .sql file is empty.' });
+    }
+
+    const analysis = analyzeAndValidateSafeSql(sqlText, filename);
+    res.json({
+      success: true,
+      preview: {
+        format: 'sql',
+        packTitle: analysis.packTitle,
+        totalStatements: analysis.insertStatements.length,
+        usesReplicaRole: analysis.usesReplicaRole,
+        tableSummaries: analysis.tableSummaries.map((t) => ({
+          table: t.table,
+          conflictCol: t.hasOnConflict ? 'ON CONFLICT DO UPDATE' : 'INSERT',
+          totalInPack: t.statementCount,
+          newRows: t.statementCount,
+          existingUpdates: 0,
+        })),
+        jsonFiles: [],
+      },
+    });
+  } catch (err: any) {
+    console.error('[DataPacks] SQL Preview error:', err?.message || err);
+    res.status(400).json({ success: false, message: err?.message || 'Failed to validate .sql file.' });
+  }
+});
+
+// ── POST /api/data-packs/import/sql/commit — Safe Transactional .sql Upsert ────
+router.post('/import/sql/commit', adminOnlyGuard, async (req: Request, res: Response) => {
+  try {
+    const sqlText = typeof req.body?.sql === 'string' ? req.body.sql : '';
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename : '';
+    if (!sqlText.trim()) {
+      return res.status(400).json({ success: false, message: 'Uploaded .sql file is empty.' });
+    }
+
+    const analysis = analyzeAndValidateSafeSql(sqlText, filename);
+    const tableStatsMap = new Map<string, { table: string; merged: number; skipped: number }>();
+    const sampleErrors: string[] = [];
+
+    await prisma.$transaction(
+      async (tx) => {
+        let replicaEnabled = false;
+        if (analysis.usesReplicaRole) {
+          try {
+            await tx.$executeRawUnsafe(`SAVEPOINT sp_sql_rep_on`);
+            await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'replica'`);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_sql_rep_on`);
+            replicaEnabled = true;
+          } catch {
+            try { await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT sp_sql_rep_on`); } catch {}
+          }
+        }
+
+        for (let idx = 0; idx < analysis.insertStatements.length; idx++) {
+          const item = analysis.insertStatements[idx];
+          const stat = tableStatsMap.get(item.table) || { table: item.table, merged: 0, skipped: 0 };
+          const spName = `sp_sql_row_${idx}`;
+          try {
+            await tx.$executeRawUnsafe(`SAVEPOINT ${spName}`);
+            await tx.$executeRawUnsafe(item.sql);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${spName}`);
+            stat.merged += 1;
+          } catch (stmtErr: any) {
+            try { await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${spName}`); } catch {}
+            stat.skipped += 1;
+            if (sampleErrors.length < 10) {
+              sampleErrors.push(`[${item.table}] ${stmtErr?.message?.split('\n')[0] || 'Statement failed'}`);
+            }
+          }
+          tableStatsMap.set(item.table, stat);
+        }
+
+        if (replicaEnabled) {
+          try {
+            await tx.$executeRawUnsafe(`SAVEPOINT sp_sql_rep_off`);
+            await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = 'origin'`);
+            await tx.$executeRawUnsafe(`RELEASE SAVEPOINT sp_sql_rep_off`);
+          } catch {
+            try { await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT sp_sql_rep_off`); } catch {}
+          }
+        }
+      },
+      { maxWait: 20000, timeout: 180000 }
+    );
+
+    const tableStats = Array.from(tableStatsMap.values());
+    const totalMerged = tableStats.reduce((s, r) => s + r.merged, 0);
+    const totalSkipped = tableStats.reduce((s, r) => s + r.skipped, 0);
+
+    res.json({
+      success: true,
+      message: `Safely executed .sql upsert: ${totalMerged} statement(s) merged across ${tableStats.length} table(s)${totalSkipped ? ` (${totalSkipped} skipped)` : ''}. No unrelated tables were touched.`,
+      data: {
+        totalMerged,
+        totalSkipped,
+        tableStats,
+        mergedJsonFiles: [],
+        sampleErrors,
+      },
+    });
+  } catch (err: any) {
+    console.error('[DataPacks] SQL Commit error:', err);
+    res.status(400).json({ success: false, message: err?.message || 'Failed to execute .sql upsert pack.' });
+  }
+});
+
 export default router;

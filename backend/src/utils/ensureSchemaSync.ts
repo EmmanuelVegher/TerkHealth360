@@ -1,4 +1,69 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { fileURLToPath } from 'url';
 import { prisma } from '../prisma.js';
+
+const execFileAsync = promisify(execFile);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+/**
+ * Runs a safe, additive-only `prisma db push --skip-generate` (NEVER passing --accept-data-loss)
+ * whenever `backend/prisma/schema.prisma` changes on a newer Electron or server build.
+ * Tracked via SHA-256 hash in `system_config` so subsequent boots skip it in 0ms.
+ */
+async function autoSyncPrismaSchemaIfChanged(): Promise<void> {
+  const candidateSchemas = [
+    path.resolve(__dirname, '../../prisma/schema.prisma'),
+    path.resolve(process.cwd(), 'prisma/schema.prisma'),
+    path.resolve(process.cwd(), 'backend/prisma/schema.prisma'),
+  ];
+  const schemaPath = candidateSchemas.find((p) => fs.existsSync(p));
+  if (!schemaPath) return;
+
+  const schemaContent = fs.readFileSync(schemaPath, 'utf-8');
+  const currentHash = crypto.createHash('sha256').update(schemaContent).digest('hex');
+
+  try {
+    const existing = await prisma.systemConfig.findUnique({
+      where: { key: 'prisma_schema_sync_hash' },
+    }).catch(() => null);
+    if (existing?.value === currentHash) {
+      return; // Schema already synced for this exact build
+    }
+  } catch {
+    // system_config might not exist yet on a brand-new DB; proceed with push
+  }
+
+  const backendRoot = path.resolve(schemaPath, '../..');
+  const prismaCli = path.join(backendRoot, 'node_modules', 'prisma', 'build', 'index.js');
+  if (!fs.existsSync(prismaCli)) {
+    console.warn('[SchemaSync] Prisma CLI not bundled at', prismaCli, '— relying on SQL ensureSchemaSync statements.');
+    return;
+  }
+
+  try {
+    console.log('[SchemaSync] Detected updated prisma/schema.prisma — running safe additive `prisma db push --skip-generate`...');
+    await execFileAsync(process.execPath, [prismaCli, 'db', 'push', '--skip-generate', '--schema', schemaPath], {
+      cwd: backendRoot,
+      env: process.env,
+      timeout: 120000,
+      maxBuffer: 1024 * 1024 * 10,
+    });
+    await prisma.systemConfig.upsert({
+      where: { key: 'prisma_schema_sync_hash' },
+      update: { value: currentHash },
+      create: { key: 'prisma_schema_sync_hash', value: currentHash },
+    }).catch(() => {});
+    console.log('[SchemaSync] Prisma schema auto-synced successfully (hash:', currentHash.slice(0, 12), ').');
+  } catch (err: any) {
+    // Never crash startup — if Prisma detects a destructive change, it safely refuses without --accept-data-loss
+    console.warn('[SchemaSync] Safe prisma db push skipped/warning:', err?.stderr || err?.message || err);
+  }
+}
 
 /**
  * ensureSchemaSync.ts
@@ -8,6 +73,9 @@ import { prisma } from '../prisma.js';
  * ─────────────────────────────────────────────────────────────────────────────
  */
 export async function ensureSchemaSync(): Promise<void> {
+  // 0. Automatically apply any new additive tables/columns from prisma/schema.prisma on updated builds
+  await autoSyncPrismaSchemaIfChanged().catch(() => {});
+
   const statements = [
     // 1. Staff regulatory & licensing columns + phone login support
     `ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT`,
@@ -202,6 +270,34 @@ export async function ensureSchemaSync(): Promise<void> {
       status TEXT DEFAULT 'SUCCESS',
       error_message TEXT,
       payload JSONB,
+      created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    )`,
+
+    // 13. Recent operational columns & tables (Warehouse -> Department link, Newborn chest circumference, Staff rotation requests)
+    `ALTER TABLE warehouse_locations ADD COLUMN IF NOT EXISTS department_id TEXT`,
+    `ALTER TABLE warehouse_locations ADD COLUMN IF NOT EXISTS "departmentId" TEXT`,
+    `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS chest_circumference DOUBLE PRECISION`,
+    `ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS "chestCircumference" DOUBLE PRECISION`,
+    `CREATE TABLE IF NOT EXISTS staff_rotation_requests (
+      id TEXT PRIMARY KEY,
+      employee_id TEXT NOT NULL,
+      user_id TEXT,
+      staff_name TEXT NOT NULL,
+      staff_role TEXT,
+      from_department_id TEXT,
+      from_department_name TEXT,
+      to_department_id TEXT,
+      to_department_name TEXT NOT NULL,
+      effective_date TEXT NOT NULL,
+      reason TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING_MATRON_APPROVAL',
+      requested_by_id TEXT,
+      requested_by_name TEXT,
+      requested_by_role TEXT,
+      approved_by_id TEXT,
+      approved_by_name TEXT,
+      approved_at TIMESTAMP WITHOUT TIME ZONE,
+      rejection_reason TEXT,
       created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
     )`
   ];

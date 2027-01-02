@@ -4,7 +4,7 @@ import {
   Box, Grid, Card, CardContent, Typography, Tabs, Tab, Button, TextField,
   MenuItem, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
   Paper, Dialog, DialogTitle, DialogContent, DialogActions, Chip, Alert,
-  LinearProgress, Divider, IconButton, Stack, Avatar, Tooltip, InputAdornment,
+  LinearProgress, CircularProgress, Divider, IconButton, Stack, Avatar, Tooltip, InputAdornment,
   TablePagination
 } from '@mui/material';
 import {
@@ -143,6 +143,7 @@ const TechnicalArchitecture = () => {
   const [deleteBackupModalOpen, setDeleteBackupModalOpen] = useState(false);
   const [selectedBackupForDelete, setSelectedBackupForDelete] = useState<any | null>(null);
   const [isDeletingBackup, setIsDeletingBackup] = useState(false);
+  const [downloadingBackupId, setDownloadingBackupId] = useState<string | null>(null);
 
   // ─── Fetch All Architecture Data from PostgreSQL ──────────────────────────
   const fetchData = useCallback(async () => {
@@ -374,31 +375,60 @@ const TechnicalArchitecture = () => {
 
   const handleDownloadBackup = async (backup: any) => {
     const filename = backup.filename || `${backup.snapshotId || backup.id}.dump`;
-    enqueueSnackbar(`Preparing download for ${filename}...`, { variant: 'info' });
+    const rowKey = backup.id || backup.snapshotId || filename;
+    setDownloadingBackupId(rowKey);
+    enqueueSnackbar(`Downloading ${filename}... Please wait until the save completes.`, { variant: 'info' });
+
+    const token = localStorage.getItem('token') || '';
+    const backupParam = encodeURIComponent(backup.id || backup.snapshotId);
+    const url = `${API_BASE_URL}/architecture/dr/download/${backupParam}?token=${encodeURIComponent(token)}&filename=${encodeURIComponent(filename)}&snapshotId=${encodeURIComponent(backup.snapshotId || '')}`;
 
     try {
-      const token = localStorage.getItem('token') || '';
-      const backupParam = encodeURIComponent(backup.id || backup.snapshotId);
-      const url = `${API_BASE_URL}/architecture/dr/download/${backupParam}?token=${encodeURIComponent(token)}&filename=${encodeURIComponent(filename)}&snapshotId=${encodeURIComponent(backup.snapshotId || '')}`;
+      // Download via the page's authenticated fetch session and save as a local Blob URL.
+      // This avoids Chrome's "Check Internet connection" failure when <a href="https://localhost:5173/...">
+      // hits a self-signed HTTPS dev certificate or Vite proxy stream reset on large 250MB+ SQL files.
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        cache: 'no-store',
+      });
 
-      // Stream directly to the browser Downloads manager via anchor tag
-      // This eliminates browser RAM exhaustion from in-memory ArrayBuffer/Blob buffering
+      if (!response.ok) {
+        const errPayload = await response.json().catch(() => ({}));
+        throw new Error(errPayload?.message || `Download failed with HTTP ${response.status}`);
+      }
+
+      const blob = await response.blob();
+      const blobUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = url;
+      link.href = blobUrl;
       link.setAttribute('download', filename);
-      link.setAttribute('target', '_blank');
       link.style.display = 'none';
       document.body.appendChild(link);
       link.click();
 
       setTimeout(() => {
         link.remove();
-      }, 1000);
+        window.URL.revokeObjectURL(blobUrl);
+      }, 60000);
 
-      enqueueSnackbar(`Download started for ${filename}`, { variant: 'success' });
+      enqueueSnackbar(`Downloaded ${filename} (${(blob.size / (1024 * 1024)).toFixed(1)} MB) to your laptop!`, { variant: 'success' });
     } catch (err: any) {
-      console.error('Download error:', err);
-      enqueueSnackbar('Could not download backup file directly', { variant: 'warning' });
+      console.error('Blob download error, falling back to direct link:', err);
+      try {
+        const fallbackLink = document.createElement('a');
+        fallbackLink.href = url;
+        fallbackLink.setAttribute('download', filename);
+        fallbackLink.style.display = 'none';
+        document.body.appendChild(fallbackLink);
+        fallbackLink.click();
+        setTimeout(() => fallbackLink.remove(), 1000);
+        enqueueSnackbar(`Started direct download for ${filename}`, { variant: 'info' });
+      } catch {
+        enqueueSnackbar(err?.message || 'Could not download backup file', { variant: 'error' });
+      }
+    } finally {
+      setDownloadingBackupId(null);
     }
   };
 
@@ -1319,14 +1349,21 @@ const TechnicalArchitecture = () => {
                             >
                               Restore
                             </Button>
-                            <Tooltip title="Download Backup Archive">
-                              <IconButton
-                                size="small"
-                                onClick={() => handleDownloadBackup(b)}
-                                sx={{ border: '1px solid #e2e8f0', p: 0.5 }}
-                              >
-                                <Download sx={{ fontSize: 16, color: '#475569' }} />
-                              </IconButton>
+                            <Tooltip title={downloadingBackupId === (b.id || b.snapshotId || b.filename) ? 'Downloading...' : 'Download Backup Archive'}>
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  disabled={downloadingBackupId !== null}
+                                  onClick={() => handleDownloadBackup(b)}
+                                  sx={{ border: '1px solid #e2e8f0', p: 0.5 }}
+                                >
+                                  {downloadingBackupId === (b.id || b.snapshotId || b.filename) ? (
+                                    <CircularProgress size={16} />
+                                  ) : (
+                                    <Download sx={{ fontSize: 16, color: '#475569' }} />
+                                  )}
+                                </IconButton>
+                              </span>
                             </Tooltip>
                             <Tooltip title="Delete Backup Snapshot">
                               <IconButton

@@ -55,6 +55,7 @@ const ModuleDataPacks: React.FC = () => {
   // Import / Merge state
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [uploadedPack, setUploadedPack] = useState<any | null>(null);
+  const [uploadedSqlText, setUploadedSqlText] = useState<string | null>(null);
   const [preview, setPreview] = useState<any | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [committing, setCommitting] = useState(false);
@@ -114,38 +115,60 @@ const ModuleDataPacks: React.FC = () => {
     setMergeResult(null);
     setPreview(null);
     setUploadedPack(null);
+    setUploadedSqlText(null);
     setUploadedFileName(file.name);
+
+    const lowerName = file.name.toLowerCase();
+    const isSqlFile = lowerName.endsWith('.sql');
 
     try {
       const text = await file.text();
+
+      if (isSqlFile) {
+        setUploadedSqlText(text);
+        setPreviewLoading(true);
+        const res = await api.post('/data-packs/import/sql/preview', { sql: text, filename: file.name }, { timeout: 120000 } as any);
+        setPreview(res.data?.preview || null);
+        enqueueSnackbar('SQL Dry-Run validation passed! Review target tables below before merging.', { variant: 'info' });
+        return;
+      }
+
       const parsed = JSON.parse(text);
       if (!parsed || parsed.format !== 'TERKHEALTH360_DATA_PACK' || !parsed.tables) {
-        enqueueSnackbar('Please upload a valid .json Data Pack exported from TerkHealth360.', { variant: 'warning' });
+        enqueueSnackbar('Please upload a valid .json Data Pack or .sql Upsert file exported from TerkHealth360.', { variant: 'warning' });
         return;
       }
       setUploadedPack(parsed);
       setPreviewLoading(true);
-      const res = await api.post('/data-packs/import/preview', { pack: parsed });
+      const res = await api.post('/data-packs/import/preview', { pack: parsed }, { timeout: 120000 } as any);
       setPreview(res.data?.preview || null);
       enqueueSnackbar('Dry-run preview ready! Review counts below before merging.', { variant: 'info' });
     } catch (err: any) {
-      enqueueSnackbar(err?.response?.data?.message || 'Could not parse or preview the uploaded JSON pack.', { variant: 'error' });
+      setUploadedSqlText(null);
+      setUploadedPack(null);
+      enqueueSnackbar(
+        err?.response?.data?.message || (isSqlFile ? 'Could not validate the uploaded .sql file.' : 'Could not parse or preview the uploaded JSON pack.'),
+        { variant: 'error' }
+      );
     } finally {
       setPreviewLoading(false);
     }
   };
 
   const handleCommitMerge = async () => {
-    if (!uploadedPack) return;
+    if (!uploadedPack && !uploadedSqlText) return;
     if (!window.confirm('Safely merge this data pack into the hospital database? No unrelated tables or records will be wiped.')) {
       return;
     }
     setCommitting(true);
     try {
-      const res = await api.post('/data-packs/import/commit', { pack: uploadedPack });
+      const res = uploadedSqlText
+        ? await api.post('/data-packs/import/sql/commit', { sql: uploadedSqlText, filename: uploadedFileName }, { timeout: 180000 } as any)
+        : await api.post('/data-packs/import/commit', { pack: uploadedPack }, { timeout: 180000 } as any);
       setMergeResult(res.data?.data || null);
       setPreview(null);
       setUploadedPack(null);
+      setUploadedSqlText(null);
       setUploadedFileName('');
       enqueueSnackbar(res.data?.message || 'Module Data Pack merged successfully!', { variant: 'success' });
       loadPacks();
@@ -299,14 +322,14 @@ const ModuleDataPacks: React.FC = () => {
               Safe Merge Import (Dry-Run Preview &rarr; Atomic Upsert)
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Upload any <code>.json</code> Data Pack exported from another laptop. Only rows in that pack are inserted or updated; every other department stays untouched.
+              Upload any <code>.json</code> Full Data Pack or safe <code>.sql</code> Upsert file exported from another laptop. Only rows in that pack are inserted or updated; every other department stays untouched.
             </Typography>
           </Box>
           <Box>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".json,application/json"
+              accept=".json,.sql,application/json,application/sql,text/plain"
               hidden
               onChange={handleFileSelected}
             />
@@ -316,7 +339,7 @@ const ModuleDataPacks: React.FC = () => {
               onClick={() => fileInputRef.current?.click()}
               sx={{ fontWeight: 800, textTransform: 'none', borderRadius: 2, px: 2.5 }}
             >
-              Select .json Data Pack
+              Select .json or .sql Pack
             </Button>
           </Box>
         </Stack>
@@ -333,8 +356,17 @@ const ModuleDataPacks: React.FC = () => {
             <Alert severity="warning" sx={{ mb: 2, borderRadius: 2 }}>
               <strong>Dry-Run Preview ({uploadedFileName}):</strong>{' '}
               <strong>{preview.packTitle}</strong> &bull;{' '}
-              <strong style={{ color: '#059669' }}>{preview.totalNew} new rows</strong> will be added,{' '}
-              <strong style={{ color: '#1d4ed8' }}>{preview.totalUpdates} existing rows</strong> will be updated. Zero data will be deleted.
+              {preview.format === 'sql' ? (
+                <>
+                  <strong style={{ color: '#059669' }}>{preview.totalStatements} safe SQL upsert statement(s)</strong> verified across{' '}
+                  <strong>{preview.tableSummaries.length} table(s)</strong>. Zero DROP/TRUNCATE statements detected.
+                </>
+              ) : (
+                <>
+                  <strong style={{ color: '#059669' }}>{preview.totalNew} new rows</strong> will be added,{' '}
+                  <strong style={{ color: '#1d4ed8' }}>{preview.totalUpdates} existing rows</strong> will be updated. Zero data will be deleted.
+                </>
+              )}
             </Alert>
 
             <TableContainer component={Paper} variant="outlined" sx={{ mb: 2, borderRadius: 2 }}>
@@ -342,10 +374,10 @@ const ModuleDataPacks: React.FC = () => {
                 <TableHead sx={{ bgcolor: '#1e293b', '& th': { color: '#fff', fontWeight: 800 } }}>
                   <TableRow>
                     <TableCell>Table</TableCell>
-                    <TableCell>Match Key</TableCell>
-                    <TableCell align="right">In Pack</TableCell>
-                    <TableCell align="right">New Rows</TableCell>
-                    <TableCell align="right">Will Update</TableCell>
+                    <TableCell>{preview.format === 'sql' ? 'Upsert Strategy' : 'Match Key'}</TableCell>
+                    <TableCell align="right">{preview.format === 'sql' ? 'Statements' : 'In Pack'}</TableCell>
+                    {preview.format !== 'sql' && <TableCell align="right">New Rows</TableCell>}
+                    {preview.format !== 'sql' && <TableCell align="right">Will Update</TableCell>}
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -353,9 +385,13 @@ const ModuleDataPacks: React.FC = () => {
                     <TableRow key={t.table}>
                       <TableCell sx={{ fontWeight: 700, fontFamily: 'monospace', fontSize: '0.78rem' }}>{t.table}</TableCell>
                       <TableCell sx={{ fontSize: '0.78rem' }}>{t.conflictCol}</TableCell>
-                      <TableCell align="right">{t.totalInPack}</TableCell>
-                      <TableCell align="right" sx={{ color: '#059669', fontWeight: 700 }}>{t.newRows}</TableCell>
-                      <TableCell align="right" sx={{ color: '#1d4ed8', fontWeight: 700 }}>{t.existingUpdates}</TableCell>
+                      <TableCell align="right" sx={{ fontWeight: 700 }}>{t.totalInPack}</TableCell>
+                      {preview.format !== 'sql' && (
+                        <TableCell align="right" sx={{ color: '#059669', fontWeight: 700 }}>{t.newRows}</TableCell>
+                      )}
+                      {preview.format !== 'sql' && (
+                        <TableCell align="right" sx={{ color: '#1d4ed8', fontWeight: 700 }}>{t.existingUpdates}</TableCell>
+                      )}
                     </TableRow>
                   ))}
                 </TableBody>
@@ -374,7 +410,7 @@ const ModuleDataPacks: React.FC = () => {
             )}
 
             <Stack direction="row" spacing={1.5} justifyContent="flex-end">
-              <Button onClick={() => { setPreview(null); setUploadedPack(null); setUploadedFileName(''); }}>
+              <Button onClick={() => { setPreview(null); setUploadedPack(null); setUploadedSqlText(null); setUploadedFileName(''); }}>
                 Cancel
               </Button>
               <Button

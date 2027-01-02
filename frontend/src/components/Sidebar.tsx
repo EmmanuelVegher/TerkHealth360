@@ -275,10 +275,8 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
             { text: 'Financial & Transactions', icon: <AccountBalanceWallet />, path: '/bishop-desk/financial-reports' },
             { text: 'Financial & Statutory Audits', icon: <Assessment />, path: '/bishop-desk/audit-reports' },
             { text: 'Staff Leave Reports', icon: <BeachAccess />, path: '/bishop-desk/leave-reports' },
-            { text: 'Duty Roster & Shifts', icon: <CalendarMonth />, path: '/bishop-desk/roster-reports' },
-            { text: 'Clock-In & Attendance', icon: <AccessTime />, path: '/bishop-desk/attendance-reports' },
-            { text: 'Episcopal Payroll', icon: <Gavel />, path: '/bishop-desk/payroll' },
-            { text: 'Admin Timesheets', icon: <WorkHistory />, path: '/bishop-desk/timesheets' },
+            { text: 'Staffs Duty Rosters & Shifts', icon: <CalendarMonth />, path: '/bishop-desk/roster-reports' },
+            { text: 'Staff Attendance Report', icon: <AccessTime />, path: '/bishop-desk/attendance-reports' },
             { text: 'Capital Projects', icon: <Assignment />, path: '/bishop-desk/projects' },
           ],
         },
@@ -844,7 +842,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
           icon: <Work />,
           path: '/staff',
           permission: 'user:read',
-          allowedDesignations: ['Admin', 'Super Admin', 'Bishop'],
+          allowedDesignations: ['Admin', 'Super Admin', 'Bishop', 'Accountant', ...FINANCE_DESIGNATIONS],
           children: [
             {
               text: 'Employee Records & Credentialing',
@@ -1463,10 +1461,11 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
                 return false;
               }
 
-              // Accounts with finance/accountant roles can always access Finance Management
+              // Accounts with finance/accountant roles can always access Finance Management and Staff Management
               if (isFinanceStaff && (
                 item.path === '/finance' || item.path?.startsWith('/finance') ||
-                item.path === '/budgets' || item.path === '/financial-audit'
+                item.path === '/budgets' || item.path === '/financial-audit' ||
+                item.text === 'Staff Management' || item.path === '/staff' || item.path?.startsWith('/staff')
               )) {
                 return true;
               }
@@ -1476,8 +1475,7 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
                 return true;
               }
 
-              // Strict restriction for Finance / Accountant roles: only Dashboard, Workforce & Roster, Finance Management, and Messages allowed
-              // NOT allowed: Staff Management, Internal Requests, Reports, Assets, Billing
+              // Finance / Accountant roles: Dashboard, Workforce & Roster, Finance Management, Staff Management (and all sub-pages), and Messages allowed
               if (isPureFinanceStaff) {
                 if (
                   item.path === '/' ||
@@ -1485,6 +1483,9 @@ export function Sidebar({ mobileOpen = false, onMobileClose, collapsed = false, 
                   item.path?.startsWith('/finance') ||
                   item.path === '/budgets' ||
                   item.path === '/financial-audit' ||
+                  item.text === 'Staff Management' ||
+                  item.path === '/staff' ||
+                  item.path?.startsWith('/staff') ||
                   item.path === '/timesheets' ||
                   item.path?.startsWith('/timesheets') ||
                   item.path === '/messages' ||

@@ -140,6 +140,7 @@ export const SupervisorMappingOrganogram: React.FC = () => {
 
   // ─── DATA STATES ────────────────────────────────────────────────────────────
   const [loading, setLoading] = useState(false);
+  const [autoSyncing, setAutoSyncing] = useState(false);
   const [staffList, setStaffList] = useState<any[]>([]);
   const [supervisors, setSupervisors] = useState<any[]>([]);
   const [organogramData, setOrganogramData] = useState<any>(null);
@@ -251,6 +252,19 @@ export const SupervisorMappingOrganogram: React.FC = () => {
       enqueueSnackbar(err.response?.data?.message || 'Failed to load supervisor data', { variant: 'error' });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleAutoSyncFromUnitLeads = async () => {
+    setAutoSyncing(true);
+    try {
+      const res = await api.post('/hr/supervisors/auto-sync');
+      enqueueSnackbar(res.data?.message || 'Organogram synced from Unit Leads!', { variant: 'success' });
+      await fetchData();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to auto-sync organogram', { variant: 'error' });
+    } finally {
+      setAutoSyncing(false);
     }
   };
 
@@ -615,7 +629,7 @@ export const SupervisorMappingOrganogram: React.FC = () => {
                 Staff Hierarchy & Hospital Organogram
               </Typography>
               <Typography variant="body2" sx={{ color: '#64748b', fontWeight: 500, fontSize: { xs: '0.75rem', sm: '0.85rem' } }}>
-                Catholic Diocese of Enugu • Faith Foundation Specialist Hospital Staff Supervision & Reporting Lines
+                Anglican Diocese of Nsukka • Faith Foundation Mission Hospital, Nsukka — Staff Supervision & Reporting Lines
               </Typography>
             </Box>
           </Box>
@@ -627,10 +641,20 @@ export const SupervisorMappingOrganogram: React.FC = () => {
             variant="outlined"
             startIcon={<Refresh />}
             onClick={fetchData}
-            disabled={loading}
+            disabled={loading || autoSyncing}
             sx={{ borderRadius: 2, fontWeight: 700, borderColor: '#cbd5e1', color: '#334155', textTransform: 'none', py: 0.6, px: 1.5 }}
           >
             Refresh
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            startIcon={autoSyncing ? <CircularProgress size={14} color="inherit" /> : <AccountTree />}
+            onClick={handleAutoSyncFromUnitLeads}
+            disabled={autoSyncing || loading}
+            sx={{ borderRadius: 2, fontWeight: 800, bgcolor: '#0d9488', '&:hover': { bgcolor: '#0f766e' }, textTransform: 'none', py: 0.6, px: 1.5 }}
+          >
+            {autoSyncing ? 'Syncing Organogram...' : 'Auto-Sync from Unit Leads'}
           </Button>
           <Button
             size="small"

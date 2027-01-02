@@ -633,6 +633,7 @@ export const getLiveEmployeesList = async (): Promise<any[]> => {
 
 router.get('/employees', async (req: Request, res: Response) => {
   try {
+    await autoSyncOrganogramFromUnitLeads({ preserveExisting: true }).catch(() => {});
     const list = await getLiveEmployeesList();
     res.json({ success: true, data: list, total: list.length });
   } catch (err: any) {
@@ -701,6 +702,32 @@ async function checkAndResolveUnitLeadership(params: {
   const inactiveStatuses = new Set(['INACTIVE', 'RESIGNED', 'TERMINATED', 'DECEASED', 'TRANSFERRED', 'SUSPENDED']);
   let conflictHolder: { id: string; name: string; designation: string; department: string } | null = null;
 
+  const extractNursingWardKey = (deptStr?: string | null, desigStr?: string | null): string => {
+    const hay = `${deptStr || ''} ${desigStr || ''}`.toLowerCase();
+    const groups: Array<[string, string[]]> = [
+      ['maternity', ['maternity', 'labour', 'labor', 'anc', 'antenatal', 'postnatal', 'obstetric']],
+      ['medical_ward', ['medical ward', 'general medicine', 'medical']],
+      ['surgical_ward', ['surgical ward', 'surgery', 'surgical']],
+      ['opd', ['opd', 'outpatient', 'triage']],
+      ['theatre', ['theatre', 'theater', 'operating', 'pacu']],
+      ['emergency', ['emergency', 'a&e', 'trauma', 'resuscitation']],
+      ['paediatric', ['paediatric', 'pediatric', 'paed', 'peds']],
+      ['icu', ['icu', 'intensive care']],
+      ['private', ['private', 'vip']],
+      ['immunization', ['immunization', 'epi']],
+      ['tb_art', ['tb-dots', 'art clinic', 'hiv']],
+    ];
+    for (const [key, kws] of groups) {
+      if (kws.some((kw) => hay.includes(kw))) return key;
+    }
+    return '';
+  };
+
+  const targetWardKey =
+    requestedRole === 'DEPUTY_LEAD' && targetRoleGroup.toLowerCase() === 'nursing'
+      ? extractNursingWardKey(department, designation)
+      : '';
+
   for (const s of dbStaff) {
     if (excluded.has(s.employeeId.toLowerCase())) continue;
     const m = meta[s.employeeId];
@@ -709,6 +736,14 @@ async function checkAndResolveUnitLeadership(params: {
     const empRoleGroup = normalizeRoleGroupForLeadership(s.user?.role || m?.role, m?.designation || s.designation);
     if (empRoleGroup.toLowerCase() !== targetRoleGroup.toLowerCase()) continue;
     if (normalizeUnitLeadershipRole(m?.unitLeadershipRole) === requestedRole) {
+      // For Nursing DEPUTY_LEAD (Ward / Sub-Unit Heads), allow multiple ward heads across different wards
+      // (Maternity, Medical Ward, Surgical Ward, OPD, Theatre, etc.) — only conflict on the SAME ward.
+      if (requestedRole === 'DEPUTY_LEAD' && targetRoleGroup.toLowerCase() === 'nursing') {
+        const holderWardKey = extractNursingWardKey(m?.department || s.department, m?.designation || s.designation);
+        if (!targetWardKey || !holderWardKey || targetWardKey !== holderWardKey) {
+          continue;
+        }
+      }
       conflictHolder = {
         id: s.employeeId,
         name: `${s.firstName} ${s.lastName}`.trim(),
@@ -896,8 +931,14 @@ router.post('/employees', async (req: Request, res: Response) => {
       unitLeadershipRole: requestedLeadership,
     };
     employees.unshift(emp);
+    // Auto-sync Organogram reporting lines from Unit Leads / Ward Heads
+    const syncRes = await autoSyncOrganogramFromUnitLeads(
+      requestedLeadership === 'UNIT_LEAD' || requestedLeadership === 'DEPUTY_LEAD'
+        ? { onlyDepartment: emp.department || req.body.department, includeNursing: true }
+        : { onlyEmployeeId: emp.id }
+    ).catch(() => ({ updatedCount: 0, mappings: [] }));
     await logAudit({ userId: (req as any).user?.id, action: 'CREATE_EMPLOYEE_RECORD', resourceType: 'Employee', resourceId: emp.id, changes: emp });
-    res.status(201).json({ success: true, data: emp });
+    res.status(201).json({ success: true, data: emp, organogramSyncedCount: syncRes.updatedCount });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message || 'Failed to create employee record' });
   }
@@ -1119,8 +1160,15 @@ router.put('/employees/:id', async (req: Request, res: Response) => {
       employees.unshift(updatedEmp);
     }
 
+    // Auto-sync Organogram reporting lines from Unit Leads / Ward Heads
+    const syncRes = await autoSyncOrganogramFromUnitLeads(
+      requestedLeadership === 'UNIT_LEAD' || requestedLeadership === 'DEPUTY_LEAD'
+        ? { onlyDepartment: updatedEmp.department, includeNursing: true }
+        : { onlyEmployeeId: updatedEmp.id }
+    ).catch(() => ({ updatedCount: 0, mappings: [] }));
+
     await logAudit({ userId: (req as any).user?.id, action: 'UPDATE_EMPLOYEE_RECORD', resourceType: 'Employee', resourceId: newId, changes: req.body });
-    res.json({ success: true, data: updatedEmp });
+    res.json({ success: true, data: updatedEmp, organogramSyncedCount: syncRes.updatedCount });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message || 'Failed to update employee record' });
   }
@@ -1954,18 +2002,48 @@ setInterval(() => {
   }
 }, 60_000);
 
-router.get('/attendance', (req: Request, res: Response) => {
+router.get('/attendance', async (req: Request, res: Response) => {
   const { date, dept, search, all, month } = req.query;
 
-  // Support fetching full monthly / all attendance history for Timesheets
+  // Build live lookup maps from PostgreSQL staff + metadata so every attendance log shows the staff's real Role/Designation, Department & FF-xxxx ID
+  const liveStaff = await getLiveEmployeesList().catch(() => employees);
+  const byId = new Map<string, any>();
+  const byUserId = new Map<string, any>();
+  const byName = new Map<string, any>();
+  for (const e of liveStaff) {
+    if (e.id) byId.set(String(e.id).toLowerCase(), e);
+    if (e.userId) byUserId.set(String(e.userId).toLowerCase(), e);
+    const full = `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase();
+    if (full) byName.set(full, e);
+  }
+
+  const enrichAttendanceLog = (a: any) => {
+    const copy = { ...a };
+    const matched =
+      (copy.empId && (byId.get(String(copy.empId).toLowerCase()) || byUserId.get(String(copy.empId).toLowerCase()))) ||
+      (copy.userId && (byUserId.get(String(copy.userId).toLowerCase()) || byId.get(String(copy.userId).toLowerCase()))) ||
+      (copy.name && byName.get(String(copy.name).trim().toLowerCase()));
+
+    if (matched) {
+      copy.staffCode = matched.id;
+      copy.empId = matched.id;
+      copy.designation = matched.designation || matched.role || copy.role || 'Staff';
+      copy.role = matched.designation || matched.role || copy.role || 'Staff';
+      copy.department = matched.department || copy.department || 'General';
+    } else {
+      copy.designation = copy.designation || copy.role || copy.department || 'Staff';
+      copy.role = copy.designation;
+    }
+
+    if (copy.clockIn && copy.clockIn !== '—' && copy.clockOut && copy.clockOut !== '—') {
+      copy.hours = computeAttendanceHours(copy);
+    }
+    return copy;
+  };
+
+  // Support fetching full monthly / all attendance history for Timesheets & Bishop Attendance Report
   if (all === 'true' || month) {
-    let allLogs = attendanceLogs.map(a => {
-      const copy = { ...a };
-      if (copy.clockIn && copy.clockIn !== '—' && copy.clockOut && copy.clockOut !== '—') {
-        copy.hours = computeAttendanceHours(copy);
-      }
-      return copy;
-    });
+    let allLogs = attendanceLogs.map(enrichAttendanceLog);
     if (month && typeof month === 'string') {
       allLogs = allLogs.filter(a => String(a.date || '').startsWith(month));
     }
@@ -1973,7 +2051,7 @@ router.get('/attendance', (req: Request, res: Response) => {
   }
 
   const targetDate = (date as string) || new Date().toISOString().slice(0, 10);
-  let logsForDate = attendanceLogs.filter(a => a.date === targetDate);
+  let logsForDate = attendanceLogs.filter(a => a.date === targetDate).map(enrichAttendanceLog);
 
   // Auto-flag late arrivals and calculate accurate hours for all completed punch logs
   logsForDate.forEach(a => {
@@ -4195,7 +4273,9 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
       onCallLead,
       startTime,
       endTime,
-      shiftName
+      shiftName,
+      autoMapUnitLead,
+      unitLeadSupervisorId
     } = req.body;
 
     const emp = employees.find(e => e.id === staffId || e.email === staffId);
@@ -4423,18 +4503,117 @@ router.post('/roster/schedule', async (req: Request, res: Response) => {
       createdShifts.push(newShift);
     }
 
+    // ── Auto-Map Staff under the Selected Ward's Unit Lead / Deputy Unit Lead ──
+    let mappedSupervisor: { id: string; name: string; designation: string; leadershipRole: string } | null = null;
+    const shouldAutoMap = autoMapUnitLead !== false && (Boolean(unitLeadSupervisorId) || (isNursingRoster && Boolean(resolvedLocation)));
+    if (shouldAutoMap) {
+      const meta = loadEmployeeMetadata();
+      const targetMetaKey = emp?.id || assignedStaffId;
+
+      const buildCandidate = (e: any) => {
+        const m = meta[e.id] || {};
+        const fullName = `${e.firstName || ''} ${e.lastName || ''}`.trim() || e.name || e.id;
+        return {
+          id: e.id,
+          name: fullName,
+          designation: m.designation || e.designation || e.role || '',
+          department: m.department || e.department || '',
+          additionalDepartments: Array.isArray(m.additionalDepartments) ? m.additionalDepartments : [],
+          leadershipRole: String(m.unitLeadershipRole || e.unitLeadershipRole || 'NONE').toUpperCase(),
+        };
+      };
+
+      const allCandidates = employees
+        .filter((e: any) => e.id !== targetMetaKey && e.id !== assignedStaffId && (e.status || 'ACTIVE') === 'ACTIVE')
+        .map(buildCandidate);
+
+      let chosenLead: ReturnType<typeof buildCandidate> | undefined;
+
+      if (unitLeadSupervisorId && unitLeadSupervisorId !== targetMetaKey && unitLeadSupervisorId !== assignedStaffId) {
+        chosenLead = allCandidates.find((c) => c.id === unitLeadSupervisorId);
+      } else if (resolvedLocation) {
+        const locLower = String(resolvedLocation || '').toLowerCase();
+        const WARD_KEYWORD_GROUPS: string[][] = [
+          ['maternity', 'labour', 'labor', 'anc', 'antenatal', 'postnatal', 'obstetric'],
+          ['medical ward', 'general medicine', 'medical'],
+          ['surgical ward', 'surgery', 'surgical'],
+          ['opd', 'outpatient', 'triage'],
+          ['theatre', 'theater', 'operating', 'pacu'],
+          ['emergency', 'a&e', 'trauma', 'resuscitation'],
+          ['paediatric', 'pediatric', 'paed', 'peds'],
+          ['icu', 'intensive care'],
+          ['private', 'vip'],
+          ['immunization', 'epi'],
+          ['tb-dots', 'tb ', 'art clinic', 'hiv'],
+        ];
+        const activeKeywords: string[] =
+          WARD_KEYWORD_GROUPS.find((grp) => grp.some((kw) => locLower.includes(kw))) ||
+          locLower.split(/[\s/&()-]+/).filter((w: string) => w.length >= 3);
+
+        const matchesWard = (c: ReturnType<typeof buildCandidate>) => {
+          const hay = [c.department, c.designation, ...c.additionalDepartments].join(' ').toLowerCase();
+          return activeKeywords.some((kw: string) => hay.includes(kw));
+        };
+
+        const isLeader = (c: ReturnType<typeof buildCandidate>) =>
+          c.leadershipRole === 'DEPUTY_LEAD' ||
+          c.leadershipRole === 'UNIT_LEAD' ||
+          /unit\s*head|ward\s*head|in-charge|matron|director of nursing/i.test(c.designation);
+
+        // Priority 1: Ward-specific DEPUTY_LEAD (e.g. Maternity Nursing Unit Head, Medical Ward Head, Theatre Head)
+        chosenLead =
+          allCandidates.find((c) => c.leadershipRole === 'DEPUTY_LEAD' && matchesWard(c)) ||
+          // Priority 2: Ward-specific UNIT_LEAD or designated Ward Head
+          allCandidates.find((c) => isLeader(c) && matchesWard(c)) ||
+          // Priority 3: Fallback to overall Nursing UNIT_LEAD (Director of Nursing Services / Matron)
+          allCandidates.find(
+            (c) =>
+              c.leadershipRole === 'UNIT_LEAD' &&
+              /nurs|matron|midwif|dns/i.test(`${c.department} ${c.designation}`)
+          );
+      }
+
+      if (chosenLead) {
+        const existingMeta = meta[targetMetaKey] || { id: targetMetaKey };
+        meta[targetMetaKey] = {
+          ...existingMeta,
+          id: targetMetaKey,
+          supervisorId: chosenLead.id,
+          supervisorName: chosenLead.name,
+          dutyStation: resolvedLocation,
+        };
+        saveEmployeeMetadata(meta);
+
+        if (emp) {
+          (emp as any).supervisorId = chosenLead.id;
+          (emp as any).supervisorName = chosenLead.name;
+        }
+
+        mappedSupervisor = {
+          id: chosenLead.id,
+          name: chosenLead.name,
+          designation: chosenLead.designation,
+          leadershipRole: chosenLead.leadershipRole,
+        };
+      }
+    }
+
     syncShiftBalances();
     persistCashierShifts();
     persistRosterShifts();
+    const mappedSuffix = mappedSupervisor
+      ? ` Auto-mapped under Unit Lead: ${mappedSupervisor.name} (${resolvedLocation}).`
+      : '';
     res.status(201).json({
       success: true,
       updatedActiveCount,
       requiresMatronApproval,
+      mappedSupervisor,
       message: requiresMatronApproval
-        ? `Nursing roster submitted for Matron in-Charge approval (${createdShifts.length} slot${createdShifts.length > 1 ? 's' : ''}) before becoming active.`
+        ? `Nursing roster submitted for Matron in-Charge approval (${createdShifts.length} slot${createdShifts.length > 1 ? 's' : ''}) before becoming active.${mappedSuffix}`
         : updatedActiveCount > 0
-        ? `Active on-duty shift for ${assignedStaffName} updated in-place to ${resolvedShiftCode} (original clock-in preserved & logged to audit trail).`
-        : `Duty roster schedule created for ${assignedStaffName} (${createdShifts.length} duty slot${createdShifts.length > 1 ? 's' : ''}).`,
+        ? `Active on-duty shift for ${assignedStaffName} updated in-place to ${resolvedShiftCode} (original clock-in preserved & logged to audit trail).${mappedSuffix}`
+        : `Duty roster schedule created for ${assignedStaffName} (${createdShifts.length} duty slot${createdShifts.length > 1 ? 's' : ''}).${mappedSuffix}`,
       data: createdShifts
     });
   } catch (err) {
@@ -4922,10 +5101,62 @@ router.post('/roster', async (req: Request, res: Response) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// §19.7 - LEAVE & ABSENCE MANAGEMENT
+// §19.7 - LEAVE & ABSENCE MANAGEMENT (Hospital-Wide Configurable Leave Policies)
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Helper to calculate leave balance per employee
+export interface LeavePolicyConfig {
+  code: string;
+  label: string;
+  defaultDays: number;
+  description: string;
+  genderRestriction: 'ALL' | 'FEMALE' | 'MALE';
+  isPaid: boolean;
+  requiresDocument: boolean;
+  enabled: boolean;
+  color: string;
+}
+
+const DEFAULT_LEAVE_POLICIES: LeavePolicyConfig[] = [
+  { code: 'ANNUAL', label: 'Annual Leave', defaultDays: 20, description: 'Scheduled annual holiday & personal welfare recess', genderRestriction: 'ALL', isPaid: true, requiresDocument: false, enabled: true, color: '#f59e0b' },
+  { code: 'SICK', label: 'Sick / Medical Leave', defaultDays: 12, description: 'Medical treatment or physician-recommended bed rest', genderRestriction: 'ALL', isPaid: true, requiresDocument: true, enabled: true, color: '#ef4444' },
+  { code: 'MATERNITY', label: 'Maternity Leave', defaultDays: 90, description: 'Maternity leave for eligible female staff', genderRestriction: 'FEMALE', isPaid: true, requiresDocument: true, enabled: true, color: '#ec4899' },
+  { code: 'PATERNITY', label: 'Paternity Leave', defaultDays: 14, description: 'Paternity leave for married male staff', genderRestriction: 'MALE', isPaid: true, requiresDocument: false, enabled: true, color: '#3b82f6' },
+  { code: 'HOLIDAY', label: 'Holiday / Comp Leave', defaultDays: 5, description: 'Off-in-lieu for public holidays or overtime duties worked', genderRestriction: 'ALL', isPaid: true, requiresDocument: false, enabled: true, color: '#8b5cf6' },
+  { code: 'CASUAL', label: 'Casual / Out-of-Office', defaultDays: 7, description: 'Short duration out-of-office absence or emergency', genderRestriction: 'ALL', isPaid: true, requiresDocument: false, enabled: true, color: '#06b6d4' },
+  { code: 'COMPASSIONATE', label: 'Compassionate / Bereavement', defaultDays: 5, description: 'Bereavement or urgent family crisis support', genderRestriction: 'ALL', isPaid: true, requiresDocument: false, enabled: true, color: '#64748b' },
+  { code: 'STUDY', label: 'Study & Examination Leave', defaultDays: 10, description: 'CPD, certification courses, or professional licensing exams', genderRestriction: 'ALL', isPaid: true, requiresDocument: true, enabled: true, color: '#10b981' },
+];
+
+let configuredLeavePolicies: LeavePolicyConfig[] = DEFAULT_LEAVE_POLICIES.map(p => ({ ...p }));
+let leavePoliciesHydrated = false;
+
+async function ensureLeavePoliciesLoaded(): Promise<LeavePolicyConfig[]> {
+  if (leavePoliciesHydrated) return configuredLeavePolicies;
+  try {
+    const row = await prisma.systemConfig.findUnique({ where: { key: 'hr_leave_policies_config' } });
+    if (row?.value) {
+      const parsed = JSON.parse(row.value);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        configuredLeavePolicies = parsed;
+      }
+    }
+    leavePoliciesHydrated = true;
+  } catch {
+    // Non-fatal fallback to defaults
+  }
+  return configuredLeavePolicies;
+}
+
+const getPolicyAllowance = (code: string, empGender: string): number => {
+  const pol = configuredLeavePolicies.find(p => p.code.toUpperCase() === code.toUpperCase());
+  if (!pol || pol.enabled === false) return 0;
+  const gUpper = String(empGender || '').toUpperCase();
+  if (pol.genderRestriction === 'FEMALE' && gUpper !== 'FEMALE') return 0;
+  if (pol.genderRestriction === 'MALE' && gUpper !== 'MALE') return 0;
+  return Math.max(0, Number(pol.defaultDays) || 0);
+};
+
+// Helper to calculate leave balance per employee using live hospital-wide configured policies
 export const getEmployeeLeaveBalances = (empId: string, userName?: string) => {
   let emp = employees.find(e => 
     e.id === empId || 
@@ -4939,16 +5170,15 @@ export const getEmployeeLeaveBalances = (empId: string, userName?: string) => {
   const effectiveEmpId = emp?.id || (empId?.startsWith('EMP-') ? empId : 'EMP-006');
   const isMary = effectiveEmpId === 'EMP-006' || emp?.firstName?.toLowerCase() === 'mary' || (userName && userName.toLowerCase().includes('mary'));
   const empGender = emp?.gender || (isMary ? 'Female' : 'Male');
-  const isMarried = true;
   
-  const totalAnnual = 20;
-  const totalMaternity = empGender === 'Female' ? 90 : 0;
-  const totalPaternity = (empGender === 'Male' && isMarried) ? 14 : 0;
-  const totalHoliday = 5;
-  const totalSick = 12;
-  const totalCasual = 7;
-  const totalCompassionate = 5;
-  const totalStudy = 10;
+  const totalAnnual = getPolicyAllowance('ANNUAL', empGender);
+  const totalMaternity = getPolicyAllowance('MATERNITY', empGender);
+  const totalPaternity = getPolicyAllowance('PATERNITY', empGender);
+  const totalHoliday = getPolicyAllowance('HOLIDAY', empGender);
+  const totalSick = getPolicyAllowance('SICK', empGender);
+  const totalCasual = getPolicyAllowance('CASUAL', empGender);
+  const totalCompassionate = getPolicyAllowance('COMPASSIONATE', empGender);
+  const totalStudy = getPolicyAllowance('STUDY', empGender);
 
   const empApprovedLeaves = leaveRequests.filter(l => {
     const isEmpMatch = 
@@ -4979,7 +5209,18 @@ export const getEmployeeLeaveBalances = (empId: string, userName?: string) => {
     return isEmpMatch && (l.status === 'PENDING_SUPERVISOR' || l.status === 'PENDING_ADMIN' || l.status === 'PENDING_APPROVAL' || l.status === 'Pending');
   }).length;
 
+  const dynamicBalances: Record<string, { total: number; used: number; remaining: number }> = {};
+  for (const pol of configuredLeavePolicies) {
+    const k = pol.code.toLowerCase();
+    const total = getPolicyAllowance(pol.code, empGender);
+    const used = empApprovedLeaves
+      .filter(l => String(l.type || '').toUpperCase() === pol.code.toUpperCase())
+      .reduce((acc, l) => acc + (Number(l.days) || 0), 0);
+    dynamicBalances[k] = { total, used, remaining: Math.max(0, total - used) };
+  }
+
   return {
+    ...dynamicBalances,
     empId: effectiveEmpId,
     name: emp ? `${emp.firstName} ${emp.lastName}` : (isMary ? 'Mary Okon' : 'Hospital Staff'),
     gender: empGender,
@@ -4996,6 +5237,97 @@ export const getEmployeeLeaveBalances = (empId: string, userName?: string) => {
   };
 };
 
+// GET /api/hr/leave/policies — Returns hospital-wide configured leave types & entitlements (visible to all staff)
+router.get(['/leave/policies', '/leaves/policies'], async (_req: Request, res: Response) => {
+  const policies = await ensureLeavePoliciesLoaded();
+  res.json({ success: true, data: policies });
+});
+
+// PUT /api/hr/leave/policies — Super Admin / Admin configures hospital-wide leave types & day entitlements
+router.put(['/leave/policies', '/leaves/policies'], async (req: Request, res: Response) => {
+  try {
+    const reqUser = (req as any).user || {};
+    const rolesArr: string[] = [
+      String(reqUser.role || ''),
+      ...(Array.isArray(reqUser.roles) ? reqUser.roles.map((r: any) => String(r?.name || r || '')) : []),
+    ].map(r => r.toUpperCase());
+    const uname = String(reqUser.username || '').toLowerCase();
+    const isAdminOrSuper =
+      rolesArr.some(r => r.includes('SUPER_ADMIN') || r === 'ADMIN' || r.includes('HOSPITAL_ADMIN')) ||
+      uname === 'superadmin' ||
+      uname === 'faithfoundation';
+
+    if (!isAdminOrSuper) {
+      return res.status(403).json({
+        success: false,
+        message: 'Only Super Admin or Hospital Administrator can configure hospital-wide leave policies.',
+      });
+    }
+
+    const incoming = Array.isArray(req.body?.policies) ? req.body.policies : [];
+    if (incoming.length === 0) {
+      return res.status(400).json({ success: false, message: 'At least one leave type policy is required.' });
+    }
+
+    const sanitized: LeavePolicyConfig[] = incoming
+      .map((p: any) => {
+        const cleanCode = String(p.code || p.label || '')
+          .trim()
+          .toUpperCase()
+          .replace(/[^A-Z0-9_]/g, '_')
+          .replace(/_+/g, '_');
+        if (!cleanCode) return null;
+        const gender = String(p.genderRestriction || 'ALL').toUpperCase();
+        return {
+          code: cleanCode,
+          label: String(p.label || cleanCode).trim(),
+          defaultDays: Math.max(0, Math.min(365, Number(p.defaultDays) || 0)),
+          description: String(p.description || '').trim(),
+          genderRestriction: (gender === 'FEMALE' || gender === 'MALE' ? gender : 'ALL') as 'ALL' | 'FEMALE' | 'MALE',
+          isPaid: p.isPaid !== false,
+          requiresDocument: Boolean(p.requiresDocument),
+          enabled: p.enabled !== false,
+          color: String(p.color || '#2563eb'),
+        };
+      })
+      .filter(Boolean) as LeavePolicyConfig[];
+
+    // Deduplicate by code
+    const seen = new Set<string>();
+    const deduped = sanitized.filter((p) => {
+      if (seen.has(p.code)) return false;
+      seen.add(p.code);
+      return true;
+    });
+
+    configuredLeavePolicies = deduped;
+    leavePoliciesHydrated = true;
+
+    await prisma.systemConfig.upsert({
+      where: { key: 'hr_leave_policies_config' },
+      update: { value: JSON.stringify(deduped) },
+      create: { key: 'hr_leave_policies_config', value: JSON.stringify(deduped) },
+    });
+
+    await logAudit({
+      userId: reqUser.id || reqUser.userId,
+      action: 'UPDATE_LEAVE_POLICIES',
+      resourceType: 'LeavePolicyConfig',
+      resourceId: 'HOSPITAL_WIDE',
+      changes: { count: deduped.length },
+    }).catch(() => {});
+
+    res.json({
+      success: true,
+      message: `Saved ${deduped.length} hospital leave policy type(s) — now active for all staff!`,
+      data: deduped,
+    });
+  } catch (err: any) {
+    console.error('[HR] Update leave policies error:', err);
+    res.status(500).json({ success: false, message: err?.message || 'Failed to save leave policies.' });
+  }
+});
+
 router.get(['/leave', '/leaves', '/leave/requests', '/leaves/requests'], (req: Request, res: Response) => {
   const { empId, status, type } = req.query;
   let list = [...leaveRequests];
@@ -5011,7 +5343,8 @@ router.get(['/leave', '/leaves', '/leave/requests', '/leaves/requests'], (req: R
   res.json({ success: true, data: list, total: list.length });
 });
 
-router.get(['/leave/balances', '/leaves/balances'], (req: Request, res: Response) => {
+router.get(['/leave/balances', '/leaves/balances'], async (req: Request, res: Response) => {
+  await ensureLeavePoliciesLoaded();
   const empId = (req.query.empId as string) || (req as any).user?.staffId || (req as any).user?.id || 'EMP-006';
   const userName = (req.query.userName as string) || (req as any).user?.username || `${(req as any).user?.firstName || ''} ${(req as any).user?.lastName || ''}`;
   const balance = getEmployeeLeaveBalances(empId, userName);
@@ -5020,6 +5353,7 @@ router.get(['/leave/balances', '/leaves/balances'], (req: Request, res: Response
 
 router.post(['/leave', '/leaves', '/leave/requests', '/leaves/requests'], async (req: Request, res: Response) => {
   try {
+    await ensureLeavePoliciesLoaded();
     const emp = employees.find(e => e.id === req.body.empId);
     const staffName = emp ? `${emp.firstName} ${emp.lastName}` : (req.body.name || 'Mary Okon');
     
@@ -7222,6 +7556,7 @@ function buildOrganogramTree(staffList: any[]) {
 // 1. Get staff supervisor mapping list (backed by live PostgreSQL staff + persisted metadata)
 router.get('/supervisors/mapping', async (req: Request, res: Response) => {
   try {
+    await autoSyncOrganogramFromUnitLeads({ preserveExisting: true }).catch(() => {});
     const liveEmployees = await getLiveEmployeesList();
     const list = liveEmployees.map(emp => {
       const empFullName = `${emp.firstName} ${emp.lastName}`.trim();
@@ -7293,6 +7628,270 @@ router.get('/supervisors/mapping', async (req: Request, res: Response) => {
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message || 'Failed to fetch supervisor mappings' });
+  }
+});
+
+// ── Shared Helper: Bidirectional Auto-Sync between Staff Management & Organogram ──
+// Pass 1 (Organogram -> Staff Management): Anyone with direct supervisees is auto-tagged
+//         DEPUTY_LEAD (for Nurses, aside from Matron/DNS) or UNIT_LEAD (for standard departments).
+// Pass 2 (Staff Management -> Organogram): Maps supervisees under their Unit Lead / Ward Deputy Lead,
+//         maps Nursing Deputy Leads under Matron/DNS, and maps Unit Leads under Hospital Admin/CMD.
+async function autoSyncOrganogramFromUnitLeads(options: {
+  onlyDepartment?: string;
+  onlyEmployeeId?: string;
+  includeNursing?: boolean;
+  preserveExisting?: boolean;
+} = {}) {
+  const liveList = await getLiveEmployeesList();
+  const meta = loadEmployeeMetadata();
+
+  const inactiveSet = new Set(['INACTIVE', 'RESIGNED', 'TERMINATED', 'DECEASED', 'TRANSFERRED', 'SUSPENDED']);
+  const activeList = liveList.filter((e: any) => !inactiveSet.has(String(e.status || 'ACTIVE').toUpperCase()));
+
+  const isExecutive = (e: any): boolean => {
+    const id = String(e.id || '').toUpperCase();
+    const roleDesig = `${e.role || ''} ${e.designation || ''}`.toLowerCase();
+    return (
+      id.includes('SUPERADMIN') ||
+      roleDesig.includes('superadmin') ||
+      roleDesig.includes('super admin') ||
+      roleDesig.includes('bishop') ||
+      roleDesig.includes('hospital administrator') ||
+      roleDesig.includes('chief medical director') ||
+      roleDesig.includes('medical director')
+    );
+  };
+
+  const isNursing = (e: any): boolean => {
+    const hay = `${e.role || ''} ${e.designation || ''} ${e.department || ''}`.toLowerCase();
+    return /nurs|midwif|matron|director of nursing|dns|maternity|labour|labor/.test(hay);
+  };
+
+  const isMatronOrDns = (e: any): boolean => {
+    const hay = `${e.role || ''} ${e.designation || ''}`.toLowerCase();
+    return /matron|director of nursing|dns/.test(hay);
+  };
+
+  let promotedLeadersCount = 0;
+  let dirty = false;
+
+  // ── PASS 1: Reverse Sync (Organogram supervisees -> Staff Management leadership badge) ──
+  const superviseeCountBySupId = new Map<string, number>();
+  for (const e of activeList) {
+    if (e.supervisorId && e.supervisorId !== e.id) {
+      superviseeCountBySupId.set(e.supervisorId, (superviseeCountBySupId.get(e.supervisorId) || 0) + 1);
+    }
+  }
+
+  for (const sup of activeList) {
+    if (isExecutive(sup)) continue;
+    const count = superviseeCountBySupId.get(sup.id) || 0;
+    if (count === 0) continue;
+
+    const sMeta = meta[sup.id] || {};
+    const curLr = String(sMeta.unitLeadershipRole || sup.unitLeadershipRole || 'NONE').toUpperCase();
+
+    if (isNursing(sup)) {
+      // For Nurses (aside from Matron / Director of Nursing Services), a supervisor is DEPUTY_LEAD
+      if (!isMatronOrDns(sup) && curLr !== 'UNIT_LEAD' && curLr !== 'DEPUTY_LEAD') {
+        meta[sup.id] = { ...sMeta, id: sup.id, unitLeadershipRole: 'DEPUTY_LEAD' };
+        (sup as any).unitLeadershipRole = 'DEPUTY_LEAD';
+        const memIdx = employees.findIndex((x: any) => x.id === sup.id);
+        if (memIdx !== -1) (employees[memIdx] as any).unitLeadershipRole = 'DEPUTY_LEAD';
+        promotedLeadersCount++;
+        dirty = true;
+      }
+    } else {
+      // Standard departments: a supervisor with direct reports is promoted to UNIT_LEAD if untagged
+      if (curLr === 'NONE') {
+        meta[sup.id] = { ...sMeta, id: sup.id, unitLeadershipRole: 'UNIT_LEAD' };
+        (sup as any).unitLeadershipRole = 'UNIT_LEAD';
+        const memIdx = employees.findIndex((x: any) => x.id === sup.id);
+        if (memIdx !== -1) (employees[memIdx] as any).unitLeadershipRole = 'UNIT_LEAD';
+        promotedLeadersCount++;
+        dirty = true;
+      }
+    }
+  }
+
+  const getWardKey = (text: string): string => {
+    const hay = text.toLowerCase();
+    const groups: Array<[string, string[]]> = [
+      ['maternity', ['maternity', 'labour', 'labor', 'anc', 'antenatal', 'postnatal', 'obstetric']],
+      ['medical_ward', ['medical ward', 'general medicine', 'medical']],
+      ['surgical_ward', ['surgical ward', 'surgery', 'surgical']],
+      ['opd', ['opd', 'outpatient', 'triage']],
+      ['theatre', ['theatre', 'theater', 'operating', 'pacu']],
+      ['emergency', ['emergency', 'a&e', 'trauma', 'resuscitation']],
+      ['paediatric', ['paediatric', 'pediatric', 'paed', 'peds']],
+      ['icu', ['icu', 'intensive care']],
+      ['private', ['private', 'vip']],
+      ['immunization', ['immunization', 'epi']],
+      ['tb_art', ['tb-dots', 'art clinic', 'hiv']],
+    ];
+    for (const [key, kws] of groups) {
+      if (kws.some((kw) => hay.includes(kw))) return key;
+    }
+    return '';
+  };
+
+  const normDept = (d?: string) => String(d || '').trim().toLowerCase();
+
+  // Executive anchors
+  const hospitalAdmin =
+    activeList.find((e: any) => /hospital administrator/i.test(`${e.designation || ''} ${e.role || ''}`)) ||
+    activeList.find((e: any) => String(e.id || '') === 'FF-0002');
+  const cmdLead = activeList.find((e: any) => /chief medical director|medical director/i.test(`${e.designation || ''} ${e.role || ''}`));
+
+  // Nursing overall Unit Lead (Matron in-Charge / DNS)
+  const nursingUnitLead = activeList.find((e: any) => {
+    const lr = String(meta[e.id]?.unitLeadershipRole || e.unitLeadershipRole || 'NONE').toUpperCase();
+    return lr === 'UNIT_LEAD' && isNursing(e);
+  });
+
+  // Nursing Ward / Sub-Unit Heads (DEPUTY_LEADs)
+  const nursingDeputyLeads = activeList
+    .filter((e: any) => {
+      const lr = String(meta[e.id]?.unitLeadershipRole || e.unitLeadershipRole || 'NONE').toUpperCase();
+      return lr === 'DEPUTY_LEAD' && isNursing(e);
+    })
+    .map((e: any) => ({
+      emp: e,
+      wardKey: getWardKey(`${e.department || ''} ${e.designation || ''} ${(meta[e.id]?.additionalDepartmentNames || []).join(' ')}`),
+    }));
+
+  // Standard Department Unit Leads (map normalized dept -> UNIT_LEAD employee)
+  const deptUnitLeads = new Map<string, any>();
+  for (const e of activeList) {
+    const lr = String(meta[e.id]?.unitLeadershipRole || e.unitLeadershipRole || 'NONE').toUpperCase();
+    if (lr === 'UNIT_LEAD' && !isNursing(e)) {
+      const d = normDept(e.department);
+      if (d && !deptUnitLeads.has(d)) deptUnitLeads.set(d, e);
+    }
+  }
+
+  const onlyDeptNorm = options.onlyDepartment ? normDept(options.onlyDepartment) : '';
+  const mappings: Array<{ staffId: string; staffName: string; department: string; supervisorId: string; supervisorName: string }> = [];
+  let updatedCount = 0;
+
+  // ── PASS 2: Forward Sync (Staff Management leadership -> Organogram reporting lines) ──
+  for (const s of activeList) {
+    if (isExecutive(s)) continue;
+    if (options.onlyEmployeeId && s.id !== options.onlyEmployeeId) continue;
+    if (onlyDeptNorm && !options.onlyEmployeeId) {
+      const sameDept = normDept(s.department) === onlyDeptNorm;
+      const nursingMatch = Boolean(options.includeNursing && isNursing(s) && /nurs|maternity|labour|opd|ipd|ward|theatre|icu|peds|paed/i.test(onlyDeptNorm));
+      if (!sameDept && !nursingMatch) continue;
+    }
+
+    // In passive/reconcile mode, never overwrite an already-valid manual supervisor assignment
+    if (options.preserveExisting && s.supervisorId && s.supervisorId !== s.id) {
+      continue;
+    }
+
+    const sMeta = meta[s.id] || {};
+    const lr = String(sMeta.unitLeadershipRole || s.unitLeadershipRole || 'NONE').toUpperCase();
+    let chosenSup: any = null;
+
+    if (isNursing(s)) {
+      if (lr === 'UNIT_LEAD') {
+        if (!s.supervisorId) chosenSup = hospitalAdmin || cmdLead || null;
+      } else if (lr === 'DEPUTY_LEAD') {
+        chosenSup = (nursingUnitLead && nursingUnitLead.id !== s.id) ? nursingUnitLead : (hospitalAdmin || null);
+      } else {
+        const staffWardKey = getWardKey(
+          `${sMeta.dutyStation || ''} ${s.department || ''} ${s.designation || ''} ${(sMeta.additionalDepartmentNames || []).join(' ')}`
+        );
+        const matchedWardHead = staffWardKey
+          ? nursingDeputyLeads.find((d) => d.wardKey === staffWardKey && d.emp.id !== s.id)?.emp
+          : null;
+        chosenSup =
+          matchedWardHead ||
+          (nursingUnitLead && nursingUnitLead.id !== s.id ? nursingUnitLead : null);
+      }
+    } else {
+      if (lr === 'UNIT_LEAD') {
+        if (!s.supervisorId) {
+          const isDoctor = /doctor|medical officer|consultant|surgeon|registrar/i.test(`${s.role || ''} ${s.designation || ''}`);
+          chosenSup = (isDoctor && cmdLead && cmdLead.id !== s.id) ? cmdLead : (hospitalAdmin || cmdLead || null);
+        }
+      } else {
+        const dKey = normDept(s.department);
+        const lead = dKey ? deptUnitLeads.get(dKey) : null;
+        if (lead && lead.id !== s.id) {
+          chosenSup = lead;
+        }
+      }
+    }
+
+    if (chosenSup && chosenSup.id !== s.id && chosenSup.id !== s.supervisorId) {
+      const supName = `${chosenSup.firstName || ''} ${chosenSup.lastName || ''}`.trim() || chosenSup.name || chosenSup.id;
+      const supRole = chosenSup.designation || chosenSup.role || 'Unit Lead';
+      const supEmail = chosenSup.email || null;
+
+      meta[s.id] = {
+        ...sMeta,
+        id: s.id,
+        supervisorId: chosenSup.id,
+        supervisorName: supName,
+        supervisorRole: supRole,
+        supervisorEmail: supEmail,
+      };
+
+      const memIdx = employees.findIndex((e: any) => e.id === s.id);
+      if (memIdx !== -1) {
+        (employees[memIdx] as any).supervisorId = chosenSup.id;
+        (employees[memIdx] as any).supervisorName = supName;
+        (employees[memIdx] as any).supervisorRole = supRole;
+        (employees[memIdx] as any).supervisorEmail = supEmail;
+      }
+
+      updatedCount++;
+      dirty = true;
+      mappings.push({
+        staffId: s.id,
+        staffName: `${s.firstName || ''} ${s.lastName || ''}`.trim() || s.id,
+        department: s.department || 'General',
+        supervisorId: chosenSup.id,
+        supervisorName: supName,
+      });
+    }
+  }
+
+  if (dirty) {
+    saveEmployeeMetadata(meta);
+  }
+
+  return { updatedCount, promotedLeadersCount, mappings };
+}
+
+// 1b. One-click Auto-Sync Organogram from Department Unit Leads & Nursing Ward Heads
+router.post('/supervisors/auto-sync', async (req: Request, res: Response) => {
+  try {
+    const result = await autoSyncOrganogramFromUnitLeads({ preserveExisting: false });
+    await logAudit({
+      userId: (req as any).user?.id,
+      action: 'AUTO_SYNC_ORGANOGRAM_FROM_UNIT_LEADS',
+      resourceType: 'Organogram',
+      resourceId: 'HOSPITAL_WIDE',
+      changes: { updatedCount: result.updatedCount, promotedLeadersCount: result.promotedLeadersCount },
+    }).catch(() => {});
+
+    const parts: string[] = [];
+    if (result.promotedLeadersCount > 0) parts.push(`updated ${result.promotedLeadersCount} Unit Lead / Deputy Lead badge(s) in Staff Management`);
+    if (result.updatedCount > 0) parts.push(`mapped ${result.updatedCount} staff reporting line(s)`);
+
+    res.json({
+      success: true,
+      message:
+        parts.length > 0
+          ? `Two-way sync complete! Automatically ${parts.join(' and ')}.`
+          : 'Staff Management and Organogram are already 100% in sync.',
+      data: result,
+    });
+  } catch (err: any) {
+    console.error('[HR] Auto-sync organogram error:', err);
+    res.status(500).json({ success: false, message: err?.message || 'Failed to auto-sync organogram from unit leads.' });
   }
 });
 
@@ -7377,6 +7976,9 @@ router.put('/supervisors/mapping/:id', async (req: Request, res: Response) => {
       employees[inMemIdx] = updatedEmp;
     }
 
+    // Two-way reverse sync: auto-promote assigned supervisor to DEPUTY_LEAD (Nursing) or UNIT_LEAD (standard dept)
+    await autoSyncOrganogramFromUnitLeads({ preserveExisting: true }).catch(() => {});
+
     await logAudit({
       userId: (req as any).user?.id,
       action: 'UPDATE_STAFF_SUPERVISOR_MAPPING',
@@ -7455,6 +8057,8 @@ router.post('/supervisors/bulk-map', async (req: Request, res: Response) => {
       }
     });
     saveEmployeeMetadata(meta);
+    // Two-way reverse sync: auto-promote bulk-mapped supervisor in Staff Management & link their upward supervisor
+    await autoSyncOrganogramFromUnitLeads({ preserveExisting: true }).catch(() => {});
 
     await logAudit({
       userId: (req as any).user?.id,

@@ -1331,7 +1331,7 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
       todayQueues,
       monthInvoices,
       allInvoices,
-      recentAuditLogs,
+      financialAuditLogs,
       activeWards,
     ] = await Promise.all([
       prisma.patient.count(),
@@ -1345,17 +1345,29 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
         select: { total: true, amountPaid: true, status: true, createdAt: true },
       }).catch(() => []),
       prisma.invoice.findMany({
-        take: 50,
+        take: 500,
         orderBy: { createdAt: 'desc' },
         include: {
           patient: { select: { firstName: true, lastName: true, patientNumber: true } },
         },
       }).catch(() => []),
       prisma.auditLog.findMany({
-        take: 50,
+        where: {
+          OR: [
+            { resourceType: { in: ['Invoice', 'Payment', 'PaymentVoucher', 'Payroll', 'Budget', 'PurchaseRequisition', 'GoodsReceipt', 'FinanceAudit', 'CapitalProject', 'Bill'] } },
+            { action: { contains: 'PAY', mode: 'insensitive' } },
+            { action: { contains: 'INVOICE', mode: 'insensitive' } },
+            { action: { contains: 'VOUCHER', mode: 'insensitive' } },
+            { action: { contains: 'FINANCE', mode: 'insensitive' } },
+            { action: { contains: 'AUDIT', mode: 'insensitive' } },
+            { action: { contains: 'BUDGET', mode: 'insensitive' } },
+            { action: { contains: 'REQUISITION', mode: 'insensitive' } },
+          ],
+        },
+        take: 100,
         orderBy: { createdAt: 'desc' },
         include: {
-          user: { select: { username: true, email: true, staff: { select: { firstName: true, lastName: true } } } },
+          user: { select: { username: true, email: true, role: true, staff: { select: { firstName: true, lastName: true, designation: true } } } },
         },
       }).catch(() => []),
       prisma.ward.findMany({
@@ -1365,159 +1377,81 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
       }).catch(() => []),
     ]);
 
-    // Calculate month revenue
-    const totalMonthRevenue = (monthInvoices as any[]).reduce((acc: number, inv: any) => acc + Number(inv.amountPaid || inv.total || 0), 0);
+    // Calculate live month revenue directly from PostgreSQL
+    const totalMonthRevenue = (monthInvoices as any[]).reduce((acc: number, inv: any) => acc + Number(inv.amountPaid ?? 0), 0);
     const bedOccupancyRate = totalBeds > 0 ? Math.round((activeAdmissions / totalBeds) * 100) : 0;
 
-    // Build comprehensive Internal & External Financial Audits (empty after Hard Reset)
-    const financialAudits = isHardResetActive() ? [] : [
-      {
-        id: 'FA-INT-2026-001',
-        auditNumber: 'AUD-INT-2026-Q1-01',
-        type: 'INTERNAL',
-        category: 'Revenue & Cash Reconciliation',
-        title: 'Q1 Pharmacy Drug Sales vs Bank Credit Reconciliation',
-        auditor: 'Rev. Fr. Augustine Eze (Internal Audit Unit)',
-        auditorRole: 'Chief Internal Auditor, Diocesan Health Commission',
-        auditPeriod: 'January – March 2026',
-        auditedAmount: 18450000,
-        varianceAmount: 42500,
-        status: 'RESOLVED',
-        riskLevel: 'LOW',
-        opinion: 'Clean / Reconciled with minor POS lag resolved',
-        findings: 'Minor timing difference of ₦42,500 between POS settlements and core banking ledger. Verified and fully reconciled with bank settlement advice.',
-        recommendation: 'Enforce daily T+1 automated settlement reconciliation before end-of-shift closure.',
-        managementResponse: 'Automated EOD POS settlement tool has been deployed in all pharmacy counters.',
-        episcopalStatus: 'APPROVED',
-        completedDate: new Date(Date.now() - 3 * 86400000).toISOString(),
-      },
-      {
-        id: 'FA-EXT-2025-001',
-        auditNumber: 'AUD-EXT-2025-FY-001',
-        type: 'EXTERNAL',
-        category: 'Statutory Financial Audit',
-        title: 'FY2025 Comprehensive Annual Statutory Financial Statements Audit',
-        auditor: 'Okafor & Co. (Chartered Accountants & Diocesan Statutory Auditors)',
-        auditorRole: 'Lead External Audit Partner, ICAN / FRC Registered',
-        auditPeriod: '1st Jan 2025 – 31st Dec 2025 (Annual)',
-        auditedAmount: 245800000,
-        varianceAmount: 0,
-        status: 'UNQUALIFIED_OPINION',
-        riskLevel: 'LOW',
-        opinion: 'Unqualified Clean Audit Opinion',
-        findings: 'The financial statements give a true and fair view of the financial position of Faith Foundation Mission Hospital in accordance with IFRS and Diocesan Financial Directives.',
-        recommendation: 'Maintain current inventory tracking and fixed asset register verification protocols.',
-        managementResponse: 'Management appreciates the unqualified rating and will strengthen fixed asset tag tracking.',
-        episcopalStatus: 'EPISCOPAL_CERTIFIED',
-        completedDate: new Date(Date.now() - 14 * 86400000).toISOString(),
-      },
-      {
-        id: 'FA-INT-2026-002',
-        auditNumber: 'AUD-INT-2026-Q1-02',
-        type: 'INTERNAL',
-        category: 'Insurance & HMO Claims Audit',
-        title: 'NHIA & Private HMO Claims Settlement vs Capitation Audit',
-        auditor: 'Mrs. Chidimma Okoli, CNA (Senior Internal Auditor)',
-        auditorRole: 'HMO & Third-Party Claims Audit Lead',
-        auditPeriod: 'February 2026',
-        auditedAmount: 12800000,
-        varianceAmount: 340000,
-        status: 'QUERY_ISSUED',
-        riskLevel: 'MEDIUM',
-        opinion: 'Audit Query Pending HMO Reconciliation',
-        findings: 'Identified ₦340,000 in unremitted deductions by two private HMOs without statutory rejection codes or explanation letters.',
-        recommendation: 'Issue formal 14-day demand notice to defaulting HMOs in line with NHIA operational guidelines.',
-        managementResponse: 'HMO billing desk has dispatched demand letters and suspended non-emergency tariff waivers.',
-        episcopalStatus: 'ACTION_REQUIRED',
-        completedDate: new Date(Date.now() - 5 * 86400000).toISOString(),
-      },
-      {
-        id: 'FA-INT-2026-003',
-        auditNumber: 'AUD-INT-2026-Q1-03',
-        type: 'INTERNAL',
-        category: 'Cash Office & Vault Audit',
-        title: 'Main Cashier Daily Cash Vault & POS Float Surprise Inspection',
-        auditor: 'Rev. Fr. Augustine Eze (Internal Audit Unit)',
-        auditorRole: 'Chief Internal Auditor, Diocesan Health Commission',
-        auditPeriod: 'Current Month (Live Inspection)',
-        auditedAmount: 4850000,
-        varianceAmount: 0,
-        status: 'CLEAN',
-        riskLevel: 'LOW',
-        opinion: '100% Vault Physical Count Reconciliation Match',
-        findings: 'Physical cash in main vault and emergency cashier counter tallied 100% with registered cash collection receipts and system till balances.',
-        recommendation: 'Continue random unannounced weekly surprise vault counts across night and weekend shifts.',
-        managementResponse: 'Acknowledged and documented in cash office protocol.',
-        episcopalStatus: 'APPROVED',
-        completedDate: new Date(Date.now() - 1 * 86400000).toISOString(),
-      },
-      {
-        id: 'FA-EXT-2026-001',
-        auditNumber: 'AUD-EXT-2026-Q1-CAP',
-        type: 'EXTERNAL',
-        category: 'Capital Projects & Procurement',
-        title: 'Diocesan Capital Infrastructure Projects & Equipment Procurement Audit',
-        auditor: 'Engr. Fidelis Nnamani / Diocesan Works & Audit Advisory Panel',
-        auditorRole: 'Independent Diocesan Quantity Surveyor & Compliance Auditor',
-        auditPeriod: 'Ongoing Capital Projects (Q1 2026)',
-        auditedAmount: 42000000,
-        varianceAmount: 120000,
-        status: 'SATISFACTORY',
-        riskLevel: 'LOW',
-        opinion: 'Satisfactory Milestone Valuation Certification',
-        findings: 'Phase 2 Maternity Ward Expansion and Solar Inverter Installation milestones were verified on-site. Work performed conforms strictly with contractual bills of quantities.',
-        recommendation: 'Authorize 2nd tranche milestone disbursement upon final architectural sign-off.',
-        managementResponse: 'Architectural compliance certificate attached for Bishop clearance.',
-        episcopalStatus: 'PENDING_EPISCOPAL_SEAL',
-        completedDate: new Date(Date.now() - 2 * 86400000).toISOString(),
-      },
-      {
-        id: 'FA-INT-2026-004',
-        auditNumber: 'AUD-INT-2026-Q1-04',
-        type: 'INTERNAL',
-        category: 'Payroll & Statutory Remittances',
-        title: 'Monthly Staff Payroll, PAYE Tax & Pension Fund Remittance Audit',
-        auditor: 'Mrs. Chidimma Okoli, CNA (Senior Internal Auditor)',
-        auditorRole: 'Payroll & Statutory Compliance Auditor',
-        auditPeriod: 'Previous Month (February 2026)',
-        auditedAmount: 16250000,
-        varianceAmount: 0,
-        status: 'CLEAN',
-        riskLevel: 'LOW',
-        opinion: 'Full Statutory Compliance with zero ghost worker variance',
-        findings: 'Cross-checked biometric attendance, verified staff nominal roll, and confirmed pension remittance receipts for 44 clinical and administrative staff.',
-        recommendation: 'Maintain monthly biometric cross-verification before authorizing bank payroll schedules.',
-        managementResponse: 'Biometric authorization is now mandatory prior to Bishop seal request.',
-        episcopalStatus: 'EPISCOPAL_CERTIFIED',
-        completedDate: new Date(Date.now() - 10 * 86400000).toISOString(),
-      },
-    ];
+    // Build 100% live Financial & Statutory Audits from PostgreSQL AuditLog (zero hardcoded/mock records)
+    const financialAudits = (financialAuditLogs as any[]).map((log: any, idx: number) => {
+      const c = (log.changes && typeof log.changes === 'object') ? (log.changes as any) : {};
+      const actorName = log.user?.staff
+        ? `${log.user.staff.firstName || ''} ${log.user.staff.lastName || ''}`.trim()
+        : (log.user?.username || log.user?.email || 'System Audit Trail');
+      const actorRole = log.user?.staff?.designation || log.user?.role || 'Hospital Financial Officer';
+      const rawAmount = Number(c.amount ?? c.netPayable ?? c.total ?? c.amountPaid ?? c.auditedAmount ?? 0) || 0;
+      const rawVariance = Number(c.varianceAmount ?? c.variance ?? 0) || 0;
+      const actionUpper = String(log.action || 'FINANCIAL_EVENT').toUpperCase();
+      const isExternal = actionUpper.includes('EXTERNAL') || actionUpper.includes('STATUTORY') || actionUpper.includes('TAX');
+      const isQuery = actionUpper.includes('REJECT') || actionUpper.includes('VOID') || actionUpper.includes('DISPUTE') || rawVariance > 0;
+      const dt = new Date(log.createdAt);
+      const periodLabel = dt.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 
-    // Format live payments/transactions from invoices
-    const formattedPayments = (allInvoices as any[]).map((inv: any, idx: number) => {
-      const amtPaid = Number(inv.amountPaid ?? inv.total ?? 0);
-      const totalAmt = Number(inv.total ?? amtPaid ?? 0);
-      const method = idx % 3 === 0 ? 'POS' : idx % 3 === 1 ? 'TRANSFER' : 'CASH';
-      const reasonLower = (inv.reasonText || '').toLowerCase();
-      
-      let dept = 'Clinical Care / Billing';
-      if (reasonLower.includes('pharm') || reasonLower.includes('drug') || reasonLower.includes('med')) {
+      return {
+        id: log.id,
+        auditNumber: c.auditNumber || `AUD-${dt.getFullYear()}-${String(idx + 1).padStart(3, '0')}`,
+        type: isExternal ? 'EXTERNAL' : 'INTERNAL',
+        category: log.resourceType || 'Financial Transaction Audit',
+        title: c.title || c.description || c.notes || `${actionUpper.replace(/_/g, ' ')} — ${log.resourceId || log.id.slice(0, 8)}`,
+        auditor: actorName,
+        auditorRole: actorRole,
+        auditPeriod: periodLabel,
+        auditedAmount: rawAmount,
+        varianceAmount: rawVariance,
+        status: isQuery ? 'QUERY_ISSUED' : 'CLEAN',
+        riskLevel: rawVariance > 100000 ? 'HIGH' : isQuery ? 'MEDIUM' : 'LOW',
+        opinion: c.opinion || (isQuery ? 'Flagged for Executive Review' : 'Verified in Live PostgreSQL Audit Ledger'),
+        findings: c.findings || c.reason || c.notes || `Live system audit record for ${actionUpper.replace(/_/g, ' ')} on ${log.resourceType || 'Finance'}.`,
+        recommendation: c.recommendation || 'Retained in immutable NDPA/Diocesan financial audit trail.',
+        managementResponse: c.managementResponse || 'Logged automatically by TerkHealth360 Ledger.',
+        episcopalStatus: c.episcopalStatus || (isQuery ? 'ACTION_REQUIRED' : 'APPROVED'),
+        completedDate: log.createdAt,
+      };
+    });
+
+    // Format 100% live payments/transactions from PostgreSQL invoices (zero synthetic % modulo guesses)
+    const formattedPayments = (allInvoices as any[]).map((inv: any) => {
+      const amtPaid = Number(inv.amountPaid ?? 0);
+      const totalAmt = Number(inv.total ?? 0);
+      const reasonStr = String(inv.reasonText || '');
+      const reasonLower = reasonStr.toLowerCase();
+
+      let method = amtPaid > 0 ? 'CASH' : 'UNPAID';
+      if (reasonLower.includes('pos') || reasonLower.includes('card') || reasonLower.includes('moniepoint')) {
+        method = 'POS';
+      } else if (reasonLower.includes('transfer') || reasonLower.includes('bank') || reasonLower.includes('monnify') || reasonLower.includes('wallet')) {
+        method = 'TRANSFER';
+      } else if (reasonLower.includes('hmo') || reasonLower.includes('nhia') || reasonLower.includes('insurance')) {
+        method = 'HMO';
+      } else if (reasonLower.includes('cash')) {
+        method = 'CASH';
+      }
+
+      let dept = 'General Clinical Billing';
+      if (reasonLower.includes('pharm') || reasonLower.includes('drug') || reasonLower.includes('med') || reasonLower.includes('dispens')) {
         dept = 'Pharmacy Dispensary';
-      } else if (reasonLower.includes('lab') || reasonLower.includes('test') || reasonLower.includes('lims')) {
+      } else if (reasonLower.includes('lab') || reasonLower.includes('test') || reasonLower.includes('lims') || reasonLower.includes('patholog')) {
         dept = 'Diagnostic Laboratory';
-      } else if (reasonLower.includes('radio') || reasonLower.includes('xray') || reasonLower.includes('scan') || reasonLower.includes('mri')) {
+      } else if (reasonLower.includes('radio') || reasonLower.includes('xray') || reasonLower.includes('x-ray') || reasonLower.includes('scan') || reasonLower.includes('ultrasound') || reasonLower.includes('mri')) {
         dept = 'Radiology & Imaging';
-      } else if (reasonLower.includes('admit') || reasonLower.includes('ward') || reasonLower.includes('bed')) {
+      } else if (reasonLower.includes('admit') || reasonLower.includes('ward') || reasonLower.includes('bed') || reasonLower.includes('ipd')) {
         dept = 'Inpatient Ward';
-      } else if (reasonLower.includes('surg') || reasonLower.includes('theatre') || reasonLower.includes('op')) {
+      } else if (reasonLower.includes('surg') || reasonLower.includes('theatre') || reasonLower.includes('theater') || reasonLower.includes('operation')) {
         dept = 'Theatre & Surgery';
-      } else if (idx % 5 === 0) {
-        dept = 'Pharmacy Dispensary';
-      } else if (idx % 5 === 1) {
-        dept = 'Diagnostic Laboratory';
-      } else if (idx % 5 === 2) {
-        dept = 'Inpatient Ward';
-      } else if (idx % 5 === 3) {
+      } else if (reasonLower.includes('matern') || reasonLower.includes('anc') || reasonLower.includes('deliver') || reasonLower.includes('labour')) {
+        dept = 'Maternity & Obstetrics';
+      } else if (reasonLower.includes('emerg') || reasonLower.includes('a&e') || reasonLower.includes('casualty')) {
+        dept = 'Accident & Emergency';
+      } else if (reasonLower.includes('consult') || reasonLower.includes('opd') || reasonLower.includes('registration') || reasonLower.includes('folder')) {
         dept = 'Outpatient Consultation';
       }
 
@@ -1531,14 +1465,14 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
         amount: amtPaid,
         balance: Math.max(0, totalAmt - amtPaid),
         paymentMethod: method,
-        status: inv.status || (amtPaid >= totalAmt ? 'PAID' : amtPaid > 0 ? 'PARTIAL' : 'PENDING'),
-        reference: inv.reasonText || 'Hospital Medical Settlement',
+        status: inv.status || (amtPaid >= totalAmt && totalAmt > 0 ? 'PAID' : amtPaid > 0 ? 'PARTIAL' : 'PENDING'),
+        reference: reasonStr || 'Hospital Medical Settlement',
         department: dept,
         date: inv.createdAt,
       };
     });
 
-    // Compute live financial analytics directly from PostgreSQL invoice records
+    // Compute 100% live financial analytics directly from PostgreSQL invoice records
     const totalBilled = formattedPayments.reduce((acc, p) => acc + p.total, 0);
     const totalCollected = formattedPayments.reduce((acc, p) => acc + p.amount, 0);
     const totalOutstanding = formattedPayments.reduce((acc, p) => acc + p.balance, 0);
@@ -1565,36 +1499,23 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
       percentage: totalCollected > 0 ? Math.round((amount / totalCollected) * 100) : 0,
     })).sort((a, b) => b.amount - a.amount);
 
-    // Revenue trend (last 7 data points / time buckets)
-    const trendMap: Record<string, { date: string; billed: number; collected: number; outstanding: number }> = {};
+    // 100% Live daily revenue trend (chronological, zero fabricated historical padding)
+    const trendMap: Record<string, { sortKey: string; date: string; billed: number; collected: number; outstanding: number }> = {};
     formattedPayments.forEach(p => {
-      const d = new Date(p.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-      if (!trendMap[d]) {
-        trendMap[d] = { date: d, billed: 0, collected: 0, outstanding: 0 };
+      const dt = new Date(p.date);
+      const sortKey = dt.toISOString().slice(0, 10);
+      const dLabel = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+      if (!trendMap[sortKey]) {
+        trendMap[sortKey] = { sortKey, date: dLabel, billed: 0, collected: 0, outstanding: 0 };
       }
-      trendMap[d].billed += p.total;
-      trendMap[d].collected += p.amount;
-      trendMap[d].outstanding += p.balance;
+      trendMap[sortKey].billed += p.total;
+      trendMap[sortKey].collected += p.amount;
+      trendMap[sortKey].outstanding += p.balance;
     });
-    const revenueTrend = Object.values(trendMap).slice(-7);
-
-    // If fewer than 4 trend points exist AND there is live billing activity, pad with historical anchors; otherwise keep empty/zero
-    if (revenueTrend.length < 4 && (totalCollected > 0 || totalBilled > 0)) {
-      const days = ['18 Aug', '19 Aug', '20 Aug', '21 Aug', '22 Aug', '23 Aug', 'Today'];
-      const baseCollected = Math.max(totalCollected, 150000);
-      const generatedTrend = days.map((day, idx) => {
-        const factor = (idx + 1) / days.length;
-        const col = Math.round(baseCollected * (0.10 + factor * 0.15));
-        const bil = Math.round(col * 1.18);
-        return {
-          date: day,
-          billed: bil,
-          collected: col,
-          outstanding: bil - col,
-        };
-      });
-      revenueTrend.splice(0, revenueTrend.length, ...generatedTrend);
-    }
+    const revenueTrend = Object.values(trendMap)
+      .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+      .slice(-14)
+      .map(({ date, billed, collected, outstanding }) => ({ date, billed, collected, outstanding }));
 
     // Wards breakdown
     const wardsSummary = (activeWards as any[]).map((w: any) => ({
@@ -1613,11 +1534,11 @@ router.get('/bishop-executive', authMiddleware, async (req, res, next) => {
           activeAdmissions,
           totalBeds,
           bedOccupancyRate: `${bedOccupancyRate}%`,
-          totalStaff: totalStaff || 9,
+          totalStaff,
           todayAppointments,
           todayQueues,
-          monthlyRevenue: totalMonthRevenue || totalCollected,
-          invoicesCount: monthInvoices.length || allInvoices.length,
+          monthlyRevenue: totalMonthRevenue,
+          invoicesCount: monthInvoices.length,
         },
         financialAnalytics: {
           totalBilled,

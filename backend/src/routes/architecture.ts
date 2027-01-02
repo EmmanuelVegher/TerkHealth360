@@ -1601,6 +1601,8 @@ router.post('/dr/restore-upload', (req: Request, res: Response) => {
 });
 
 router.get('/dr/download/:backupId', async (req: Request, res: Response) => {
+  req.setTimeout(0);
+  res.setTimeout(0);
   try {
     const { backupId } = req.params;
     const requestedFilename = (req.query.filename as string) || '';
@@ -1653,13 +1655,39 @@ router.get('/dr/download/:backupId', async (req: Request, res: Response) => {
 
     const downloadName = candidateFilename || path.basename(targetPath) || `${backupId}.dump`;
     const fileStat = fs.statSync(targetPath);
+    const totalSize = fileStat.size;
 
     res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Length', fileStat.size);
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
 
-    const stream = fs.createReadStream(targetPath);
+    const rangeHeader = req.headers.range;
+    let stream: fs.ReadStream;
+
+    if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+      const parts = rangeHeader.replace(/bytes=/, '').split('-');
+      const start = parts[0] ? parseInt(parts[0], 10) : 0;
+      const end = parts[1] ? Math.min(parseInt(parts[1], 10), totalSize - 1) : totalSize - 1;
+      if (start >= totalSize || start > end) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', end - start + 1);
+      stream = fs.createReadStream(targetPath, { start, end, highWaterMark: 256 * 1024 });
+    } else {
+      res.setHeader('Content-Length', totalSize);
+      stream = fs.createReadStream(targetPath, { highWaterMark: 256 * 1024 });
+    }
+
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        stream.destroy();
+      }
+    });
     stream.on('error', (err) => {
       console.error('Backup download stream error:', err);
       if (!res.headersSent) res.status(500).json({ success: false, message: 'Backup file stream failed' });

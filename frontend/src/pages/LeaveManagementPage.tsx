@@ -29,7 +29,9 @@ import {
   Alert,
   InputAdornment,
   Divider,
-  Badge
+  Badge,
+  Switch,
+  FormControlLabel
 } from '@mui/material';
 import {
   BeachAccess,
@@ -53,6 +55,8 @@ import {
   FlightTakeoff,
   Favorite,
   Phone,
+  Settings,
+  DeleteOutline,
   UploadFile,
   Undo,
   Visibility,
@@ -266,6 +270,61 @@ export default function LeaveManagementPage() {
   const [emergencyPhone, setEmergencyPhone] = useState('08034567890');
   const [attachedDocName, setAttachedDocName] = useState<string | null>(null);
   const [showCalendarDetail, setShowCalendarDetail] = useState(true);
+
+  // Hospital-Wide Leave Policy Configuration (Super Admin / Admin configurable)
+  const [leavePolicies, setLeavePolicies] = useState<any[]>([]);
+  const [policyModalOpen, setPolicyModalOpen] = useState(false);
+  const [editingPolicies, setEditingPolicies] = useState<any[]>([]);
+  const [savingPolicies, setSavingPolicies] = useState(false);
+  const [newPolicyDraft, setNewPolicyDraft] = useState({
+    label: '',
+    defaultDays: 5,
+    description: '',
+    genderRestriction: 'ALL',
+    isPaid: true,
+    requiresDocument: false,
+  });
+
+  const canConfigureLeavePolicies = useMemo(() => {
+    const rolesArr = [
+      String(user?.role || ''),
+      ...(Array.isArray(user?.roles) ? user.roles.map((r: any) => String(r?.name || r || '')) : []),
+    ].map(r => r.toUpperCase());
+    const uname = String(user?.username || '').toLowerCase();
+    return (
+      rolesArr.some(r => r.includes('SUPER_ADMIN') || r === 'ADMIN' || r.includes('HOSPITAL_ADMIN')) ||
+      uname === 'superadmin' ||
+      uname === 'faithfoundation'
+    );
+  }, [user]);
+
+  const getLeaveTypeIcon = (code: string, color?: string) => {
+    const c = String(code || '').toUpperCase();
+    if (c === 'ANNUAL') return <WbSunny sx={{ color: color || '#f59e0b' }} />;
+    if (c === 'SICK') return <LocalHospital sx={{ color: color || '#ef4444' }} />;
+    if (c === 'MATERNITY') return <ChildFriendly sx={{ color: color || '#ec4899' }} />;
+    if (c === 'PATERNITY') return <ChildFriendly sx={{ color: color || '#3b82f6' }} />;
+    if (c === 'CASUAL') return <FlightTakeoff sx={{ color: color || '#06b6d4' }} />;
+    if (c === 'COMPASSIONATE') return <Favorite sx={{ color: color || '#64748b' }} />;
+    if (c === 'STUDY') return <School sx={{ color: color || '#10b981' }} />;
+    return <EventNote sx={{ color: color || '#8b5cf6' }} />;
+  };
+
+  const activeLeaveTypes = useMemo(() => {
+    if (leavePolicies.length === 0) return LEAVE_TYPES;
+    return leavePolicies
+      .filter((p: any) => p.enabled !== false)
+      .map((p: any) => ({
+        value: p.code,
+        label: p.label,
+        icon: getLeaveTypeIcon(p.code, p.color),
+        desc: p.description || '',
+        defaultDays: Number(p.defaultDays) || 0,
+        genderRestriction: p.genderRestriction || 'ALL',
+        isPaid: p.isPaid !== false,
+        requiresDocument: Boolean(p.requiresDocument),
+      }));
+  }, [leavePolicies]);
 
   // Dynamically resolve mapped Primary and Secondary Supervisors from /staff/hierarchy mapping
   const applicantSupervisors = useMemo(() => {
@@ -755,16 +814,20 @@ export default function LeaveManagementPage() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [leaveRes, empRes, balRes, tsRes] = await Promise.all([
+      const [leaveRes, empRes, balRes, tsRes, polRes] = await Promise.all([
         api.get('/hr/leave').catch(() => ({ data: { data: [] } })),
         api.get('/hr/employees').catch(() => ({ data: { data: [] } })),
         api.get(`/hr/leave/balances?empId=${targetStaffId}&userName=${encodeURIComponent(currentUserName)}`).catch(() => ({ data: { data: null } })),
-        api.get('/hr/timesheets').catch(() => ({ data: { data: [] } }))
+        api.get('/hr/timesheets').catch(() => ({ data: { data: [] } })),
+        api.get('/hr/leave/policies').catch(() => ({ data: { data: [] } }))
       ]);
 
       setLeaveRequests(leaveRes.data?.data || []);
       setEmployees(empRes.data?.data || []);
       setTimesheets(tsRes.data?.data || []);
+      if (Array.isArray(polRes.data?.data) && polRes.data.data.length > 0) {
+        setLeavePolicies(polRes.data.data);
+      }
       if (balRes.data?.data) {
         setBalances(balRes.data.data);
       }
@@ -925,30 +988,54 @@ export default function LeaveManagementPage() {
     }
   };
 
-  // Dynamic Real-time Entitlement calculation based on actual approved leaves
+  // Dynamic Real-time Entitlement calculation driven by Super Admin's configured hospital-wide leave policies
   const dynamicBalances = useMemo(() => {
     const isFemale = (user as any)?.gender === 'FEMALE' || (user as any)?.gender === 'Female' || isPersonMatched(currentUserName, 'Mary Okon');
-    const totalAnnual = 20;
-    const totalMaternity = isFemale ? 90 : 0;
-    const totalPaternity = (!isFemale) ? 14 : 0;
-    const totalHoliday = 5;
-    const totalSick = 12;
-    const totalCasual = 7;
-    const totalCompassionate = 5;
-    const totalStudy = 10;
+    const getConfiguredDays = (code: string, fallback: number) => {
+      const pol = leavePolicies.find((p: any) => String(p.code || '').toUpperCase() === code.toUpperCase());
+      if (!pol) return fallback;
+      if (pol.enabled === false) return 0;
+      if (pol.genderRestriction === 'FEMALE' && !isFemale) return 0;
+      if (pol.genderRestriction === 'MALE' && isFemale) return 0;
+      return Math.max(0, Number(pol.defaultDays) || 0);
+    };
+
+    const totalAnnual = getConfiguredDays('ANNUAL', 20);
+    const totalMaternity = getConfiguredDays('MATERNITY', isFemale ? 90 : 0);
+    const totalPaternity = getConfiguredDays('PATERNITY', !isFemale ? 14 : 0);
+    const totalHoliday = getConfiguredDays('HOLIDAY', 5);
+    const totalSick = getConfiguredDays('SICK', 12);
+    const totalCasual = getConfiguredDays('CASUAL', 7);
+    const totalCompassionate = getConfiguredDays('COMPASSIONATE', 5);
+    const totalStudy = getConfiguredDays('STUDY', 10);
 
     const approvedLeaves = myLeaves.filter(l => l.status === 'APPROVED' || l.status === 'Approved' || l.status === 'Approved & Synced');
 
-    const usedAnnual = approvedLeaves.filter(l => l.type === 'ANNUAL').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
-    const usedMaternity = approvedLeaves.filter(l => l.type === 'MATERNITY').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
-    const usedPaternity = approvedLeaves.filter(l => l.type === 'PATERNITY').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
-    const usedHoliday = approvedLeaves.filter(l => l.type === 'HOLIDAY').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
-    const usedSick = approvedLeaves.filter(l => l.type === 'SICK').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
-    const usedCasual = approvedLeaves.filter(l => l.type === 'CASUAL').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
-    const usedCompassionate = approvedLeaves.filter(l => l.type === 'COMPASSIONATE').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
-    const usedStudy = approvedLeaves.filter(l => l.type === 'STUDY').reduce((acc, l) => acc + (Number(l.days) || 0), 0);
+    const usedFor = (code: string) =>
+      approvedLeaves
+        .filter(l => String(l.type || '').toUpperCase() === code.toUpperCase())
+        .reduce((acc, l) => acc + (Number(l.days) || 0), 0);
+
+    const dynamicExtra: Record<string, { total: number; used: number; remaining: number }> = {};
+    for (const pol of leavePolicies) {
+      const code = String(pol.code || '').toUpperCase();
+      if (!code) continue;
+      const tot = getConfiguredDays(code, Number(pol.defaultDays) || 0);
+      const used = usedFor(code);
+      dynamicExtra[code.toLowerCase()] = { total: tot, used, remaining: Math.max(0, tot - used) };
+    }
+
+    const usedAnnual = usedFor('ANNUAL');
+    const usedMaternity = usedFor('MATERNITY');
+    const usedPaternity = usedFor('PATERNITY');
+    const usedHoliday = usedFor('HOLIDAY');
+    const usedSick = usedFor('SICK');
+    const usedCasual = usedFor('CASUAL');
+    const usedCompassionate = usedFor('COMPASSIONATE');
+    const usedStudy = usedFor('STUDY');
 
     return {
+      ...dynamicExtra,
       annual: { total: totalAnnual, used: usedAnnual, remaining: Math.max(0, totalAnnual - usedAnnual) },
       maternity: { total: totalMaternity, used: usedMaternity, remaining: Math.max(0, totalMaternity - usedMaternity) },
       paternity: { total: totalPaternity, used: usedPaternity, remaining: Math.max(0, totalPaternity - usedPaternity) },
@@ -958,7 +1045,7 @@ export default function LeaveManagementPage() {
       compassionate: { total: totalCompassionate, used: usedCompassionate, remaining: Math.max(0, totalCompassionate - usedCompassionate) },
       study: { total: totalStudy, used: usedStudy, remaining: Math.max(0, totalStudy - usedStudy) }
     };
-  }, [myLeaves, user, currentUserName]);
+  }, [myLeaves, user, currentUserName, leavePolicies]);
 
   const effectiveBalances = dynamicBalances;
 
@@ -1064,7 +1151,42 @@ export default function LeaveManagementPage() {
               </Typography>
             </Box>
 
-            <Stack direction="row" spacing={1.5}>
+            <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
+              {canConfigureLeavePolicies && (
+                <Button
+                  variant="outlined"
+                  size="large"
+                  startIcon={<Settings />}
+                  onClick={() => {
+                    setEditingPolicies(
+                      (leavePolicies.length > 0
+                        ? leavePolicies
+                        : LEAVE_TYPES.map((t) => ({
+                            code: t.value,
+                            label: t.label,
+                            defaultDays: t.value === 'ANNUAL' ? 20 : t.value === 'MATERNITY' ? 90 : t.value === 'PATERNITY' ? 14 : t.value === 'SICK' ? 12 : t.value === 'STUDY' ? 10 : t.value === 'CASUAL' ? 7 : 5,
+                            description: t.desc,
+                            genderRestriction: t.value === 'MATERNITY' ? 'FEMALE' : t.value === 'PATERNITY' ? 'MALE' : 'ALL',
+                            isPaid: true,
+                            requiresDocument: ['SICK', 'MATERNITY', 'STUDY'].includes(t.value),
+                            enabled: true,
+                            color: '#2563eb',
+                          }))
+                      ).map((p: any) => ({ ...p }))
+                    );
+                    setPolicyModalOpen(true);
+                  }}
+                  sx={{
+                    color: '#ffffff',
+                    borderColor: 'rgba(255,255,255,0.65)',
+                    bgcolor: 'rgba(255,255,255,0.12)',
+                    fontWeight: 800,
+                    '&:hover': { borderColor: '#ffffff', bgcolor: 'rgba(255,255,255,0.22)' }
+                  }}
+                >
+                  Configure Leave Types
+                </Button>
+              )}
               <Button
                 variant="contained"
                 size="large"
@@ -2345,9 +2467,9 @@ export default function LeaveManagementPage() {
                   value={selectedLeaveType}
                   onChange={e => handleLeaveTypeChange(e.target.value)}
                 >
-                  {LEAVE_TYPES.map(type => {
+                  {activeLeaveTypes.map((type: any) => {
                     const key = type.value.toLowerCase() as keyof typeof effectiveBalances;
-                    const catBal = (effectiveBalances as any)?.[key] || { total: 10, used: 0, remaining: 10 };
+                    const catBal = (effectiveBalances as any)?.[key] || { total: type.defaultDays || 10, used: 0, remaining: type.defaultDays || 10 };
                     return (
                       <MenuItem key={type.value} value={type.value}>
                         <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between" sx={{ width: '100%' }}>
@@ -3102,6 +3224,241 @@ export default function LeaveManagementPage() {
             </DialogActions>
           </>
         )}
+      </Dialog>
+
+      {/* ─── Super Admin: Hospital-Wide Leave Types & Policy Configuration Dialog ─── */}
+      <Dialog open={policyModalOpen} onClose={() => !savingPolicies && setPolicyModalOpen(false)} maxWidth="md" fullWidth>
+        <DialogTitle sx={{ fontWeight: 900, bgcolor: '#1e3a8a', color: '#fff', display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Settings /> Configure Hospital Leave Types &amp; Entitlements (Applies to All Staff)
+        </DialogTitle>
+        <DialogContent dividers sx={{ bgcolor: '#f8fafc' }}>
+          <Alert severity="info" sx={{ mb: 2, borderRadius: 2 }}>
+            Changes saved here are stored in PostgreSQL and immediately update the available leave categories, annual day limits, and rules for <strong>every staff member</strong> across the hospital.
+          </Alert>
+
+          <Stack spacing={1.5} sx={{ mb: 2.5 }}>
+            {editingPolicies.map((pol: any, idx: number) => (
+              <Paper key={pol.code} variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: pol.enabled === false ? '#f1f5f9' : '#fff', opacity: pol.enabled === false ? 0.72 : 1 }}>
+                <Grid container spacing={1.5} alignItems="center">
+                  <Grid item xs={12} sm={3.5}>
+                    <TextField
+                      label={`Leave Name (${pol.code})`}
+                      size="small"
+                      fullWidth
+                      value={pol.label}
+                      onChange={(e) => {
+                        const next = [...editingPolicies];
+                        next[idx] = { ...next[idx], label: e.target.value };
+                        setEditingPolicies(next);
+                      }}
+                    />
+                  </Grid>
+                  <Grid item xs={6} sm={2}>
+                    <TextField
+                      label="Days / Year"
+                      type="number"
+                      size="small"
+                      fullWidth
+                      inputProps={{ min: 0, max: 365 }}
+                      value={pol.defaultDays}
+                      onChange={(e) => {
+                        const next = [...editingPolicies];
+                        next[idx] = { ...next[idx], defaultDays: Math.max(0, Number(e.target.value) || 0) };
+                        setEditingPolicies(next);
+                      }}
+                    />
+                  </Grid>
+                  <Grid item xs={6} sm={2.5}>
+                    <TextField
+                      select
+                      label="Eligibility"
+                      size="small"
+                      fullWidth
+                      value={pol.genderRestriction || 'ALL'}
+                      onChange={(e) => {
+                        const next = [...editingPolicies];
+                        next[idx] = { ...next[idx], genderRestriction: e.target.value };
+                        setEditingPolicies(next);
+                      }}
+                    >
+                      <MenuItem value="ALL">All Staff</MenuItem>
+                      <MenuItem value="FEMALE">Female Only</MenuItem>
+                      <MenuItem value="MALE">Male Only</MenuItem>
+                    </TextField>
+                  </Grid>
+                  <Grid item xs={12} sm={4}>
+                    <Stack direction="row" spacing={0.5} alignItems="center" justifyContent="flex-end" flexWrap="wrap">
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            size="small"
+                            checked={pol.isPaid !== false}
+                            onChange={(e) => {
+                              const next = [...editingPolicies];
+                              next[idx] = { ...next[idx], isPaid: e.target.checked };
+                              setEditingPolicies(next);
+                            }}
+                          />
+                        }
+                        label={<Typography variant="caption" fontWeight={700}>Paid</Typography>}
+                        sx={{ mr: 0.5 }}
+                      />
+                      <FormControlLabel
+                        control={
+                          <Switch
+                            size="small"
+                            color="success"
+                            checked={pol.enabled !== false}
+                            onChange={(e) => {
+                              const next = [...editingPolicies];
+                              next[idx] = { ...next[idx], enabled: e.target.checked };
+                              setEditingPolicies(next);
+                            }}
+                          />
+                        }
+                        label={<Typography variant="caption" fontWeight={700}>Active</Typography>}
+                        sx={{ mr: 0.5 }}
+                      />
+                      {!['ANNUAL', 'SICK', 'MATERNITY', 'PATERNITY'].includes(pol.code) && (
+                        <Tooltip title="Remove Leave Type">
+                          <IconButton
+                            size="small"
+                            color="error"
+                            onClick={() => setEditingPolicies(editingPolicies.filter((_: any, i: number) => i !== idx))}
+                          >
+                            <DeleteOutline fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                    </Stack>
+                  </Grid>
+                  <Grid item xs={12}>
+                    <TextField
+                      label="Policy Description"
+                      size="small"
+                      fullWidth
+                      value={pol.description || ''}
+                      onChange={(e) => {
+                        const next = [...editingPolicies];
+                        next[idx] = { ...next[idx], description: e.target.value };
+                        setEditingPolicies(next);
+                      }}
+                    />
+                  </Grid>
+                </Grid>
+              </Paper>
+            ))}
+          </Stack>
+
+          {/* Add New Custom Leave Type */}
+          <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, borderStyle: 'dashed', borderColor: '#94a3b8', bgcolor: '#fff' }}>
+            <Typography variant="subtitle2" fontWeight={800} color="#1e3a8a" sx={{ mb: 1.5 }}>
+              + Add New Custom Leave Category
+            </Typography>
+            <Grid container spacing={1.5} alignItems="center">
+              <Grid item xs={12} sm={4}>
+                <TextField
+                  label="Leave Name (e.g. Sabbatical, Unpaid)"
+                  size="small"
+                  fullWidth
+                  value={newPolicyDraft.label}
+                  onChange={(e) => setNewPolicyDraft({ ...newPolicyDraft, label: e.target.value })}
+                />
+              </Grid>
+              <Grid item xs={6} sm={2}>
+                <TextField
+                  label="Days / Year"
+                  type="number"
+                  size="small"
+                  fullWidth
+                  inputProps={{ min: 0, max: 365 }}
+                  value={newPolicyDraft.defaultDays}
+                  onChange={(e) => setNewPolicyDraft({ ...newPolicyDraft, defaultDays: Math.max(0, Number(e.target.value) || 0) })}
+                />
+              </Grid>
+              <Grid item xs={6} sm={3}>
+                <TextField
+                  select
+                  label="Eligibility"
+                  size="small"
+                  fullWidth
+                  value={newPolicyDraft.genderRestriction}
+                  onChange={(e) => setNewPolicyDraft({ ...newPolicyDraft, genderRestriction: e.target.value })}
+                >
+                  <MenuItem value="ALL">All Staff</MenuItem>
+                  <MenuItem value="FEMALE">Female Only</MenuItem>
+                  <MenuItem value="MALE">Male Only</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid item xs={12} sm={3}>
+                <Button
+                  fullWidth
+                  variant="outlined"
+                  startIcon={<Add />}
+                  onClick={() => {
+                    const label = newPolicyDraft.label.trim();
+                    if (!label) {
+                      enqueueSnackbar('Enter a leave name first.', { variant: 'warning' });
+                      return;
+                    }
+                    const code = label.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+                    if (editingPolicies.some((p: any) => p.code === code)) {
+                      enqueueSnackbar(`Leave category "${code}" already exists.`, { variant: 'warning' });
+                      return;
+                    }
+                    setEditingPolicies([
+                      ...editingPolicies,
+                      {
+                        code,
+                        label,
+                        defaultDays: newPolicyDraft.defaultDays,
+                        description: newPolicyDraft.description || `${label} entitlement`,
+                        genderRestriction: newPolicyDraft.genderRestriction,
+                        isPaid: newPolicyDraft.isPaid,
+                        requiresDocument: newPolicyDraft.requiresDocument,
+                        enabled: true,
+                        color: '#6366f1',
+                      },
+                    ]);
+                    setNewPolicyDraft({ label: '', defaultDays: 5, description: '', genderRestriction: 'ALL', isPaid: true, requiresDocument: false });
+                  }}
+                  sx={{ fontWeight: 800, textTransform: 'none' }}
+                >
+                  Add Category
+                </Button>
+              </Grid>
+            </Grid>
+          </Paper>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 2 }}>
+          <Button onClick={() => setPolicyModalOpen(false)} disabled={savingPolicies}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="primary"
+            disabled={savingPolicies}
+            onClick={async () => {
+              setSavingPolicies(true);
+              try {
+                const res = await api.put('/hr/leave/policies', { policies: editingPolicies });
+                if (res.data?.data) {
+                  setLeavePolicies(res.data.data);
+                }
+                enqueueSnackbar(res.data?.message || 'Hospital leave policies saved for all staff!', { variant: 'success' });
+                setPolicyModalOpen(false);
+                fetchData();
+              } catch (err: any) {
+                enqueueSnackbar(err?.response?.data?.message || 'Failed to save leave policies.', { variant: 'error' });
+              } finally {
+                setSavingPolicies(false);
+              }
+            }}
+            sx={{ fontWeight: 800, textTransform: 'none', px: 3 }}
+          >
+            {savingPolicies ? 'Saving...' : 'Save & Apply to All Staff'}
+          </Button>
+        </DialogActions>
       </Dialog>
     </Box>
   );
