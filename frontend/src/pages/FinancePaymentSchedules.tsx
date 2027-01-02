@@ -132,11 +132,23 @@ export const FinancePaymentSchedules: React.FC = () => {
   );
 
   const totals = useMemo(() => {
-    const gross = selectedRows.reduce((s, r) => s + r.baseSalary + r.allowances, 0);
-    const ded = selectedRows.reduce((s, r) => s + r.deductions, 0);
-    const net = selectedRows.reduce((s, r) => s + Math.max(0, r.baseSalary + r.allowances - r.deductions), 0);
-    return { gross, ded, net };
-  }, [selectedRows]);
+    // Show totals for selected rows when preparing a batch; if all approved rows are already scheduled,
+    // show the full period's approved totals instead of ₦0 so KPI cards always reflect live period figures!
+    const sourceRows = selectedRows.length > 0 ? selectedRows : rows;
+    const gross = sourceRows.reduce((s: number, r: any) => s + Number(r.baseSalary || 0) + Number(r.allowances || 0), 0);
+    const ded = sourceRows.reduce(
+      (s: number, r: any) => s + Number(r.totalDeductions ?? (Number(r.shortfallDeduction || 0) + Number(r.deductions || 0))),
+      0
+    );
+    const net = sourceRows.reduce((s: number, r: any) => s + Number(r.netPay || 0), 0);
+    return {
+      gross,
+      ded,
+      net,
+      staffCount: sourceRows.length,
+      isShowingPeriodAll: selectedRows.length === 0 && rows.length > 0,
+    };
+  }, [selectedRows, rows]);
 
   const handlePrepareSchedule = async () => {
     if (selectedRows.length === 0) {
@@ -168,6 +180,17 @@ export const FinancePaymentSchedules: React.FC = () => {
       await loadAll();
     } catch (err: any) {
       enqueueSnackbar(err?.response?.data?.message || 'Failed to update schedule status', { variant: 'error' });
+    }
+  };
+
+  const handleDeleteDraftSchedule = async (scheduleId: string, scheduleRef: string) => {
+    if (!window.confirm(`Delete unpaid draft schedule ${scheduleRef}? Staff will become selectable again to re-prepare.`)) return;
+    try {
+      const res = await api.delete(`/hr/finance/payment-schedules/${scheduleId}`);
+      enqueueSnackbar(res.data?.message || 'Draft schedule deleted.', { variant: 'info' });
+      await loadAll();
+    } catch (err: any) {
+      enqueueSnackbar(err?.response?.data?.message || 'Failed to delete draft schedule', { variant: 'error' });
     }
   };
 
@@ -350,9 +373,13 @@ export const FinancePaymentSchedules: React.FC = () => {
         <Grid item xs={6} md={3}>
           <Card sx={{ borderRadius: 3, borderLeft: '4px solid #0f766e' }}>
             <CardContent>
-              <Typography variant="caption" fontWeight={700} color="text.secondary">SELECTED GROSS PAY</Typography>
+              <Typography variant="caption" fontWeight={700} color="text.secondary">
+                {totals.isShowingPeriodAll ? 'PERIOD GROSS PAY' : 'SELECTED GROSS PAY'}
+              </Typography>
               <Typography variant="h5" fontWeight={900} color="#0f766e">{fmtNaira(totals.gross)}</Typography>
-              <Typography variant="caption" color="text.secondary">{selectedRows.length} staff selected</Typography>
+              <Typography variant="caption" color="text.secondary">
+                {totals.isShowingPeriodAll ? `${totals.staffCount} approved staff (all scheduled)` : `${selectedRows.length} staff selected`}
+              </Typography>
             </CardContent>
           </Card>
         </Grid>
@@ -361,7 +388,7 @@ export const FinancePaymentSchedules: React.FC = () => {
             <CardContent>
               <Typography variant="caption" fontWeight={700} color="text.secondary">TOTAL DEDUCTIONS</Typography>
               <Typography variant="h5" fontWeight={900} color="#b45309">{fmtNaira(totals.ded)}</Typography>
-              <Typography variant="caption" color="text.secondary">PAYE / Pension / Loans</Typography>
+              <Typography variant="caption" color="text.secondary">Short-Hours Proration &amp; Admin Deductions</Typography>
             </CardContent>
           </Card>
         </Grid>
@@ -370,7 +397,9 @@ export const FinancePaymentSchedules: React.FC = () => {
             <CardContent>
               <Typography variant="caption" fontWeight={700} color="text.secondary">TOTAL NET PAYABLE</Typography>
               <Typography variant="h5" fontWeight={900} color="#15803d">{fmtNaira(totals.net)}</Typography>
-              <Typography variant="caption" color="text.secondary">Ready for bank disbursement</Typography>
+              <Typography variant="caption" color="text.secondary">
+                {totals.isShowingPeriodAll ? 'Live prorated net for approved staff' : 'Ready for bank disbursement'}
+              </Typography>
             </CardContent>
           </Card>
         </Grid>
@@ -504,9 +533,20 @@ export const FinancePaymentSchedules: React.FC = () => {
                           <span>{r.allowances > 0 ? `+${fmtNaira(r.allowances)}` : '₦0'}</span>
                         </Tooltip>
                       </TableCell>
-                      <TableCell sx={{ fontWeight: 700, color: r.deductions > 0 ? '#b91c1c' : '#64748b', whiteSpace: 'nowrap' }}>
-                        <Tooltip title={dedTooltip}>
-                          <span>{r.deductions > 0 ? `-${fmtNaira(r.deductions)}` : '₦0'}</span>
+                      <TableCell sx={{ fontWeight: 700, color: (r.totalDeductions ?? (Number(r.shortfallDeduction || 0) + Number(r.deductions || 0))) > 0 ? '#b91c1c' : '#64748b', whiteSpace: 'nowrap' }}>
+                        <Tooltip
+                          title={[
+                            Number(r.shortfallDeduction || 0) > 0
+                              ? `Short-Hours Proration (${r.compliancePercentage}% worked): -${fmtNaira(r.shortfallDeduction)}`
+                              : '',
+                            dedList.length > 0 ? dedTooltip : '',
+                          ].filter(Boolean).join(' • ') || 'No deductions'}
+                        >
+                          <span>
+                            {(r.totalDeductions ?? (Number(r.shortfallDeduction || 0) + Number(r.deductions || 0))) > 0
+                              ? `-${fmtNaira(r.totalDeductions ?? (Number(r.shortfallDeduction || 0) + Number(r.deductions || 0)))}`
+                              : '₦0'}
+                          </span>
                         </Tooltip>
                       </TableCell>
                       <TableCell sx={{ fontWeight: 900, color: '#15803d', whiteSpace: 'nowrap' }}>
@@ -570,9 +610,14 @@ export const FinancePaymentSchedules: React.FC = () => {
                           Bank CSV
                         </Button>
                         {sch.status !== 'PAID' && (
-                          <Button size="small" variant="contained" color="success" startIcon={<CheckCircle sx={{ fontSize: 15 }} />} onClick={() => handleMarkPaid(sch.id)} sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem' }}>
-                            Mark Paid
-                          </Button>
+                          <>
+                            <Button size="small" variant="contained" color="success" startIcon={<CheckCircle sx={{ fontSize: 15 }} />} onClick={() => handleMarkPaid(sch.id)} sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem' }}>
+                              Mark Paid
+                            </Button>
+                            <Button size="small" variant="outlined" color="error" onClick={() => handleDeleteDraftSchedule(sch.id, sch.scheduleRef)} sx={{ textTransform: 'none', fontWeight: 700, fontSize: '0.72rem' }}>
+                              Delete Draft
+                            </Button>
+                          </>
                         )}
                       </Stack>
                     </TableCell>

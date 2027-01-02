@@ -8864,12 +8864,16 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
       const deductions = excludeFromPayroll
         ? 0
         : Number(ts.adminDeductionsTotal ?? adjList.filter((a: any) => a.type === 'DEDUCTION').reduce((s: number, a: any) => s + Number(a.amount || 0), 0));
-      const netPay = Math.max(0, netBase + allowances - deductions);
       const liveHours = Number(ts.hoursWorked ?? ts.grid?.totalHoursWorked ?? 0);
       const liveExpected = Number(ts.expectedHours ?? ts.grid?.expectedShiftHours ?? ts.grid?.totalExpectedHours ?? 0);
       const liveCompliance = liveExpected > 0
         ? Math.min(100, Math.round((liveHours / liveExpected) * 100))
         : Number(ts.compliancePercentage || 0);
+      // Automatic Hours-Worked Proration: if staff worked fewer hours than expected, prorate earned pay automatically
+      const prorationRatio = liveExpected > 0 ? Math.min(1, Math.max(0, liveHours / liveExpected)) : 1;
+      const earnedBase = excludeFromPayroll ? 0 : Math.round(netBase * prorationRatio);
+      const shortfallDeduction = Math.max(0, netBase - earnedBase);
+      const netPay = Math.max(0, earnedBase + allowances - deductions);
       const schedInfo = scheduledRefByTsId.get(String(ts.id));
       return {
         timesheetId: ts.id,
@@ -8886,8 +8890,11 @@ router.get('/finance/payment-schedules/approved-timesheets', async (req: Request
         accountNo: empMeta.accountNo || '—',
         salaryGrade: empMeta.salaryGrade || '—',
         baseSalary: netBase,
+        earnedBase,
+        shortfallDeduction,
         allowances,
         deductions,
+        totalDeductions: shortfallDeduction + deductions,
         adminAdjustments: adjList,
         netPay,
         excludeFromPayroll,
@@ -8994,8 +9001,14 @@ router.post('/finance/payment-schedules', async (req: Request, res: Response) =>
       const deductions = excludeFromPayroll
         ? 0
         : Math.max(0, Number(ts?.adminDeductionsTotal ?? adjList.filter((a: any) => a.type === 'DEDUCTION').reduce((s: number, a: any) => s + Number(a.amount || 0), 0)));
+      const hoursWorked = Number(ts?.hoursWorked ?? it.hoursWorked ?? 0);
+      const expectedHours = Number(ts?.expectedHours ?? it.expectedHours ?? 0);
+      const prorationRatio = expectedHours > 0 ? Math.min(1, Math.max(0, hoursWorked / expectedHours)) : 1;
+      const earnedBase = excludeFromPayroll ? 0 : Math.round(baseSalary * prorationRatio);
+      const shortfallDeduction = Math.max(0, baseSalary - earnedBase);
+      const totalDeductionsRow = shortfallDeduction + deductions;
       const gross = baseSalary + allowances;
-      const netPay = Math.max(0, gross - deductions);
+      const netPay = Math.max(0, earnedBase + allowances - deductions);
       return {
         timesheetId: it.timesheetId || '',
         empId: resolvedCode,
@@ -9004,12 +9017,15 @@ router.post('/finance/payment-schedules', async (req: Request, res: Response) =>
         designation: ts?.designation || empMeta.designation || it.designation || '',
         bankName: empMeta.bankName || it.bankName || '',
         accountNo: empMeta.accountNo || it.accountNo || '',
-        hoursWorked: Number(ts?.hoursWorked ?? it.hoursWorked ?? 0),
-        expectedHours: Number(ts?.expectedHours ?? it.expectedHours ?? 0),
-        compliancePercentage: Number(ts?.compliancePercentage ?? it.compliancePercentage ?? 0),
+        hoursWorked,
+        expectedHours,
+        compliancePercentage: expectedHours > 0 ? Math.min(100, Math.round((hoursWorked / expectedHours) * 100)) : Number(ts?.compliancePercentage ?? it.compliancePercentage ?? 0),
         baseSalary,
+        earnedBase,
+        shortfallDeduction,
         allowances,
-        deductions,
+        deductions: totalDeductionsRow,
+        adminDeductions: deductions,
         adminAdjustments: adjList,
         gross,
         netPay,
@@ -9058,6 +9074,28 @@ router.post('/finance/payment-schedules', async (req: Request, res: Response) =>
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err?.message || 'Failed to prepare payment schedule' });
+  }
+});
+
+// DELETE /api/hr/finance/payment-schedules/:id — Delete an unpaid (READY_FOR_PAYMENT) draft schedule so Finance can re-prepare cleanly
+router.delete('/finance/payment-schedules/:id', async (req: Request, res: Response) => {
+  try {
+    await ensureFinancePaymentScheduleTable();
+    const { id } = req.params;
+    const rows = (await prisma.$queryRawUnsafe(
+      `SELECT id, schedule_ref, status FROM finance_payment_schedules WHERE id = $1`,
+      id
+    )) as any[];
+    if (!rows.length) {
+      return res.status(404).json({ success: false, message: 'Payment schedule not found.' });
+    }
+    if (String(rows[0].status || '').toUpperCase() === 'PAID') {
+      return res.status(409).json({ success: false, message: 'Paid payment schedules cannot be deleted for audit integrity.' });
+    }
+    await prisma.$executeRawUnsafe(`DELETE FROM finance_payment_schedules WHERE id = $1`, id);
+    res.json({ success: true, message: `Draft schedule ${rows[0].schedule_ref} deleted — staff are now available to re-schedule.` });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to delete payment schedule.' });
   }
 });
 

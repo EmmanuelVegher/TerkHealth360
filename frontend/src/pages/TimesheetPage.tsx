@@ -1033,14 +1033,13 @@ export default function TimesheetPage() {
           const closedLogs = dayAttendanceLogs.filter((a: any) => a.clockOut && a.clockOut !== '—');
           const activeLog = dayAttendanceLogs.find((a: any) => !a.clockOut || a.clockOut === '—');
           const rawWorked = Math.round(dayAttendanceLogs.reduce((sum: number, a: any) => sum + calcAttendanceDecimalHours(a), 0) * 10) / 10;
-          const is25thActiveCutoff = d === 25 && isToday && Boolean(activeLog) && closedLogs.length === 0 && expectedH > 0;
+          const isTodayActiveProvisional = isToday && Boolean(activeLog) && closedLogs.length === 0 && expectedH > 0;
 
-          // Option A (25th Cut-Off Provisional Credit + Strict Daily Hours Cap):
-          // - On the 25th cut-off day, if the staff member is biometrically clocked in (active shift) and submits
-          //   before shift end for 26th payroll processing, provisionally credit their full assigned shift hours
-          //   (automatically reconciled down if they clock out early).
-          // - Otherwise strictly cap worked hours to expectedH: min(actual, expected).
-          actualProjH = is25thActiveCutoff
+          // Active-Shift Provisional Credit (Any Day Today) + Strict Daily Hours Cap:
+          // - On ANY day while the staff member is biometrically clocked in today (active shift), provisionally credit
+          //   their full assigned shift hours (automatically reconciled down if they clock out early at end of shift).
+          // - Past days without a clock-out do NOT get provisional credit; closed shifts strictly cap at min(actual, expected).
+          actualProjH = isTodayActiveProvisional
             ? expectedH
             : (expectedH > 0 ? Math.min(rawWorked, expectedH) : Math.min(rawWorked, 24));
           totalActualProjectHours = Math.round((totalActualProjectHours + actualProjH) * 10) / 10;
@@ -1050,17 +1049,17 @@ export default function TimesheetPage() {
             clockOut = `${closedLogs[0].clockOut} (+${activeLog.clockIn})`;
           } else {
             clockIn = primaryAtt.clockIn || '—';
-            clockOut = (primaryAtt.clockOut && primaryAtt.clockOut !== '—') ? primaryAtt.clockOut : (is25thActiveCutoff ? 'Active (25th Cut-Off)' : 'Active');
+            clockOut = (primaryAtt.clockOut && primaryAtt.clockOut !== '—') ? primaryAtt.clockOut : (isTodayActiveProvisional ? 'Active (Provisional)' : 'Active');
           }
-          handoverTo = is25thActiveCutoff
-            ? 'Active Shift (25th Cut-Off Provisional Credit — auto-reconciles on clock-out)'
+          handoverTo = isTodayActiveProvisional
+            ? 'Active Shift (Provisional Full-Shift Credit — auto-reconciles on clock-out)'
             : (dayAttendanceLogs.map((a: any) => a.notes).filter(Boolean).join(' | ') || 'Biometric Shift Logged');
           handoverMemoId = primaryAtt.id || '—';
           const hasClosed = closedLogs.length > 0;
-          isCompleted = hasClosed || is25thActiveCutoff;
+          isCompleted = hasClosed || isTodayActiveProvisional;
           scheduledShiftsToDate++;
-          if (hasClosed || is25thActiveCutoff) completedShiftsToDate++;
-          shiftStatus = hasClosed ? 'CLOSED_HANDOVER' : (is25thActiveCutoff ? 'ACTIVE_CUTOFF_CREDIT' : 'ACTIVE_SHIFT');
+          if (hasClosed || isTodayActiveProvisional) completedShiftsToDate++;
+          shiftStatus = hasClosed ? 'CLOSED_HANDOVER' : (isTodayActiveProvisional ? 'ACTIVE_CUTOFF_CREDIT' : 'ACTIVE_SHIFT');
         } else if (isPastOrToday) {
           scheduledShiftsToDate++;
           actualProjH = 0;
@@ -7186,24 +7185,24 @@ export default function TimesheetPage() {
                           <TableCell sx={{ fontWeight: 800, color: '#1e3a8a', textAlign: 'left', position: 'sticky', left: 0, zIndex: 3, bgcolor: '#ffffff' }}>
                             Expected Shift Hours <Chip label="Plan" size="small" sx={{ height: 16, fontSize: '9px', fontWeight: 800, ml: 0.5 }} />
                           </TableCell>
-                          {grid.days.map((d: any) => (
-                            <TableCell key={`rev-exp-${d.day}`} sx={{ fontWeight: 700, color: d.isOffDuty || d.isWeekend ? '#94a3b8' : '#1e3a8a', bgcolor: d.isOffDuty || d.isWeekend ? '#f8fafc' : '#ffffff' }}>
-                              {d.isOffDuty || d.isWeekend ? 'OFF' : Number(d.expectedHours ?? 8).toFixed(1)}
+                          {grid.days.map((d: any, idx: number) => (
+                            <TableCell key={`rev-exp-${d.date || idx}`} sx={{ fontWeight: 700, color: d.isOffDuty || d.isWeekend ? '#94a3b8' : '#1e3a8a', bgcolor: d.isOffDuty || d.isWeekend ? '#f8fafc' : '#ffffff' }}>
+                              {d.isOffDuty || d.isWeekend ? 'OFF' : Number(d.expectedHours ?? 0).toFixed(1)}
                             </TableCell>
                           ))}
-                          <TableCell sx={{ fontWeight: 800, color: '#1e3a8a' }}>{Number(grid.expectedShiftHours ?? 176).toFixed(1)} hrs</TableCell>
+                          <TableCell sx={{ fontWeight: 800, color: '#1e3a8a' }}>{Number(grid.expectedShiftHours ?? 0).toFixed(1)} hrs</TableCell>
                           <TableCell sx={{ fontWeight: 800, color: '#1e3a8a' }}>100%</TableCell>
                         </TableRow>
 
                         {/* Actual Worked Row */}
                         {(() => {
-                          const expShiftHours = Number(grid.expectedShiftHours || 192);
-                          const actualWorkedTotal = grid.days.reduce((acc: number, d: any) => {
+                          const expShiftHours = Number(grid.expectedShiftHours ?? 0);
+                          const actualWorkedTotal = Math.round(grid.days.reduce((acc: number, d: any) => {
                             if (d.isOffDuty || d.isWeekend || d.isFuture) return acc;
-                            const val = d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? (d.isLeave || d.isHoliday ? 0 : d.expectedHours) ?? 0;
+                            const val = d.hoursWorked ?? d.projectHours ?? d.actualProjectHours ?? 0;
                             return acc + Number(val || 0);
-                          }, 0) || Number(grid.totalProjectHours || 112);
-                          const actualWorkedPct = expShiftHours > 0 ? Math.round((actualWorkedTotal / expShiftHours) * 100) : 0;
+                          }, 0) * 10) / 10;
+                          const actualWorkedPct = expShiftHours > 0 ? Math.min(100, Math.round((actualWorkedTotal / expShiftHours) * 100)) : 0;
 
                           // Compute total leave hours across all categories
                           let totalLeaveHoursAll = 0;
